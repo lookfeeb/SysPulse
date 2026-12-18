@@ -3,7 +3,9 @@ use crate::hw::{HwClient, HwSamplerHandle, HwSnapshot};
 use crate::ipc::commands::window_cmd::{
     apply_overlay_config, spawn_overlay_tooltip_watchdog, spawn_taskbar_overlay_watchdog,
 };
-use crate::ipc::events::{emit_config_changed, emit_overlay_config_changed, emit_stats};
+use crate::ipc::events::{
+    emit_config_changed, emit_hw_update, emit_overlay_config_changed, emit_stats,
+};
 use crate::monitor::Snapshot;
 use crate::sampler::SamplerHandle;
 use crate::storage::{spawn_writer, TrafficStore, WriterHandle};
@@ -122,7 +124,7 @@ pub fn setup(app: &mut App) -> std::result::Result<(), Box<dyn std::error::Error
                             continue;
                         }
                         *last_hw.write() = Some(snap.clone());
-                        let _ = app_handle.emit("hw:update", &snap.for_display());
+                        emit_hw_update(&app_handle, &snap.for_display());
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
@@ -162,6 +164,12 @@ pub fn setup(app: &mut App) -> std::result::Result<(), Box<dyn std::error::Error
     });
 
     // 10. Apply initial overlay window state (visibility / position)
+    #[cfg(windows)]
+    if let Some(config_window) = app.get_webview_window("config") {
+        if let Ok(hwnd) = config_window.hwnd() {
+            crate::ipc::events::register_config_window_hwnd(hwnd.0 as isize);
+        }
+    }
     if let Some(state) = app.try_state::<AppState>() {
         apply_initial_window_state(app, &state.config.snapshot());
     }
@@ -296,7 +304,8 @@ pub async fn quit_gracefully(app: AppHandle) {
 pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
     if matches!(event, WindowEvent::Destroyed) {
         #[cfg(windows)]
-        if window.label() == "overlay" {
+        if crate::ipc::commands::window_cmd::is_active_overlay_label(window.label()) {
+            crate::ipc::commands::window_cmd::clear_active_overlay_hwnd();
             crate::windows_api::taskbar::stop_overlay_watchers();
             crate::windows_api::custom_tooltip::destroy();
         }

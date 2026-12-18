@@ -73,13 +73,19 @@ impl ShellIdentity {
 pub enum RecoveryAction {
     Wait,
     Destroy,
+    /// 原生句柄已失效或销毁超时，放弃僵尸标签并立即使用新标签重建
+    AbandonAndCreate,
     DockOrCreate,
 }
+
+/// 等待 Tauri 回收旧窗口标签的最大轮询次数，超时后视为僵尸标签直接替换
+const MAX_DESTROY_WAIT_TICKS: u8 = 2;
 
 pub struct OverlayRecovery {
     shell: Option<ShellIdentity>,
     invalidated: bool,
     destroying: bool,
+    destroy_wait_ticks: u8,
 }
 
 impl OverlayRecovery {
@@ -88,10 +94,11 @@ impl OverlayRecovery {
             shell,
             invalidated: false,
             destroying: false,
+            destroy_wait_ticks: 0,
         }
     }
 
-    /// None means Tauri has removed the label; Some(false) is a stale HWND.
+    /// None 表示 Tauri 已移除该窗口标签；Some(false) 表示底层 HWND 已失效
     pub fn observe(
         &mut self,
         shell: Option<ShellIdentity>,
@@ -104,10 +111,20 @@ impl OverlayRecovery {
         if window_valid.is_none() {
             self.invalidated = false;
             self.destroying = false;
+            self.destroy_wait_ticks = 0;
         } else {
-            self.invalidated |= window_valid == Some(false);
+            let stale_hwnd = window_valid == Some(false);
+            self.invalidated |= stale_hwnd;
             if self.destroying {
+                self.destroy_wait_ticks = self.destroy_wait_ticks.saturating_add(1);
+                if self.destroy_wait_ticks >= MAX_DESTROY_WAIT_TICKS && shell.is_some() {
+                    return RecoveryAction::AbandonAndCreate;
+                }
                 return RecoveryAction::Wait;
+            }
+            // 原生句柄已失效时，Tao 销毁消息无法送达，直接放弃旧标签重建
+            if stale_hwnd && shell.is_some() {
+                return RecoveryAction::AbandonAndCreate;
             }
             if self.invalidated {
                 return RecoveryAction::Destroy;
@@ -120,8 +137,21 @@ impl OverlayRecovery {
         }
     }
 
+    /// 标记当前悬浮窗实例已失效（如 WebView2 进程崩溃），触发下一轮重建
+    pub fn invalidate(&mut self) {
+        self.invalidated = true;
+    }
+
     pub fn destroy_requested(&mut self) {
         self.destroying = true;
+        self.destroy_wait_ticks = 0;
+    }
+
+    /// 放弃僵尸窗口标签并切换到新标签后重置恢复状态
+    pub fn abandoned(&mut self) {
+        self.invalidated = false;
+        self.destroying = false;
+        self.destroy_wait_ticks = 0;
     }
 }
 
@@ -212,10 +242,18 @@ mod tests {
         );
         assert_eq!(
             recovery.observe(current, Some(false)),
-            RecoveryAction::Destroy
+            RecoveryAction::AbandonAndCreate
         );
+        recovery.abandoned();
+        assert_eq!(recovery.observe(None, Some(false)), RecoveryAction::Destroy);
         recovery.destroy_requested();
-        assert_eq!(recovery.observe(None, None), RecoveryAction::Wait);
+        // 销毁后若标签长时间未释放，超时应触发放弃重建而非永久死锁
+        assert_eq!(recovery.observe(current, Some(false)), RecoveryAction::Wait);
+        assert_eq!(
+            recovery.observe(current, Some(false)),
+            RecoveryAction::AbandonAndCreate
+        );
+        recovery.abandoned();
         assert_eq!(
             recovery.observe(current, None),
             RecoveryAction::DockOrCreate

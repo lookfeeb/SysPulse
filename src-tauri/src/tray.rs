@@ -1,6 +1,6 @@
 use crate::app::AppState;
 use crate::error::Result;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
 use tauri::menu::{Menu, MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
@@ -12,12 +12,14 @@ const MENU_ID_QUIT: &str = "quit";
 
 pub struct TrayState {
     pub last_tooltip_update_ms: AtomicI64,
+    pub tooltip_in_flight: AtomicBool,
 }
 
 impl TrayState {
     fn new() -> Self {
         Self {
             last_tooltip_update_ms: AtomicI64::new(0),
+            tooltip_in_flight: AtomicBool::new(false),
         }
     }
 }
@@ -86,7 +88,8 @@ pub fn maybe_update_tray_stats(app: &AppHandle, snap: &crate::monitor::Snapshot)
         return;
     };
     let prev = mgr.last_tooltip_update_ms.load(Ordering::Relaxed);
-    if now - prev < 1000 {
+    // 托盘提示按 2 秒节流，且异步执行并防重入，避免 Explorer 卡顿时阻塞实时数据转发
+    if now - prev < 2000 || mgr.tooltip_in_flight.swap(true, Ordering::AcqRel) {
         return;
     }
     mgr.last_tooltip_update_ms.store(now, Ordering::Relaxed);
@@ -100,10 +103,14 @@ pub fn maybe_update_tray_stats(app: &AppHandle, snap: &crate::monitor::Snapshot)
     });
 
     let tooltip = build_tooltip(snap, hw.as_ref());
-
-    if let Some(tray) = app.tray_by_id(TRAY_ID) {
-        let _ = tray.set_tooltip(Some(tooltip));
-    }
+    let app_handle = app.clone();
+    let mgr_arc = mgr.inner().clone();
+    tauri::async_runtime::spawn(async move {
+        if let Some(tray) = app_handle.tray_by_id(TRAY_ID) {
+            let _ = tray.set_tooltip(Some(tooltip));
+        }
+        mgr_arc.tooltip_in_flight.store(false, Ordering::Release);
+    });
 }
 
 /// Build a compact tooltip that fits within the Windows 128-char limit.

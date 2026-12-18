@@ -205,30 +205,17 @@ function autoFitWindow(root: HTMLElement, options: { allowShrink?: boolean } = {
   }
   fitFrame = requestAnimationFrame(async () => {
     fitFrame = null;
-    const previousWidth = root.style.width;
-    const previousMaxWidth = root.style.maxWidth;
-    const previousFlexWrap = root.style.flexWrap;
-    const previousHeight = root.style.height;
-    const previousOverflow = root.style.overflow;
-    root.style.width = "max-content";
-    root.style.maxWidth = "none";
-    root.style.flexWrap = "nowrap";
-    root.style.height = "auto";
-    root.style.overflow = "visible";
-    const rect = root.getBoundingClientRect();
-    // The root already includes its edge padding; fit the actual text without
-    // leaving a fixed-width tail after the final metric.
-    let w = Math.max(40, Math.ceil(Math.max(rect.width, root.scrollWidth)));
-    let h = Math.max(24, Math.ceil(Math.max(rect.height, root.scrollHeight)) + 4);
+    // 直接测量网格自然尺寸，避免每次数值刷新修改 #root 样式触发强制同步回流
+    const grid = root.querySelector<HTMLElement>(".ov-grid");
+    const target = grid && !grid.classList.contains("hidden") ? grid : root;
+    const rect = target.getBoundingClientRect();
+    const extraW = target === grid ? 2 : 0;
+    let w = Math.max(40, Math.ceil(Math.max(rect.width, target.scrollWidth)) + extraW);
+    let h = Math.max(24, Math.ceil(Math.max(rect.height, target.scrollHeight)) + 4);
     if (!options.allowShrink && lastFitWidth > 0) {
       w = Math.max(w, lastFitWidth);
       h = Math.max(h, lastFitHeight);
     }
-    root.style.width = previousWidth;
-    root.style.maxWidth = previousMaxWidth;
-    root.style.flexWrap = previousFlexWrap;
-    root.style.height = previousHeight;
-    root.style.overflow = previousOverflow;
     if (Math.abs(w - lastFitWidth) < 2 && Math.abs(h - lastFitHeight) < 2) return;
     lastFitWidth = w;
     lastFitHeight = h;
@@ -325,7 +312,7 @@ async function main() {
   }
 
   const resizeObserver = new ResizeObserver(() => {
-    autoFitWindow(root, { allowShrink: true });
+    // 窗口尺寸变动时仅同步提示命中区，避免反向再次触发 resize_overlay 形成循环
     syncTooltipRegions(root);
   });
   resizeObserver.observe(root);
@@ -353,7 +340,8 @@ async function main() {
       setText(valCpu, `${Math.round(s.cpu.usagePercent)}%`),
       setText(valMem, `${Math.round(s.memory.usedPercent)}%`),
     ].some(Boolean);
-    if (changed) autoFitWindow(root, { allowShrink: true });
+    // 实时数据刷新仅允许按需增宽，防止网速/占用位数波动导致窗口反复缩放抖动
+    if (changed) autoFitWindow(root);
   });
 
   let lastHardwareAt: number | null = null;
@@ -384,7 +372,7 @@ async function main() {
       const mbTemps = (h.motherboard?.temperaturesC ?? []).map((t) => t.value);
       changed.push(setText(valMbTemp, fmtTemp(maxValid(mbTemps))));
     }
-    if (changed.some(Boolean)) autoFitWindow(root, { allowShrink: true });
+    if (changed.some(Boolean)) autoFitWindow(root);
   };
 
   await listen<HwSnapshot>("hw:update", (e) => {
@@ -400,7 +388,10 @@ async function main() {
     }
   });
   const freshnessTimer = setInterval(() => {
-    if (lastHardwareAt != null) renderHardware(lastHardware);
+    // 读数仍新鲜时跳过重复 DOM 渲染，仅在临近或超过延迟阈值时刷新状态
+    if (lastHardwareAt != null && performance.now() - lastHardwareAt >= 4500) {
+      renderHardware(lastHardware);
+    }
   }, 1000);
   window.addEventListener("beforeunload", () => clearInterval(freshnessTimer), { once: true });
 

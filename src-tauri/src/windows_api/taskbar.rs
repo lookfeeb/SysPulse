@@ -17,9 +17,10 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowExW, FindWindowW, GetWindowRect, IsWindow, SetWindowPos,
-    EVENT_OBJECT_REORDER, EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND, HWND_TOPMOST, OBJID_WINDOW,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WINEVENT_OUTOFCONTEXT,
+    EnumWindows, FindWindowExW, FindWindowW, GetWindowLongPtrW, GetWindowRect, IsWindow,
+    SetWindowPos, EVENT_OBJECT_REORDER, EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND, GWL_STYLE,
+    HWND_TOPMOST, OBJID_CLIENT, OBJID_WINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    WINEVENT_OUTOFCONTEXT, WS_CHILD,
 };
 
 thread_local! {
@@ -61,9 +62,11 @@ pub fn watch_overlay_z_order(overlay: HWND) -> windows::core::Result<()> {
             #[cfg(test)]
             reference_override: None,
         };
+        // 仅订阅前景切换、窗口显示与重排，跳过高频的 EVENT_OBJECT_HIDE 事件
         for (first, last) in [
             (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
-            (EVENT_OBJECT_SHOW, EVENT_OBJECT_REORDER),
+            (EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW),
+            (EVENT_OBJECT_REORDER, EVENT_OBJECT_REORDER),
         ] {
             let hook = unsafe {
                 SetWinEventHook(
@@ -107,9 +110,11 @@ unsafe extern "system" fn on_shell_window_event(
     _thread: u32,
     _time: u32,
 ) {
-    // Reorder can name the desktop/client parent rather than the taskbar.
-    if event != EVENT_SYSTEM_FOREGROUND && event != EVENT_OBJECT_REORDER && object != OBJID_WINDOW.0
-    {
+    // 仅处理顶层窗口显示及窗口/客户区重排，过滤海量非窗口控件辅助功能事件
+    if event == EVENT_OBJECT_SHOW && object != OBJID_WINDOW.0 {
+        return;
+    }
+    if event == EVENT_OBJECT_REORDER && object != OBJID_WINDOW.0 && object != OBJID_CLIENT.0 {
         return;
     }
     HANDLING_Z_ORDER.with(|handling| {
@@ -145,6 +150,10 @@ unsafe extern "system" fn on_shell_window_event(
 /// A topmost flag alone does not preserve order among topmost windows: Explorer
 /// can raise the taskbar later, and Tao ignores repeated `always_on_top(true)`.
 pub fn ensure_overlay_above_taskbar(overlay: HWND) -> windows::core::Result<()> {
+    // 已挂载为任务栏子窗口时，直接检测兄弟 Z 序，免去高频事件下的 FindWindowW 查找
+    if unsafe { GetWindowLongPtrW(overlay, GWL_STYLE) as u32 & WS_CHILD.0 != 0 } {
+        return docking::raise_child_if_needed(overlay).map(|_| ());
+    }
     let Ok(taskbar) = (unsafe { FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) }) else {
         return Ok(());
     };

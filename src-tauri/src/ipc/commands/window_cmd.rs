@@ -1,7 +1,7 @@
 use crate::app::AppState;
 use crate::config::OverlayConfig;
 use crate::error::{AppError, IpcError};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 #[cfg(windows)]
 use windows::Win32::Foundation::RECT;
 #[cfg(windows)]
@@ -9,6 +9,41 @@ use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 
 const CONFIG_LABEL: &str = "config";
 const OVERLAY_LABEL: &str = "overlay";
+
+/// 当前活跃悬浮窗代数；0 对应初始标签 "overlay"，重建避让僵尸标签时递增为 "overlay-N"
+static OVERLAY_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(windows)]
+static OVERLAY_WEBVIEW_FAILED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+#[cfg(windows)]
+static WATCHED_WEBVIEW_HWND: std::sync::atomic::AtomicIsize =
+    std::sync::atomic::AtomicIsize::new(0);
+#[cfg(windows)]
+static ACTIVE_OVERLAY_HWND: std::sync::atomic::AtomicIsize =
+    std::sync::atomic::AtomicIsize::new(0);
+
+#[cfg(windows)]
+pub(crate) fn clear_active_overlay_hwnd() {
+    ACTIVE_OVERLAY_HWND.store(0, std::sync::atomic::Ordering::Release);
+}
+
+pub(crate) fn active_overlay_label() -> String {
+    match OVERLAY_GENERATION.load(std::sync::atomic::Ordering::Acquire) {
+        0 => OVERLAY_LABEL.to_string(),
+        gen => format!("{OVERLAY_LABEL}-{gen}"),
+    }
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn is_active_overlay_label(label: &str) -> bool {
+    label == active_overlay_label()
+}
+
+#[cfg(any(windows, test))]
+fn rotate_overlay_label() -> String {
+    let gen = OVERLAY_GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+    format!("{OVERLAY_LABEL}-{gen}")
+}
 
 #[cfg(all(test, windows, feature = "desktop-tests"))]
 #[path = "window_cmd/desktop_tests.rs"]
@@ -222,25 +257,27 @@ struct OverlayTooltipHit {
 }
 
 #[cfg(windows)]
-fn overlay_tooltip_hit_test(app: &AppHandle) -> Option<OverlayTooltipHit> {
+fn overlay_tooltip_hit_test(_app: &AppHandle) -> Option<OverlayTooltipHit> {
     use windows::Win32::Foundation::{HWND, POINT};
-    use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, WindowFromPoint};
+    use windows::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetCursorPos, IsWindow, IsWindowVisible, WindowFromPoint,
+    };
 
-    let window = app.get_webview_window(OVERLAY_LABEL)?;
-    if !window.is_visible().ok()? {
+    // 直接读取缓存句柄与 Win32 状态，避免每 120ms 跨线程同步阻塞主 UI 线程
+    let raw = ACTIVE_OVERLAY_HWND.load(std::sync::atomic::Ordering::Acquire);
+    if raw == 0 {
         return None;
     }
-    let hwnd = window.hwnd().ok()?;
-    let owner = HWND(hwnd.0 as _);
+    let owner = HWND(raw as *mut _);
     let mut window_rect = RECT::default();
     let mut cursor = POINT::default();
     unsafe {
-        GetWindowRect(owner, &mut window_rect).ok()?;
-        GetCursorPos(&mut cursor).ok()?;
-        // A menu or another window covering the overlay must dismiss the card.
-        if !crate::windows_api::taskbar::is_overlay_hit(owner, WindowFromPoint(cursor)) {
+        if !IsWindow(owner).as_bool() || !IsWindowVisible(owner).as_bool() {
             return None;
         }
+        GetWindowRect(owner, &mut window_rect).ok()?;
+        GetCursorPos(&mut cursor).ok()?;
     }
     if cursor.x < window_rect.left
         || cursor.x >= window_rect.right
@@ -249,8 +286,14 @@ fn overlay_tooltip_hit_test(app: &AppHandle) -> Option<OverlayTooltipHit> {
     {
         return None;
     }
+    unsafe {
+        // 仅光标落在悬浮窗区域内时再做命中检测，菜单或其他窗口遮挡时隐藏提示卡
+        if !crate::windows_api::taskbar::is_overlay_hit(owner, WindowFromPoint(cursor)) {
+            return None;
+        }
+    }
 
-    let scale = window.scale_factor().ok()?.max(0.1);
+    let scale = (unsafe { GetDpiForWindow(owner) }.max(96) as f64) / 96.0;
     let client_x = (cursor.x - window_rect.left) as f64 / scale;
     let client_y = (cursor.y - window_rect.top) as f64 / scale;
     let regions = OVERLAY_TOOLTIP_REGIONS.get_or_init(Default::default);
@@ -849,6 +892,15 @@ pub(crate) fn open_config_window(app: &AppHandle) -> Result<(), AppError> {
     w.show().map_err(AppError::Tauri)?;
     w.unminimize().map_err(AppError::Tauri)?;
     w.set_focus().map_err(AppError::Tauri)?;
+    // 主窗口从隐藏恢复可见时，立即补发最新缓存快照，避免首帧等待下一次采样周期
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Some(snap) = state.last_snapshot.read().clone() {
+            let _ = app.emit_to(CONFIG_LABEL, "stats:update", &snap);
+        }
+        if let Some(hw) = state.last_hw_snapshot.read().as_ref().filter(|s| s.is_connected()) {
+            let _ = app.emit_to(CONFIG_LABEL, "hw:update", &hw.for_display());
+        }
+    }
     tracing::debug!("config window shown");
     Ok(())
 }
@@ -864,7 +916,7 @@ pub fn hide_config_window(app: AppHandle) -> Result<(), IpcError> {
 
 pub fn apply_overlay_config(app: &AppHandle, cfg: &OverlayConfig) -> Result<(), AppError> {
     let _ = cfg;
-    if let Some(w) = app.get_webview_window(OVERLAY_LABEL) {
+    if let Some(w) = app.get_webview_window(&active_overlay_label()) {
         w.set_ignore_cursor_events(false).map_err(AppError::Tauri)?;
         #[cfg(not(windows))]
         {
@@ -891,7 +943,7 @@ pub fn resize_overlay(
     args: ResizeArgs,
 ) -> Result<(), IpcError> {
     let _ = state;
-    if let Some(w) = app.get_webview_window(OVERLAY_LABEL) {
+    if let Some(w) = app.get_webview_window(&active_overlay_label()) {
         let scale = w.scale_factor().unwrap_or(1.0).max(0.1);
         let width = logical_to_physical(args.width.max(40), scale);
         let height = logical_to_physical(args.height.max(20), scale);
@@ -927,9 +979,10 @@ fn dock_overlay_with_size(
 ) -> Result<(), AppError> {
     #[cfg(windows)]
     {
+        let label = active_overlay_label();
         let w = app
-            .get_webview_window(OVERLAY_LABEL)
-            .ok_or_else(|| AppError::NotFound(OVERLAY_LABEL.into()))?;
+            .get_webview_window(&label)
+            .ok_or_else(|| AppError::NotFound(label))?;
         let hwnd = w.hwnd()?.0 as isize;
         app.run_on_main_thread(move || {
             use windows::Win32::Foundation::HWND;
@@ -996,7 +1049,10 @@ fn restore_taskbar_overlay(
         use windows::Win32::Foundation::HWND;
         use windows::Win32::UI::WindowsAndMessaging::IsWindow;
 
-        let window = app.get_webview_window(OVERLAY_LABEL);
+        if OVERLAY_WEBVIEW_FAILED.swap(false, std::sync::atomic::Ordering::AcqRel) {
+            recovery.invalidate();
+        }
+        let window = app.get_webview_window(&active_overlay_label());
         let valid = window.as_ref().map(|window| {
             window
                 .hwnd()
@@ -1016,6 +1072,18 @@ fn restore_taskbar_overlay(
                 }
                 return Ok(());
             }
+            RecoveryAction::AbandonAndCreate => {
+                let next_label = rotate_overlay_label();
+                clear_active_overlay_hwnd();
+                tracing::warn!(
+                    next_label = %next_label,
+                    "overlay HWND lost or destroy timed out; abandoning zombie label and recreating"
+                );
+                if let Some(window) = window {
+                    let _ = window.destroy();
+                }
+                recovery.abandoned();
+            }
             RecoveryAction::DockOrCreate => {}
         }
     }
@@ -1026,33 +1094,57 @@ fn restore_taskbar_overlay(
 }
 
 fn get_or_create_overlay_window(app: &AppHandle) -> Result<Option<tauri::WebviewWindow>, AppError> {
-    if let Some(w) = app.get_webview_window(OVERLAY_LABEL) {
+    let label = active_overlay_label();
+    if let Some(w) = app.get_webview_window(&label) {
         return Ok(Some(w));
     }
 
-    let Some(config) = app
+    let Some(mut config) = app
         .config()
         .app
         .windows
         .iter()
         .find(|window| window.label == OVERLAY_LABEL)
+        .cloned()
     else {
         return Ok(None);
     };
+    config.label = label;
 
-    let w = tauri::WebviewWindowBuilder::from_config(app, config)
+    let w = tauri::WebviewWindowBuilder::from_config(app, &config)
         .map_err(AppError::Tauri)?
         .build()
         .map_err(AppError::Tauri)?;
-    tracing::info!("overlay WebView recreated");
+    tracing::info!(label = %config.label, "overlay WebView recreated");
     watch_overlay_events(app, &w)?;
     Ok(Some(w))
+}
+
+#[cfg(test)]
+mod overlay_label_tests {
+    use super::*;
+
+    #[test]
+    fn active_label_starts_with_overlay_and_rotates_uniquely() {
+        let initial = active_overlay_label();
+        assert!(initial == OVERLAY_LABEL || initial.starts_with("overlay-"));
+        assert!(is_active_overlay_label(&initial));
+        let next = rotate_overlay_label();
+        assert!(next.starts_with("overlay-"));
+        assert_ne!(initial, next);
+        assert!(is_active_overlay_label(&next));
+        assert!(!is_active_overlay_label(&initial));
+        // 恢复初始代数，避免影响同进程其它依赖默认标签的测试
+        OVERLAY_GENERATION.store(0, std::sync::atomic::Ordering::Release);
+    }
 }
 
 fn watch_overlay_events(app: &AppHandle, w: &tauri::WebviewWindow) -> Result<(), AppError> {
     #[cfg(windows)]
     {
         let hwnd = w.hwnd()?.0 as isize;
+        ACTIVE_OVERLAY_HWND.store(hwnd, std::sync::atomic::Ordering::Release);
+        watch_overlay_webview_health(w, hwnd);
         let input_app = app.clone();
         app.run_on_main_thread(move || {
             if crate::app::is_shutting_down() {
@@ -1082,4 +1174,47 @@ fn watch_overlay_events(app: &AppHandle, w: &tauri::WebviewWindow) -> Result<(),
     #[cfg(not(windows))]
     let _ = (app, w);
     Ok(())
+}
+
+/// 监听悬浮窗 WebView2 进程异常退出，高负载崩溃时标记失效交由看门狗自动重建
+#[cfg(windows)]
+fn watch_overlay_webview_health(w: &tauri::WebviewWindow, hwnd: isize) {
+    use std::sync::atomic::Ordering;
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+    };
+    use webview2_com::ProcessFailedEventHandler;
+
+    if WATCHED_WEBVIEW_HWND.swap(hwnd, Ordering::AcqRel) == hwnd {
+        return;
+    }
+    let expected_gen = OVERLAY_GENERATION.load(Ordering::Acquire);
+    let _ = w.with_webview(move |platform_webview| unsafe {
+        let Ok(core) = platform_webview.controller().CoreWebView2() else {
+            return;
+        };
+        let handler = ProcessFailedEventHandler::create(Box::new(move |_, args| {
+            let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND(0);
+            if let Some(args) = args {
+                let _ = args.ProcessFailedKind(&mut kind);
+            }
+            if OVERLAY_GENERATION.load(Ordering::Acquire) != expected_gen {
+                return Ok(());
+            }
+            if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED
+                || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
+            {
+                tracing::warn!(kind = kind.0, "overlay WebView2 process exited; scheduling rebuild");
+                OVERLAY_WEBVIEW_FAILED.store(true, Ordering::Release);
+            } else {
+                tracing::warn!(kind = kind.0, "overlay WebView2 process failed event");
+            }
+            Ok(())
+        }));
+        let mut token = 0_i64;
+        if let Err(error) = core.add_ProcessFailed(&handler, &mut token) {
+            tracing::warn!(?error, "register overlay WebView2 ProcessFailed handler failed");
+        }
+    });
 }
