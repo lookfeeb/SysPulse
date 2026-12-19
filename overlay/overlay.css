@@ -20,8 +20,16 @@ body {
   cursor: default;
 }
 
+/* 悬浮窗宽度采用只增不减防抖，内容靠右贴合托盘区，将富余留白留在左侧任务栏空白方向 */
+body {
+  display: flex;
+  justify-content: flex-end;
+  justify-content: safe flex-end;
+}
+
 #root {
   display: inline-flex;
+  flex: 0 0 auto;
   -webkit-app-region: no-drag;
   flex-direction: column;
   flex-wrap: nowrap;

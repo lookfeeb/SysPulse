@@ -312,10 +312,11 @@ async function main() {
   }
 
   const resizeObserver = new ResizeObserver(() => {
-    // 窗口尺寸变动时仅同步提示命中区，避免反向再次触发 resize_overlay 形成循环
+    // 窗口或内容尺寸变动时同步提示命中区，确保右对齐后的坐标始终准确，且不反向触发 resize_overlay
     syncTooltipRegions(root);
   });
   resizeObserver.observe(root);
+  resizeObserver.observe(document.body);
 
   // Update on stats events
   const valDown = root.querySelector<HTMLElement>('[data-key="net-down"] .val')!;
