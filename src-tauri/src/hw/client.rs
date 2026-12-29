@@ -47,7 +47,7 @@ enum Operation {
     Stop,
 }
 enum Output {
-    Snapshot(HwSnapshot),
+    Snapshot(Box<HwSnapshot>),
     Unit,
 }
 struct Job {
@@ -208,7 +208,7 @@ impl HwClient {
     }
     pub async fn snapshot(&self) -> Result<HwSnapshot, HwClientError> {
         match self.request(Operation::Snapshot).await? {
-            Output::Snapshot(s) => Ok(s),
+            Output::Snapshot(s) => Ok(*s),
             _ => Err(HwClientError::Module("Invalid snapshot result".into())),
         }
     }
@@ -298,6 +298,7 @@ fn worker(state: &Weak<Inner>, path: PathBuf, mut rx: mpsc::Receiver<Job>, stop:
             Operation::Snapshot => native
                 .invoke(1, "", 0.0)
                 .and_then(binary::decode)
+                .map(Box::new)
                 .map(Output::Snapshot),
             Operation::SetFan(id, value) => native.invoke(2, &id, value).map(|_| Output::Unit),
             Operation::ResetFan(id) => native.invoke(3, &id, 0.0).map(|_| Output::Unit),

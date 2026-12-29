@@ -1,10 +1,11 @@
+import { installIsland } from "./island";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Menu } from "@tauri-apps/api/menu";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { fmtFreq, fmtPct, fmtRpm, fmtSpeed, fmtTemp, maxValid, sumValid } from "@/utils/format";
-import { expandOrderedItems, overlayPairFor } from "@/utils/overlayItems";
-import type { OverlayItem } from "@/bindings";
+import { expandOrderedItems, overlayItemOptions, overlayPairFor } from "@/utils/overlayItems";
+import type { OverlayConfig, OverlayItem } from "@/bindings";
 import { sensorAge, visibleHardware } from "@/utils/hardwareFreshness";
 
 interface InterfaceStats {
@@ -34,26 +35,24 @@ interface HwSnapshot {
   fans?: { rpm: number | null }[];
 }
 
-interface OverlayConfig {
-  items: string[];
-}
-
 interface AppInfo {
   configDir: string;
   logsDir: string;
 }
 
 function applyConfig(cfg: OverlayConfig, root: HTMLElement) {
-  lastFitWidth = 0;
-  lastFitHeight = 0;
+  document.body.classList.toggle("island", cfg.desktop);
+  const edge = cfg.anchor?.edge ?? "top";
+  document.body.dataset.edge = edge;
+  document.body.classList.toggle("vertical", cfg.desktop && edge !== "top");
+  const along = Math.min(10000, cfg.anchor?.offset ?? 5000) / 10000;
+  root.style.setProperty("--anchor-x", String(edge === "top" ? along : edge === "right" ? 1 : 0));
+  root.style.setProperty("--anchor-y", String(edge === "top" ? 0 : along));
+  stripWidth = stripHeight = 0;
+  lastFit = undefined;
 
   const orderedKeys = expandOrderedItems(cfg.items);
   const wanted = new Set<string>(orderedKeys);
-  for (const key of orderedKeys) {
-    const el = root.querySelector<HTMLElement>(`.ov-item[data-key="${key}"]`);
-    if (el) root.appendChild(el);
-  }
-
   // Show/hide items based on config.items
   root.querySelectorAll<HTMLElement>(".ov-item").forEach((el) => {
     const key = el.dataset.key || "";
@@ -66,170 +65,162 @@ function applyConfig(cfg: OverlayConfig, root: HTMLElement) {
   layoutItems(root, orderedKeys);
 }
 
-function ensureOverlayGrid(root: HTMLElement): HTMLElement {
-  let grid = root.querySelector<HTMLElement>(".ov-grid");
-  if (!grid) {
-    grid = document.createElement("div");
-    grid.className = "ov-grid";
+const icons = {
+  temperature: "M7 11V5a3 3 0 0 1 6 0v6a4.5 4.5 0 1 1-6 0Z M10 8v6m-1 0a1 1 0 1 0 2 0 1 1 0 1 0-2 0 M15.5 5H17m-1.5 3H17",
+  frequency: "M2 11h4l3-8 3 14 2-6h4",
+  cpu: "M4 4h12v12H4z M7 7h6v6H7z M7 2v2m6-2v2M7 16v2m6-2v2M2 7h2m-2 6h2m12-6h2m-2 6h2",
+  mem: "M2 5h16v10H2z M5 8v3m3-3v3m4-3v3m3-3v3 M5 15v2m5-2v2m5-2v2",
+  gpu: "M2 4h16v11H2z M6 17h7 M13 7v5m2-5v5 M10 9.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0",
+  fan: "M10 8a2 2 0 1 1 0 4 2 2 0 1 1 0-4 M9 8C6 1 16 0 14 5Q13 7 11 8 M12 9C19 6 20 16 15 14Q13 13 12 11 M11 12C14 19 4 20 6 15Q7 13 9 12 M8 11C1 14 0 4 5 6Q7 7 8 9",
+  disk: "M4 3h12l2 9v4H2v-4z M2 11h16 M5 13.5h1 M9 13.5h1",
+  mb: "M3 2h14v16H3z M6 5h5v5H6z M14 5v5 M6 13h8 M6 15.5h4",
+  up: "M10 17V3m-6 6 6-6 6 6",
+  down: "M10 3v14m-6-6 6 6 6-6",
+};
+
+type Icon = keyof typeof icons;
+const metricIcon: Record<OverlayItem, Icon> = {
+  cpu: "cpu", "cpu-temp": "temperature", "cpu-freq": "frequency", mem: "mem",
+  gpu: "gpu", "gpu-usage": "gpu", "gpu-temp": "gpu", "mb-temp": "mb",
+  "disk-temp": "disk", "disk-read": "disk", "disk-write": "disk",
+  "fan-rpm": "fan", "net-up": "up", "net-down": "down",
+};
+
+function createIcon(name: Icon, label: string) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 20 20");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", label);
+  svg.classList.add("metric-icon", "icon-" + name);
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("d", icons[name]);
+  svg.append(path);
+  return svg;
+}
+
+function layoutItems(root: HTMLElement, orderedKeys: OverlayItem[]) {
+  const grid = root.querySelector<HTMLElement>(".ov-grid")!;
+  const items = new Map<OverlayItem, HTMLElement>();
+  for (const item of root.querySelectorAll<HTMLElement>(".ov-item")) {
+    items.set(item.dataset.key as OverlayItem, item);
+    root.append(item);
   }
-  return grid;
-}
-
-type LayoutUnit =
-  | { kind: "single"; item: HTMLElement }
-  | { kind: "pair"; first: HTMLElement; second: HTMLElement };
-
-function createPairCell(unit: Extract<LayoutUnit, { kind: "pair" }>): HTMLElement {
-  const cell = document.createElement("div");
-  cell.className = "ov-pair-cell";
-  cell.append(unit.first, unit.second);
-  return cell;
-}
-
-function layoutItems(root: HTMLElement, orderedKeys: string[]) {
-  const allItems = Array.from(root.querySelectorAll<HTMLElement>(".ov-item"));
-  const grid = ensureOverlayGrid(root);
-  const stash = document.createDocumentFragment();
-  for (const item of allItems) stash.appendChild(item);
-  root.querySelectorAll(".ov-pair-cell").forEach((cell) => cell.remove());
-
   grid.replaceChildren();
-  for (const item of allItems) {
-    item.style.gridColumn = "";
-    item.style.gridRow = "";
-  }
-
-  const itemByKey = new Map(
-    allItems.map((item) => [item.dataset.key || "", item] as const),
-  );
-  const handled = new Set<string>();
-  const units: LayoutUnit[] = [];
-  for (const key of orderedKeys) {
-    if (handled.has(key)) continue;
-    const pair = overlayPairFor(key as OverlayItem);
-    if (pair) {
-      const displayPair =
-        pair[0] === "net-down" && pair[1] === "net-up"
-          ? (["net-up", "net-down"] as const)
-          : pair;
-      const first = itemByKey.get(displayPair[0]);
-      const second = itemByKey.get(displayPair[1]);
-      if (first && second) {
-        units.push({ kind: "pair", first, second });
-        handled.add(pair[0]);
-        handled.add(pair[1]);
-        continue;
+  const vertical = document.body.classList.contains("vertical");
+  let column = 0;
+  let half = false;
+  for (let i = 0; i < orderedKeys.length; i++) {
+    const key = orderedKeys[i];
+    const icon = metricIcon[key];
+    const pair = overlayPairFor(key);
+    const network = key === "net-down";
+    const keys: OverlayItem[] = network ? ["net-up", "net-down"] : pair ?? [key];
+    const group = document.createElement("div");
+    group.className = "metric-group";
+    if (pair) group.classList.add("io-group");
+    if (!pair) {
+      const label = overlayItemOptions.find(option => option.value === key)?.label ?? key;
+      group.append(createIcon(icon, label));
+    }
+    for (const k of keys) {
+      const item = items.get(k)!;
+      if (network && !item.querySelector(".metric-icon")) {
+        item.prepend(createIcon(metricIcon[k], k === "net-up" ? "上传" : "下载"));
+      }
+      group.append(item);
+    }
+    if (!vertical) {
+      if (half && keys.length === 2 && grid.lastElementChild instanceof HTMLElement) {
+        grid.lastElementChild.style.gridRow = "1 / 3";
+      }
+      if (!half || keys.length === 2) column++;
+      group.style.gridColumn = String(column);
+      if (keys.length === 2) {
+        group.style.gridRow = "1 / 3";
+        half = false;
+      } else {
+        group.style.gridRow = half ? "2" : "1";
+        half = !half;
       }
     }
-
-    const item = itemByKey.get(key);
-    if (item) {
-      units.push({ kind: "single", item });
-      handled.add(key);
-    }
+    grid.append(group);
+    i += keys.length - 1;
   }
-
-  const occupied = new Set<string>();
-  const nextColumn = (row: 1 | 2, needsBothRows: boolean) => {
-    let column = 1;
-    while (
-      occupied.has(`${row}:${column}`) ||
-      (needsBothRows && (occupied.has(`1:${column}`) || occupied.has(`2:${column}`)))
-    ) {
-      column += 1;
-    }
-    return column;
-  };
-  const placeNode = (node: HTMLElement, row: 1 | 2, column: number, spanRows = false) => {
-    node.style.gridRow = spanRows ? "1 / 3" : String(row);
-    node.style.gridColumn = String(column);
-    if (spanRows) {
-      occupied.add(`1:${column}`);
-      occupied.add(`2:${column}`);
-    } else {
-      occupied.add(`${row}:${column}`);
-    }
-    grid.appendChild(node);
-  };
-  const placeItem = (item: HTMLElement, row: 1 | 2, column: number) => {
-    item.style.gridRow = String(row);
-    item.style.gridColumn = String(column);
-    occupied.add(`${row}:${column}`);
-    grid.appendChild(item);
-  };
-  const placeSingle = (unit: Extract<LayoutUnit, { kind: "single" }>, row: 1 | 2) => {
-    const column = nextColumn(row, false);
-    placeItem(unit.item, row, column);
-  };
-
-  const pairUnits = units.filter(
-    (unit): unit is Extract<LayoutUnit, { kind: "pair" }> => unit.kind === "pair",
-  );
-  const singleUnits = units.filter(
-    (unit): unit is Extract<LayoutUnit, { kind: "single" }> => unit.kind === "single",
-  );
-
-  for (const unit of pairUnits) {
-    const column = nextColumn(1, true);
-    placeNode(createPairCell(unit), 1, column, true);
-  }
-
-  const topCount = Math.ceil(singleUnits.length / 2);
-  const topUnits =
-    singleUnits.length % 2 === 1 && singleUnits.length > 3
-      ? [...singleUnits.slice(0, topCount - 1), singleUnits[singleUnits.length - 1]]
-      : singleUnits.slice(0, topCount);
-  const bottomUnits =
-    singleUnits.length % 2 === 1 && singleUnits.length > 3
-      ? singleUnits.slice(topCount - 1, -1)
-      : singleUnits.slice(topCount);
-
-  for (const unit of topUnits) placeSingle(unit, 1);
-  for (const unit of bottomUnits) placeSingle(unit, 2);
-
-  grid.classList.toggle("hidden", grid.children.length === 0);
-  root.prepend(grid);
-
-  for (const item of allItems) {
-    if (!grid.contains(item)) root.appendChild(item);
-  }
+  if (half && grid.lastElementChild instanceof HTMLElement) grid.lastElementChild.style.gridRow = "1 / 3";
+  grid.classList.toggle("hidden", !grid.childElementCount);
 }
 
-let lastFitWidth = 0;
-let lastFitHeight = 0;
+let stripWidth = 0;
+let stripHeight = 0;
+let lastFit: { width: number; height: number; expanded: boolean; side: number[] | null } | undefined;
 let fitFrame: number | null = null;
 
-function autoFitWindow(root: HTMLElement, options: { allowShrink?: boolean } = {}) {
-  if (fitFrame != null) {
-    cancelAnimationFrame(fitFrame);
-  }
-  fitFrame = requestAnimationFrame(async () => {
+// Coalesce readings, but resize immediately for a click or a dismissal.
+function autoFitWindow(root: HTMLElement) {
+  fitFrame ??= requestAnimationFrame(() => {
     fitFrame = null;
-    // 直接测量网格自然尺寸，避免每次数值刷新修改 #root 样式触发强制同步回流
-    const grid = root.querySelector<HTMLElement>(".ov-grid");
-    const target = grid && !grid.classList.contains("hidden") ? grid : root;
-    const rect = target.getBoundingClientRect();
-    const extraW = target === grid ? 2 : 0;
-    let w = Math.max(40, Math.ceil(Math.max(rect.width, target.scrollWidth)) + extraW);
-    let h = Math.max(24, Math.ceil(Math.max(rect.height, target.scrollHeight)) + 4);
-    if (!options.allowShrink && lastFitWidth > 0) {
-      w = Math.max(w, lastFitWidth);
-      h = Math.max(h, lastFitHeight);
+    fitWindow(root);
+  });
+}
+
+function fitWindow(root: HTMLElement) {
+  if (fitFrame != null) cancelAnimationFrame(fitFrame);
+  fitFrame = null;
+  const expanded = document.body.classList.contains("expanded");
+  const desktop = document.body.classList.contains("island");
+  const vertical = document.body.classList.contains("vertical");
+  const grid = root.querySelector<HTMLElement>(".ov-grid")!;
+  const rect = grid.getBoundingClientRect();
+  const extraW = vertical ? 10 : desktop ? 38 : 2;
+  const extraH = vertical ? 36 : desktop ? 18 : 4;
+  // Keep the readings' high-water mark independent of the transient panel.
+  stripWidth = Math.max(stripWidth, 40, Math.ceil(Math.max(rect.width, grid.scrollWidth)) + extraW);
+  stripHeight = Math.max(stripHeight, 24, Math.ceil(Math.max(rect.height, grid.scrollHeight)) + extraH);
+  if (vertical) stripHeight = Math.max(stripHeight, stripWidth + 14, 76);
+  // The top panel wraps its text to the current strip width. Measure after updating it.
+  if (desktop) {
+    root.style.setProperty("--strip-width", stripWidth + "px");
+    root.style.setProperty("--strip-height", stripHeight + "px");
+  }
+  let width = stripWidth;
+  let height = stripHeight;
+  let side: number[] | null = null;
+  if (expanded) {
+    const panel = root.querySelector<HTMLElement>(".island-panel")!;
+    if (vertical) {
+      width += panel.offsetWidth;
+      side = [stripWidth, stripHeight, panel.offsetHeight];
+      height = Math.max(height, panel.offsetHeight);
+    } else {
+      width = Math.max(width, panel.offsetWidth);
+      height += panel.offsetHeight;
     }
-    if (Math.abs(w - lastFitWidth) < 2 && Math.abs(h - lastFitHeight) < 2) return;
-    lastFitWidth = w;
-    lastFitHeight = h;
-    try {
-      await invoke("resize_overlay", { args: { width: w, height: h } });
-    } catch {
-      /* ignore */
-    }
+  }
+  if (desktop) {
+    root.style.setProperty("--island-width", width + "px");
+    root.style.setProperty("--island-height", height + "px");
+  }
+  if (lastFit?.width === width && lastFit.height === height && lastFit.expanded === expanded &&
+      lastFit.side?.join() === side?.join()) return;
+  const args = { width, height, expanded, side };
+  lastFit = args;
+  void invoke("resize_overlay", { args }).catch(() => {
+    if (lastFit === args) lastFit = undefined;
   });
 }
 
 function setText(el: HTMLElement | null, value: string): boolean {
   if (!el || el.textContent === value) return false;
-  el.textContent = value;
+  const reading = /^(-?\d+(?:\.\d+)?)([^\d.].*)$/.exec(value);
+  if (reading) {
+    const unit = document.createElement("span");
+    unit.className = "reading-unit";
+    unit.textContent = reading[2];
+    el.replaceChildren(reading[1], unit);
+  } else {
+    el.textContent = value;
+  }
   return true;
 }
 
@@ -240,9 +231,11 @@ function syncTooltipRegions(root: HTMLElement) {
   if (tooltipRegionFrame != null) cancelAnimationFrame(tooltipRegionFrame);
   tooltipRegionFrame = requestAnimationFrame(() => {
     tooltipRegionFrame = null;
-    // Anchor to the readings instead of the taskbar-height container's padding.
-    const rect = (root.querySelector<HTMLElement>(".ov-grid") ?? root).getBoundingClientRect();
-    const regions = hoverSuppressed ? [] : [
+    // An empty list also clears the previous taskbar hit target on mode change.
+    const rect = !hoverSuppressed && !document.body.classList.contains("island")
+      ? (root.querySelector<HTMLElement>(".ov-grid") ?? root).getBoundingClientRect()
+      : null;
+    const regions = !rect ? [] : [
       { key: "__all__", left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
     ];
     void invoke("register_overlay_tooltip_regions", { args: { regions } }).catch((e) =>
@@ -253,6 +246,7 @@ function syncTooltipRegions(root: HTMLElement) {
 
 async function runMenuAction(action: string) {
   try {
+    if (action === "desktop") await invoke("set_config", { args: { patch: { overlay: { desktop: true } } } });
     if (action === "settings") await invoke("show_config_window");
     if (action === "redock") await invoke("dock_overlay_to_taskbar");
     if (action === "quit") await invoke("quit_app");
@@ -271,7 +265,8 @@ async function createContextMenu() {
   const menu = await Menu.new({
     items: [
       { id: "settings", text: "设置", action: (id) => void runMenuAction(id) },
-      { id: "redock", text: "重新贴合任务栏", action: (id) => void runMenuAction(id) },
+      { id: "desktop", text: "桌面灵动岛", action: (id) => void runMenuAction(id) },
+      { id: "redock", text: "贴合任务栏", action: (id) => void runMenuAction(id) },
       { item: "Separator" },
       { id: "logs", text: "打开日志目录", action: (id) => void runMenuAction(id) },
       { id: "config", text: "打开配置目录", action: (id) => void runMenuAction(id) },
@@ -292,6 +287,10 @@ async function main() {
     hoverSuppressed = true;
     syncTooltipRegions(root);
   });
+  root.addEventListener("pointerup", () => {
+    hoverSuppressed = false;
+    syncTooltipRegions(root);
+  });
   root.addEventListener("pointerleave", () => {
     hoverSuppressed = false;
     syncTooltipRegions(root);
@@ -299,17 +298,26 @@ async function main() {
   // Double-clicks are handled by the native overlay input hook.
   await createContextMenu();
 
+  const configureIsland = await installIsland(root, () => fitWindow(root));
+  let revision = 0;
+  const renderConfig = (cfg: OverlayConfig) => {
+    if (cfg.desktop !== document.body.classList.contains("island")) hoverSuppressed = false;
+    applyConfig(cfg, root);
+    configureIsland(cfg);
+    syncTooltipRegions(root);
+    autoFitWindow(root);
+  };
+  await listen<OverlayConfig>("overlay:config-changed", (e) => {
+    revision++;
+    renderConfig(e.payload);
+  });
   let config: OverlayConfig | null = null;
   try {
     config = await invoke<OverlayConfig>("get_overlay_config");
   } catch (e) {
     console.error("get_overlay_config failed", e);
   }
-  if (config) {
-    applyConfig(config, root);
-    syncTooltipRegions(root);
-    autoFitWindow(root, { allowShrink: true });
-  }
+  if (config && !revision) renderConfig(config);
 
   const resizeObserver = new ResizeObserver(() => {
     // 窗口或内容尺寸变动时同步提示命中区，确保右对齐后的坐标始终准确，且不反向触发 resize_overlay
@@ -395,14 +403,6 @@ async function main() {
     }
   }, 1000);
   window.addEventListener("beforeunload", () => clearInterval(freshnessTimer), { once: true });
-
-  await listen<OverlayConfig>("overlay:config-changed", (e) => {
-    config = e.payload;
-    applyConfig(config, root);
-    syncTooltipRegions(root);
-    autoFitWindow(root, { allowShrink: true });
-  });
-
 }
 
 void main();

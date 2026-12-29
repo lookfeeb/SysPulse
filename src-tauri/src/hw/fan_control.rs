@@ -93,6 +93,7 @@ impl FanControlManager {
             .or_insert_with(|| FanControlEntry::new(fan_id));
         entry.mode = FanControlMode::Manual;
         entry.manual_pwm = pwm;
+        entry.last_written_pwm = None;
         entry.write_failures = 0;
         Ok(status_from_inner(&inner))
     }
@@ -101,6 +102,8 @@ impl FanControlManager {
         &self,
         fan_id: String,
         curve: Vec<FanCurvePoint>,
+        written: f64,
+        temperature: f64,
     ) -> Result<FanControlStatus, String> {
         let curve = normalize_curve(curve)?;
         let mut inner = self.inner.write();
@@ -113,8 +116,18 @@ impl FanControlManager {
             .or_insert_with(|| FanControlEntry::new(fan_id));
         entry.mode = FanControlMode::Curve;
         entry.curve = curve;
+        entry.last_written_pwm = Some(written);
         entry.write_failures = 0;
+        inner.max_temp_c = Some(temperature);
         Ok(status_from_inner(&inner))
+    }
+
+    pub fn confirm_manual(&self, fan_id: &str, written: f64) -> FanControlStatus {
+        let mut inner = self.inner.write();
+        if let Some(entry) = inner.entries.get_mut(fan_id) {
+            entry.last_written_pwm = Some(written);
+        }
+        status_from_inner(&inner)
     }
 
     pub fn reset_entry(&self, fan_id: &str) -> FanControlStatus {
@@ -135,6 +148,9 @@ impl FanControlManager {
         let mut inner = self.inner.write();
         inner.fuse_hold = true;
         inner.fuse_reason = Some(reason);
+        for entry in inner.entries.values_mut() {
+            entry.last_written_pwm = None;
+        }
         status_from_inner(&inner)
     }
 }
@@ -433,6 +449,28 @@ mod tests {
         assert_eq!(fresh_control_temperature(&snap), None);
         snap.cpu = None;
         assert_eq!(fresh_control_temperature(&snap), None);
+    }
+
+    #[test]
+    fn switching_modes_uses_the_latest_confirmed_write() {
+        let m = FanControlManager::new();
+        m.set_manual("cpu".into(), 80.0).unwrap();
+        assert_eq!(
+            m.confirm_manual("cpu", 80.0).entries[0].last_written_pwm,
+            Some(80.0)
+        );
+        let curve = m
+            .set_curve("cpu".into(), default_curve(), 20.0, 40.0)
+            .unwrap();
+        assert_eq!(curve.entries[0].last_written_pwm, Some(20.0));
+        assert_eq!(
+            m.set_manual("cpu".into(), 45.0).unwrap().entries[0].last_written_pwm,
+            None
+        );
+        assert_eq!(
+            m.confirm_manual("cpu", 45.0).entries[0].last_written_pwm,
+            Some(45.0)
+        );
     }
 
     #[test]

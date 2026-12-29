@@ -175,6 +175,8 @@ pub fn setup(app: &mut App) -> std::result::Result<(), Box<dyn std::error::Error
     }
     spawn_taskbar_overlay_watchdog(app.handle().clone());
     spawn_overlay_tooltip_watchdog(app.handle().clone());
+    #[cfg(windows)]
+    crate::ipc::commands::island_cmd::start(app.handle().clone());
 
     #[cfg(windows)]
     {
@@ -259,6 +261,8 @@ pub async fn quit_gracefully(app: AppHandle) {
         return;
     }
     tracing::info!("explicit shutdown requested");
+    #[cfg(windows)]
+    crate::ipc::commands::island_cmd::takeover::stop(&app);
     let cleanup = app.try_state::<AppState>().map(|state| {
         state.fan_watchdog_token.cancel();
         (
@@ -280,12 +284,10 @@ pub async fn quit_gracefully(app: AppHandle) {
                     hw_client.shutdown().await;
                 },
                 async {
+                    sampler.shutdown().await;
                     if let Err(error) = writer.flush().await {
                         tracing::warn!(?error, "traffic flush failed; pending deltas retained");
                     }
-                },
-                async {
-                    sampler.shutdown().await;
                 },
                 async {
                     hw_sampler.shutdown().await;

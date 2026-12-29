@@ -137,6 +137,27 @@ fn attach_to_taskbar(overlay: HWND, taskbar: HWND) -> Result<bool> {
     Ok(true)
 }
 
+/// Reverse the WS_CHILD conversion before positioning in desktop coordinates.
+pub(super) fn detach(overlay: HWND) -> Result<()> {
+    unsafe {
+        let style = GetWindowLongPtrW(overlay, GWL_STYLE) as u32;
+        if style & WS_CHILD.0 != 0 {
+            SetParent(overlay, HWND::default())?;
+            set_window_long(
+                overlay,
+                GWL_STYLE,
+                ((style & !WS_CHILD.0) | WS_POPUP.0) as isize,
+            )?;
+        }
+        let ex = GetWindowLongPtrW(overlay, GWL_EXSTYLE) as u32;
+        let wanted = (ex | WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) & !WS_EX_APPWINDOW.0;
+        if ex != wanted {
+            set_window_long(overlay, GWL_EXSTYLE, wanted as isize)?;
+        }
+    }
+    Ok(())
+}
+
 unsafe fn set_window_long(
     hwnd: HWND,
     index: windows::Win32::UI::WindowsAndMessaging::WINDOW_LONG_PTR_INDEX,
@@ -239,6 +260,227 @@ mod tests {
             unsafe {
                 let _ = DestroyWindow(self.0);
             }
+        }
+    }
+
+    #[test]
+    fn island_drag_uses_release_point_and_preserves_pending_resize() {
+        use super::super::island;
+        use crate::config::{schema::IslandEdge, ConfigManager};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SetLayeredWindowAttributes, LWA_ALPHA, WS_EX_LAYERED,
+        };
+
+        let popup = Window::new(None);
+        let hwnd = popup.0;
+        // The native window stays completely transparent. No cursor input is injected.
+        unsafe {
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            set_window_long(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED.0 as isize).unwrap();
+            SetLayeredWindowAttributes(hwnd, windows::Win32::Foundation::COLORREF(0), 0, LWA_ALPHA)
+                .unwrap();
+        }
+        let path =
+            std::env::temp_dir().join(format!("syspulse-island-{}.toml", uuid::Uuid::new_v4()));
+        let manager = ConfigManager::load(path.clone()).unwrap();
+        let overlay = manager
+            .apply_patch(serde_json::json!({"overlay":{"desktop":true}}))
+            .unwrap()
+            .overlay;
+        let host = || {
+            let mut r = RECT::default();
+            unsafe { GetWindowRect(hwnd, &mut r).unwrap() };
+            r
+        };
+        let bounds = || island::visible_bounds(hwnd).unwrap();
+        let check_region = || unsafe {
+            use windows::Win32::Graphics::Gdi::{
+                CreateRectRgn, DeleteObject, GetWindowRgn, PtInRegion, SIMPLEREGION,
+            };
+            let region = CreateRectRgn(0, 0, 0, 0);
+            assert_eq!(GetWindowRgn(hwnd, region), SIMPLEREGION);
+            let clip = bounds();
+            let origin = host();
+            let inside = |x, y| PtInRegion(region, x - origin.left, y - origin.top).as_bool();
+            assert!(inside(clip.left, clip.top));
+            assert!(inside(clip.right - 1, clip.bottom - 1));
+            assert!(!inside(clip.left - 1, clip.top));
+            assert!(!inside(clip.left, clip.bottom));
+            assert!(!inside(clip.right, clip.top));
+            assert!(!inside(clip.left, clip.top - 1));
+            DeleteObject(region).ok().unwrap();
+        };
+        let area = island::work(POINT::default()).unwrap();
+        let center = POINT {
+            x: (area.left + area.right) / 2,
+            y: (area.top + area.bottom) / 2,
+        };
+        island::dock(hwnd, &overlay, manager.clone(), Some((120, 32))).unwrap();
+        let down = POINT {
+            x: bounds().left + 10,
+            y: bounds().top + 10,
+        };
+        island::begin(hwnd, down).unwrap();
+        island::update(hwnd, down, true).unwrap();
+        assert!(manager.snapshot().overlay.anchor.is_none());
+
+        island::begin(hwnd, down).unwrap();
+        island::dock(hwnd, &overlay, manager.clone(), Some((150, 36))).unwrap();
+        island::dock(hwnd, &overlay, manager.clone(), None).unwrap();
+        island::update(hwnd, center, false).unwrap();
+        assert_eq!(bounds().left, center.x - 10);
+        assert!(manager.snapshot().overlay.anchor.is_none());
+        island::update(
+            hwnd,
+            POINT {
+                x: area.right - 1,
+                y: center.y,
+            },
+            true,
+        )
+        .unwrap();
+        let r = bounds();
+        assert_eq!(r.right, area.right);
+        assert_eq!(r.right - r.left, 150);
+        assert_eq!(
+            manager.snapshot().overlay.anchor.unwrap().edge,
+            IslandEdge::Right
+        );
+        island::update(hwnd, down, true).unwrap();
+        assert_eq!(bounds(), r);
+        island::clear();
+        drop(manager);
+
+        // Reopen from disk after each drag and mode switch. Use a non-central
+        // top position so a fallback to the initial anchor cannot pass.
+        let reload = || ConfigManager::load(path.clone()).unwrap();
+        let size = Some((150, 36));
+        let mut expected = r;
+        for edge in [IslandEdge::Right, IslandEdge::Left, IslandEdge::Top] {
+            let saved = reload().snapshot().overlay;
+            assert!(saved.desktop);
+            assert_eq!(saved.anchor.unwrap().edge, edge);
+            island::dock(hwnd, &saved, reload(), size).unwrap();
+            assert_eq!(bounds(), expected);
+            let fixed = host();
+            check_region();
+            // The visible rectangle changes, the actual HWND must not.
+            island::dock(hwnd, &saved, reload(), Some((290, 260))).unwrap();
+            let open = bounds();
+            assert_eq!(fixed, host());
+            assert_ne!(expected, open);
+            check_region();
+            match edge {
+                IslandEdge::Right => assert_eq!(open.right, expected.right),
+                IslandEdge::Left => assert_eq!(open.left, expected.left),
+                IslandEdge::Top => assert_eq!(open.top, expected.top),
+            }
+            if edge != IslandEdge::Top {
+                use windows::Win32::Graphics::Gdi::{
+                    CreateRectRgn, DeleteObject, GetWindowRgn, PtInRegion, COMPLEXREGION,
+                };
+                island::dock_layout(
+                    hwnd,
+                    &saved,
+                    reload(),
+                    Some((196, 288)),
+                    Some([52, 288, 186]),
+                )
+                .unwrap();
+                island::dock(hwnd, &saved, reload(), None).unwrap();
+                let b = bounds();
+                let x = if edge == IslandEdge::Right {
+                    b.left + 30
+                } else {
+                    b.right - 30
+                };
+                let strip = if edge == IslandEdge::Right {
+                    b.right - 20
+                } else {
+                    b.left + 20
+                };
+                unsafe {
+                    let region = CreateRectRgn(0, 0, 0, 0);
+                    assert_eq!(GetWindowRgn(hwnd, region), COMPLEXREGION);
+                    for (x, y, hit) in [
+                        (x, b.top + 20, false),
+                        (x, b.bottom - 20, false),
+                        (x, b.top + 80, true),
+                        (strip, b.top + 20, true),
+                    ] {
+                        assert_eq!(
+                            PtInRegion(region, x - fixed.left, y - fixed.top).as_bool(),
+                            hit
+                        );
+                        assert_eq!(island::contains(hwnd, POINT { x, y }), hit);
+                    }
+                    DeleteObject(region).ok().unwrap();
+                }
+            }
+            island::dock(hwnd, &saved, reload(), size).unwrap();
+            assert_eq!(bounds(), expected);
+            assert_eq!(fixed, host());
+            check_region();
+            island::clear();
+            assert_eq!(bounds(), host());
+
+            reload()
+                .apply_patch(serde_json::json!({"overlay":{"desktop":false}}))
+                .unwrap();
+            let taskbar = reload().snapshot().overlay;
+            assert!(!taskbar.desktop);
+            assert_eq!(taskbar.anchor, saved.anchor);
+            reload()
+                .apply_patch(serde_json::json!({"overlay":{"desktop":true}}))
+                .unwrap();
+            let restored = reload();
+            let cfg = restored.snapshot().overlay;
+            assert_eq!(cfg, saved);
+            island::dock(hwnd, &cfg, restored, size).unwrap();
+            assert_eq!(bounds(), expected);
+
+            let target = match edge {
+                IslandEdge::Right => POINT {
+                    x: area.left + 1,
+                    y: center.y + 45,
+                },
+                IslandEdge::Left => POINT {
+                    x: (area.left + center.x) / 2,
+                    y: area.top + 1,
+                },
+                IslandEdge::Top => break,
+            };
+            island::begin(
+                hwnd,
+                POINT {
+                    x: expected.left + 10,
+                    y: expected.top + 10,
+                },
+            )
+            .unwrap();
+            island::update(hwnd, target, true).unwrap();
+            expected = bounds();
+            island::clear();
+        }
+        island::clear();
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn desktop_round_trip_detaches_and_redocks_without_losing_the_webview() {
+        let bar = Window::new(None);
+        let popup = Window::new(None);
+        let webview = Window::new(Some(popup.0));
+        let layout = bar.layout();
+        for _ in 0..2 {
+            dock_to_layout(popup.0, &layout, Some((240, 32))).unwrap();
+            assert!(is_taskbar_child(popup.0, bar.0));
+            detach(popup.0).unwrap();
+            assert_eq!(
+                unsafe { GetWindowLongPtrW(popup.0, GWL_STYLE) } as u32 & WS_CHILD.0,
+                0
+            );
+            assert!(is_overlay_hit(popup.0, webview.0));
         }
     }
 
@@ -353,7 +595,7 @@ mod tests {
             );
         }
         dock_to_layout(overlay.0, &taskbar.layout(), Some((240, 32))).unwrap();
-        super::super::watch_overlay_input(overlay.0, || {}).unwrap();
+        super::super::watch_overlay_input(overlay.0, |_| {}).unwrap();
         struct StopInput;
         impl Drop for StopInput {
             fn drop(&mut self) {

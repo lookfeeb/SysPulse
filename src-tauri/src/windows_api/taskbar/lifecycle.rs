@@ -137,6 +137,10 @@ impl OverlayRecovery {
         }
     }
 
+    pub fn sync_shell(&mut self, shell: Option<ShellIdentity>) {
+        self.shell = shell;
+    }
+
     /// 标记当前悬浮窗实例已失效（如 WebView2 进程崩溃），触发下一轮重建
     pub fn invalidate(&mut self) {
         self.invalidated = true;

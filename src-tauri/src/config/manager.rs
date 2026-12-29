@@ -54,6 +54,11 @@ impl ConfigManager {
         self.inner.read().clone()
     }
 
+    #[cfg(windows)]
+    pub(crate) fn desktop_overlay(&self) -> bool {
+        self.inner.read().overlay.desktop
+    }
+
     pub fn subscribe(&self) -> broadcast::Receiver<AppConfig> {
         self.notify.subscribe()
     }
@@ -61,23 +66,62 @@ impl ConfigManager {
     /// Replace entire config with a patch object that came from frontend.
     /// The patch is a serde_json::Value; missing fields keep current values.
     pub fn apply_patch(&self, patch: serde_json::Value) -> Result<AppConfig> {
-        let current = self.snapshot();
-        let mut current_value = serde_json::to_value(&current)
+        let mut current = self.inner.write();
+        let mut current_value = serde_json::to_value(&*current)
             .map_err(|e| AppError::Config(format!("serialize current: {e}")))?;
         merge_json(&mut current_value, patch);
         let mut new_cfg: AppConfig = serde_json::from_value(current_value)
             .map_err(|e| AppError::Config(format!("apply patch: {e}")))?;
         normalize(&mut new_cfg);
         self.persist(&new_cfg)?;
-        *self.inner.write() = new_cfg.clone();
+        *current = new_cfg.clone();
         let _ = self.notify.send(new_cfg.clone());
         Ok(new_cfg)
     }
 
+    /// Drag and drop edits just one pin under the config lock. Never overwrite a
+    /// simultaneous anchor change or another drop with a stale WebView snapshot.
+    #[cfg(windows)]
+    pub(crate) fn change_tray_pin(&self, id: &str, add: bool) -> Result<bool> {
+        let mut current = self.inner.write();
+        if !current.overlay.desktop
+            || !id.ends_with(".exe")
+            || id.len() > 256
+            || id.contains(['/', '\\'])
+        {
+            return Ok(false);
+        }
+        let mut cfg = current.clone();
+        let pins = &mut cfg.overlay.tray_pins;
+        if add {
+            if pins.iter().any(|p| p == id) {
+                if cfg.overlay.fold_tray {
+                    return Ok(false);
+                }
+            } else {
+                if pins.len() >= 12 {
+                    return Err(AppError::Invalid("最多固定 12 个应用".into()));
+                }
+                pins.push(id.into());
+            }
+            cfg.overlay.fold_tray = true;
+        } else {
+            pins.retain(|p| p != id);
+            if pins.len() == current.overlay.tray_pins.len() {
+                return Ok(false);
+            }
+        }
+        self.persist(&cfg)?;
+        *current = cfg.clone();
+        let _ = self.notify.send(cfg);
+        Ok(true)
+    }
+
     pub fn reset(&self) -> Result<AppConfig> {
+        let mut current = self.inner.write();
         let new = AppConfig::default();
         self.persist(&new)?;
-        *self.inner.write() = new.clone();
+        *current = new.clone();
         let _ = self.notify.send(new.clone());
         Ok(new)
     }
@@ -96,9 +140,7 @@ fn write_atomic(path: &Path, cfg: &AppConfig) -> Result<()> {
     let text = toml::to_string_pretty(cfg)?;
     let tmp = path.with_extension("toml.tmp");
     std::fs::write(&tmp, text)?;
-    // On Windows, rename onto an existing target requires removing it first
-    // because `fs::rename` is not always atomic-replace; do best-effort.
-    let _ = std::fs::remove_file(path);
+    // Same-volume replacement keeps the previous file intact on failure.
     std::fs::rename(&tmp, path)?;
     Ok(())
 }
@@ -197,6 +239,68 @@ lastThresholdAlertMonth = "2026-05"
         );
 
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn island_survives_a_reload_and_general_patches() {
+        let path = temp_path("island.toml");
+        std::fs::write(&path, "[overlay]\nitems=['cpu']\n").unwrap();
+        let manager = ConfigManager::load(path.clone()).unwrap();
+        assert!(!manager.snapshot().overlay.desktop);
+        let overlay = manager
+            .apply_patch(serde_json::json!({
+                "overlay": {
+                    "desktop": true,
+                    "foldTray": false, "manageBanners":true, "codingHooks":true,
+                    "trayPins": ["syspulse.exe","example.exe"],
+                    "codingNotifications":true, "windowsNotifications":true,
+                    "anchor": {"edge": "right", "monitorX": -960, "monitorY": 540, "offset": 6000}
+                }
+            }))
+            .unwrap()
+            .overlay;
+        manager
+            .apply_patch(serde_json::json!({"general":{"sampleIntervalMs":2500}}))
+            .unwrap();
+        manager
+            .apply_patch(serde_json::json!({"general":{"adaptiveInterval":true}}))
+            .unwrap();
+        let saved = ConfigManager::load(path.clone()).unwrap().snapshot();
+        assert_eq!(saved.overlay, overlay);
+        assert_eq!(saved.general.sample_interval_ms, 2500);
+        assert!(saved.general.adaptive_interval);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn island_drop_persists_and_only_changes_the_target_pin() {
+        let path = temp_path("tray-drag.toml");
+        let mgr = ConfigManager::load(path.clone()).unwrap();
+        assert!(!mgr.change_tray_pin("a.exe", true).unwrap());
+        mgr.apply_patch(serde_json::json!({"overlay":{"desktop":true,"foldTray":false}}))
+            .unwrap();
+        assert!(mgr.change_tray_pin("a.exe", true).unwrap());
+        assert!(!mgr.change_tray_pin("a.exe", true).unwrap());
+        mgr.apply_patch(serde_json::json!({"overlay":{"foldTray":false}}))
+            .unwrap();
+        assert!(mgr.change_tray_pin("a.exe", true).unwrap());
+        assert!(mgr.snapshot().overlay.fold_tray);
+        assert_eq!(mgr.snapshot().overlay.tray_pins, ["a.exe"]);
+        assert!(!mgr.change_tray_pin("../b.exe", true).unwrap());
+        for i in 0..11 {
+            assert!(mgr.change_tray_pin(&format!("{i}.exe"), true).unwrap());
+        }
+        assert!(mgr.change_tray_pin("full.exe", true).is_err());
+        assert!(mgr.change_tray_pin("a.exe", false).unwrap());
+        let cfg = ConfigManager::load(path.clone())
+            .unwrap()
+            .snapshot()
+            .overlay;
+        assert_eq!(cfg.tray_pins.len(), 11);
+        assert!(!cfg.tray_pins.contains(&"a.exe".into()));
+        assert!(cfg.fold_tray);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

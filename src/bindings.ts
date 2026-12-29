@@ -101,6 +101,30 @@ async hideConfigWindow() : Promise<null> {
 async resizeOverlay(args: ResizeArgs) : Promise<null> {
     return await TAURI_INVOKE("resize_overlay", { args });
 },
+async islandTakeoverStatus() : Promise<TakeoverStatus> {
+    return await TAURI_INVOKE("island_takeover_status");
+},
+async islandTrayApps() : Promise<IslandApp[]> {
+    return await TAURI_INVOKE("island_tray_apps");
+},
+async islandOpenApp(id: string) : Promise<null> {
+    return await TAURI_INVOKE("island_open_app", { id });
+},
+async islandAppMenu(id: string) : Promise<null> {
+    return await TAURI_INVOKE("island_app_menu", { id });
+},
+async islandUnpinApp(id: string) : Promise<boolean> {
+    return await TAURI_INVOKE("island_unpin_app", { id });
+},
+async islandNotificationAccess(request: boolean) : Promise<boolean> {
+    return await TAURI_INVOKE("island_notification_access", { request });
+},
+async islandSystemSettings(notifications: boolean) : Promise<null> {
+    return await TAURI_INVOKE("island_system_settings", { notifications });
+},
+async islandPreview() : Promise<null> {
+    return await TAURI_INVOKE("island_preview");
+},
 async dockOverlayToTaskbar() : Promise<null> {
     return await TAURI_INVOKE("dock_overlay_to_taskbar");
 },
@@ -225,6 +249,9 @@ export type HistoryQuery = { from: string | null; to: string | null; granularity
 export type HwSnapshot = { timestampMs: number; sampleAgeMs?: number; storageAgeMs?: number; cpu: CpuHw | null; gpus?: GpuHw[]; memory: MemoryHw | null; disks?: DiskHw[]; motherboard: MotherboardHw | null; fans?: FanHw[] }
 export type InterfaceStats = { luid: number; name: string; description: string; isUp: boolean; isPhysical: boolean; bytesSentTotal: number; bytesRecvTotal: number; acceptedBytesSentTotal: number; acceptedBytesRecvTotal: number; bytesSentPerSec: number; bytesRecvPerSec: number }
 export type IpcError = { code: string; message: string }
+export type IslandAnchor = { edge: IslandEdge; monitorX: number; monitorY: number; offset: number }
+export type IslandApp = { id: string; name: string; icon: string }
+export type IslandEdge = "top" | "left" | "right"
 export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
 export type LargeFile = { path: string; sizeBytes: number }
 export type LargeFileScanArgs = { root: string; minSizeMb: number; limit: number }
@@ -238,13 +265,13 @@ export type NetworkConfig = { monitorMode: NetworkMonitorMode; monitorInterfaces
 export type NetworkMonitorMode = "all" | "specified"
 export type NetworkSnapshot = { interfaces: InterfaceStats[]; total: InterfaceStats; sampleIntervalMs: number }
 export type OpenPathArgs = { path: string }
-export type OverlayConfig = { items: OverlayItem[] }
+export type OverlayConfig = { desktop: boolean; foldTray: boolean; manageBanners: boolean; codingHooks: boolean; trayPins: string[]; windowsNotifications: boolean; codingNotifications: boolean; anchor: IslandAnchor | null; items: OverlayItem[] }
 export type OverlayItem = "net-down" | "net-up" | "cpu" | "cpu-freq" | "mem" | "disk-read" | "disk-write" | "gpu" | "cpu-temp" | "gpu-temp" | "gpu-usage" | "disk-temp" | "fan-rpm" | "mb-temp"
 export type OverlayTooltipRegion = { key: string; left: number; top: number; right: number; bottom: number }
 export type OverlayTooltipRegionsArgs = { regions: OverlayTooltipRegion[] }
 export type PathDetail = { path: string; sizeBytes: number; fileCount: number; matchedRule: string; source: string; volumeSerial: number | null; fileId: number | null }
 export type ResetFanControlArgs = { fanId: string }
-export type ResizeArgs = { width: number; height: number }
+export type ResizeArgs = { width: number; height: number; expanded: boolean | null; side: [number, number, number] | null }
 export type ScanCleanupArgs = { projectRoots: string[] }
 export type ScanResult = { scanId: string; categories: CleanupCategory[]; totalSizeBytes: number; totalFileCount: number; scannedAtMs: number; durationMs: number; scannedPaths: number; skippedPaths: number; ignoredPaths: number; hotspotCount: number; scoutWorkers: number; engineerWorkers: number; scoutTasks: number; engineerTasks: number; projectRoots: string[]; warnings: string[]; complete: boolean; cancelled: boolean }
 export type SetConfigArgs = { patch: JsonValue }
@@ -252,6 +279,7 @@ export type SetFanCurveArgs = { fanId: string; curve: FanCurvePoint[] }
 export type SetFanManualArgs = { fanId: string; pwm: number }
 export type Snapshot = { timestampMs: number; cpu: CpuSnapshot; memory: MemorySnapshot; network: NetworkSnapshot }
 export type TAURI_CHANNEL<TSend> = null
+export type TakeoverStatus = { folded: string[]; hidden: string[]; banners: number; hooks: string[]; warnings: string[] }
 export type UpdateDownloadEvent = { event: "Started"; data: { contentLength: number | null } } | { event: "Progress"; data: { downloaded: number; contentLength: number | null } } | { event: "Verifying" } | { event: "Installing" }
 export type UsbInterfaceDetails = { logicalPortCount: number; userConnectable: boolean | null; maximumSpeedSource: string | null; deviceCapability: string | null; deviceCapabilitySource: string | null; topologyNote: string | null }
 

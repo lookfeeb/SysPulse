@@ -38,7 +38,11 @@ async function call<T>(promise: Promise<T>): Promise<T> {
 
 export const getConfig = () => call(commands.getConfig());
 
-export const setConfig = (patch: Partial<AppConfig>) =>
+export type ConfigPatch = Partial<Omit<AppConfig, "general" | "overlay">> & {
+  general?: Partial<AppConfig["general"]>;
+  overlay?: Partial<AppConfig["overlay"]>;
+};
+export const setConfig = (patch: ConfigPatch) =>
   call(commands.setConfig({ patch: patch as unknown as JsonValue }));
 
 export const resetConfig = () => call(commands.resetConfig());

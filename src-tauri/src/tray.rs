@@ -13,6 +13,7 @@ const MENU_ID_QUIT: &str = "quit";
 pub struct TrayState {
     pub last_tooltip_update_ms: AtomicI64,
     pub tooltip_in_flight: AtomicBool,
+    hidden: AtomicBool,
 }
 
 impl TrayState {
@@ -20,6 +21,7 @@ impl TrayState {
         Self {
             last_tooltip_update_ms: AtomicI64::new(0),
             tooltip_in_flight: AtomicBool::new(false),
+            hidden: AtomicBool::new(false),
         }
     }
 }
@@ -45,7 +47,22 @@ pub fn build(app: &AppHandle) -> Result<()> {
     Ok(())
 }
 
-fn build_menu(app: &AppHandle) -> Result<Menu<tauri::Wry>> {
+pub fn sync_visibility(app: &AppHandle, overlay: &crate::config::OverlayConfig) -> Result<()> {
+    let hidden = overlay.desktop && overlay.tray_pins.iter().any(|id| id == "syspulse.exe");
+    let Some(state) = app.try_state::<Arc<TrayState>>() else {
+        return Ok(());
+    };
+    if hidden == state.hidden.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        tray.set_visible(!hidden)?;
+        state.hidden.store(hidden, Ordering::Release);
+    }
+    Ok(())
+}
+
+pub(crate) fn build_menu(app: &AppHandle) -> Result<Menu<tauri::Wry>> {
     let open = MenuItemBuilder::with_id(MENU_ID_OPEN_WINDOW, "打开窗口").build(app)?;
     let quit = MenuItemBuilder::with_id(MENU_ID_QUIT, "退出程序").build(app)?;
 
@@ -87,6 +104,9 @@ pub fn maybe_update_tray_stats(app: &AppHandle, snap: &crate::monitor::Snapshot)
     let Some(mgr) = app.try_state::<Arc<TrayState>>() else {
         return;
     };
+    if mgr.hidden.load(Ordering::Acquire) {
+        return;
+    }
     let prev = mgr.last_tooltip_update_ms.load(Ordering::Relaxed);
     // 托盘提示按 2 秒节流，且异步执行并防重入，避免 Explorer 卡顿时阻塞实时数据转发
     if now - prev < 2000 || mgr.tooltip_in_flight.swap(true, Ordering::AcqRel) {

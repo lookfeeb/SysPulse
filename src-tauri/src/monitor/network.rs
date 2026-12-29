@@ -143,7 +143,7 @@ struct LastIfaceState {
     accepted_bytes_out: u64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct Row {
     luid: u64,
     name: String,
@@ -168,48 +168,41 @@ fn compute_rates(
         return (0, 0, row.bytes_in, row.bytes_out);
     };
 
-    // Windows counters can reset when adapters sleep, roam, reconnect, or get
-    // recreated. Treat rollback as a baseline reset instead of a huge delta.
-    if row.bytes_in < prev.bytes_in || row.bytes_out < prev.bytes_out {
-        return (0, 0, row.bytes_in, row.bytes_out);
-    }
-
-    if elapsed_ms < MIN_RATE_SAMPLE_MS || secs <= 0.0 {
-        return (
-            prev.rate_in,
-            prev.rate_out,
-            prev.accepted_bytes_in,
-            prev.accepted_bytes_out,
-        );
-    }
-
-    let delta_in = row.bytes_in - prev.bytes_in;
-    let delta_out = row.bytes_out - prev.bytes_out;
-    let rate_in = (delta_in as f64 / secs) as u64;
-    let rate_out = (delta_out as f64 / secs) as u64;
-    let max_in = max_plausible_bytes_per_sec(row.in_speed_bps);
-    let max_out = max_plausible_bytes_per_sec(row.out_speed_bps);
-
-    if rate_in > max_in || rate_out > max_out {
-        tracing::debug!(
-            luid = row.luid,
-            name = %row.name,
-            elapsed_ms,
-            rate_in,
-            rate_out,
-            max_in,
-            max_out,
-            "ignored implausible network rate sample"
-        );
-        return (
-            prev.rate_in,
-            prev.rate_out,
-            prev.accepted_bytes_in,
-            prev.accepted_bytes_out,
-        );
-    }
-
-    (rate_in, rate_out, row.bytes_in, row.bytes_out)
+    // Raw baselines advance even for a rejected jump. Only accepted deltas
+    // advance the logical totals consumed by TrafficDeltaTracker.
+    let direction = |now: u64, raw: u64, accepted: u64, prior_rate: u64, speed: u64| {
+        let Some(delta) = now.checked_sub(raw) else {
+            return (0, accepted);
+        };
+        if elapsed_ms < MIN_RATE_SAMPLE_MS || secs <= 0.0 {
+            return (prior_rate, accepted);
+        }
+        let rate = (delta as f64 / secs) as u64;
+        if rate > max_plausible_bytes_per_sec(speed) {
+            tracing::debug!(
+                luid = row.luid,
+                rate,
+                "ignored implausible network rate sample"
+            );
+            return (prior_rate, accepted);
+        }
+        (rate, accepted.saturating_add(delta))
+    };
+    let (rx, recv) = direction(
+        row.bytes_in,
+        prev.bytes_in,
+        prev.accepted_bytes_in,
+        prev.rate_in,
+        row.in_speed_bps,
+    );
+    let (tx, sent) = direction(
+        row.bytes_out,
+        prev.bytes_out,
+        prev.accepted_bytes_out,
+        prev.rate_out,
+        row.out_speed_bps,
+    );
+    (rx, tx, recv, sent)
 }
 
 fn max_plausible_bytes_per_sec(link_speed_bps: u64) -> u64 {
@@ -266,4 +259,41 @@ fn read_rows() -> Result<Vec<Row>> {
         next_luid += 1;
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rejected_jump_and_counter_reset_never_reappear_in_history() {
+        let mut prev = None;
+        for (bytes_in, bytes_out, expected_in) in [
+            (1000, 0, 1000),
+            (1_000_001_000, 16, 1000),
+            (1_000_002_000, 32, 2000),
+            (0, 48, 2000),
+            (200, 64, 2200),
+        ] {
+            let row = Row {
+                bytes_in,
+                bytes_out,
+                in_speed_bps: 100_000_000,
+                ..Default::default()
+            };
+            let (rate_in, rate_out, accepted_bytes_in, accepted_bytes_out) =
+                compute_rates(&row, prev, 1000, 1.0);
+            assert_eq!(
+                (accepted_bytes_in, accepted_bytes_out),
+                (expected_in, bytes_out)
+            );
+            prev = Some(LastIfaceState {
+                bytes_in,
+                bytes_out,
+                rate_in,
+                rate_out,
+                accepted_bytes_in,
+                accepted_bytes_out,
+            });
+        }
+    }
 }

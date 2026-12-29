@@ -55,13 +55,17 @@ pub async fn set_fan_manual(
         .fan_control
         .set_manual(args.fan_id.clone(), args.pwm)
         .map_err(AppError::Invalid)?;
-    if let Err(e) = state.hw_client.set_fan_manual(args.fan_id, args.pwm).await {
+    if let Err(e) = state
+        .hw_client
+        .set_fan_manual(args.fan_id.clone(), args.pwm)
+        .await
+    {
         let status = state.fan_control.hold(format!("fan write failed: {e}"));
         let _ = state.hw_client.reset_fans().await;
         let _ = app.emit("fan-control:changed", &status);
         return Err(AppError::Other(format!("set_fan_manual: {e}")).into());
     }
-    let status = state.fan_control.status();
+    let status = state.fan_control.confirm_manual(&args.fan_id, args.pwm);
     let _ = app.emit("fan-control:changed", &status);
     Ok(status)
 }
@@ -83,7 +87,8 @@ pub async fn set_fan_curve(
     ensure_admin()?;
     let _operation = state.fan_control.lock_operation().await;
     let curve = normalize_curve(args.curve).map_err(AppError::Invalid)?;
-    let target_pwm = interpolate_curve(&curve, ensure_control_temperature(&state)?);
+    let temperature = ensure_control_temperature(&state)?;
+    let target_pwm = interpolate_curve(&curve, temperature);
     if state.fan_control.status().fuse_hold {
         return Err(AppError::Invalid(
             "fan control is in fuse hold; reset all controls first".into(),
@@ -95,9 +100,17 @@ pub async fn set_fan_curve(
         .set_fan_manual(args.fan_id.clone(), target_pwm)
         .await
     {
+        let status = state
+            .fan_control
+            .hold(format!("fan curve write failed: {e}"));
+        let _ = state.hw_client.reset_fans().await;
+        let _ = app.emit("fan-control:changed", &status);
         return Err(AppError::Other(format!("validate fan curve write: {e}")).into());
     }
-    let status = match state.fan_control.set_curve(args.fan_id, curve) {
+    let status = match state
+        .fan_control
+        .set_curve(args.fan_id, curve, target_pwm, temperature)
+    {
         Ok(status) => status,
         Err(e) => {
             let _ = state.hw_client.reset_fans().await;

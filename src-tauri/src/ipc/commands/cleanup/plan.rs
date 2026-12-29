@@ -78,10 +78,9 @@ pub(super) fn record_scan_file(
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .record(file)
+                && !diagnostics.truncated.swap(true, Ordering::Relaxed)
             {
-                if !diagnostics.truncated.swap(true, Ordering::Relaxed) {
-                    diagnostics.warn("文件清单达到内存上限，请缩小项目目录范围后重新扫描");
-                }
+                diagnostics.warn("文件清单达到内存上限，请缩小项目目录范围后重新扫描");
             }
         }
         None => diagnostics.warn(format!(

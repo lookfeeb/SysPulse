@@ -107,7 +107,7 @@ impl NativeHardware {
                     return Err(format!("Hardware entry point unavailable: 0x{result:08x}"));
                 }
                 Ok(Self {
-                    call: std::mem::transmute(entry),
+                    call: std::mem::transmute::<*mut c_void, Call>(entry),
                     buffer: vec![0; 65536],
                 })
             }

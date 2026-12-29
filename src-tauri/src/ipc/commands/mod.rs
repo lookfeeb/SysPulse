@@ -4,6 +4,7 @@ pub mod cleanup_cmd;
 pub mod config_cmd;
 pub mod history_cmd;
 pub mod hw_cmd;
+pub mod island_cmd;
 pub mod stats_cmd;
 pub mod system_cmd;
 pub mod update_cmd;
@@ -71,6 +72,14 @@ register_commands![
     window_cmd::show_config_window,
     window_cmd::hide_config_window,
     window_cmd::resize_overlay,
+    island_cmd::island_takeover_status,
+    island_cmd::island_tray_apps,
+    island_cmd::island_open_app,
+    island_cmd::island_app_menu,
+    island_cmd::island_unpin_app,
+    island_cmd::island_notification_access,
+    island_cmd::island_system_settings,
+    island_cmd::island_preview,
     window_cmd::dock_overlay_to_taskbar,
     window_cmd::register_overlay_tooltip_regions,
     hw_cmd::get_hw_snapshot,

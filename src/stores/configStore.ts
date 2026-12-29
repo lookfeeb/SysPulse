@@ -11,9 +11,16 @@ interface ConfigState {
   firstLoadFailure: string | null;
 
   load: () => Promise<void>;
-  patch: (p: Partial<AppConfig>) => Promise<void>;
+  patch: (p: configApi.ConfigPatch) => Promise<void>;
   reset: () => Promise<void>;
   set: (cfg: AppConfig) => void;
+}
+
+let writes = Promise.resolve();
+function enqueue(save: () => Promise<void>) {
+  const next = writes.then(save);
+  writes = next.catch(() => {});
+  return next;
 }
 
 export const useConfigStore = create<ConfigState>((set) => ({
@@ -40,20 +47,20 @@ export const useConfigStore = create<ConfigState>((set) => ({
     }
   },
 
-  patch: async (p) => {
+  patch: (p) => enqueue(async () => {
     try {
       const cfg = await configApi.setConfig(p);
-      set({ config: cfg });
+      set({ config: cfg, error: null });
     } catch (e: unknown) {
       set({ error: e instanceof Error ? e.message : String(e) });
       throw e;
     }
-  },
+  }),
 
-  reset: async () => {
+  reset: () => enqueue(async () => {
     const cfg = await configApi.resetConfig();
     set({ config: cfg });
-  },
+  }),
 
   set: (cfg: AppConfig) => set({ config: cfg }),
 }));

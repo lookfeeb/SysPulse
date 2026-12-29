@@ -1,0 +1,501 @@
+//! UI-thread positioning in physical pixels. Never move windows or touch
+//! settings from the low-level mouse callback.
+pub(crate) mod menu;
+use crate::config::{
+    schema::{IslandAnchor, IslandEdge},
+    ConfigManager, OverlayConfig,
+};
+use std::{
+    cell::{Cell, RefCell},
+    sync::Arc,
+};
+use windows::core::Result;
+use windows::Win32::{
+    Foundation::{HWND, POINT, RECT},
+    Graphics::Gdi::{
+        CombineRgn, CreateRectRgn, DeleteObject, GetMonitorInfoW, MonitorFromPoint, SetWindowRgn,
+        HRGN, MONITORINFO, MONITOR_DEFAULTTONEAREST, RGN_ERROR, RGN_OR,
+    },
+    UI::{HiDpi::GetDpiForWindow, WindowsAndMessaging::*},
+};
+
+#[derive(Clone, Copy)]
+struct Drag {
+    down: POINT,
+    original: RECT,
+    moved: bool,
+    pending_size: Option<(i32, i32)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Clip {
+    bounds: RECT,
+    parts: Option<[RECT; 2]>,
+}
+
+// The panel is centered within the taller strip. When the panel is taller,
+// the strip keeps its own anchor, exactly as in the fixed WebView viewport.
+fn shape(bounds: RECT, anchor: IslandAnchor, side: Option<[i32; 3]>) -> Clip {
+    let mut clip = Clip {
+        bounds,
+        parts: None,
+    };
+    let Some([width, height, panel]) = side else {
+        return clip;
+    };
+    let (w, h) = dimensions(bounds);
+    if anchor.edge == IslandEdge::Top || width <= 0 || width >= w || height <= 0 || panel <= 0 {
+        return clip;
+    }
+    let strip = position(bounds, (width, height), anchor);
+    let mut card = bounds;
+    if anchor.edge == IslandEdge::Left {
+        card.left = strip.right;
+    } else {
+        card.right = strip.left;
+    }
+    let inset = (h - panel).max(0) / 2;
+    card.top += inset;
+    card.bottom -= inset;
+    clip.parts = Some([strip, card]);
+    clip
+}
+
+thread_local! {
+    // Window-relative bounds of the only visible and interactive part of the host.
+    static SIDE: Cell<Option<[i32; 3]>> = const {Cell::new(None)};
+    static CLIP: Cell<Option<Clip>> = const {Cell::new(None)};
+    static EXPANDED: Cell<bool> = const {Cell::new(false)};
+    static DESKTOP: Cell<isize> = const {Cell::new(0)};
+    static DRAG: Cell<Option<Drag>> = const {Cell::new(None)};
+    static CONFIG: RefCell<Option<Arc<ConfigManager>>> = const {RefCell::new(None)};
+}
+pub(super) fn enabled(window: HWND) -> bool {
+    DESKTOP.get() == window.0 as isize
+}
+pub(super) fn expanded() -> bool {
+    EXPANDED.get()
+}
+pub(crate) fn set_expanded(value: bool) {
+    EXPANDED.set(value);
+    if !value {
+        menu::stop();
+    }
+}
+pub(crate) fn clear() {
+    set_expanded(false);
+    SIDE.set(None);
+    let window = HWND(DESKTOP.replace(0) as *mut _);
+    stop(window);
+    if CLIP.take().is_some() && unsafe { IsWindow(window).as_bool() } {
+        unsafe {
+            SetWindowRgn(window, HRGN::default(), true);
+        }
+    }
+    CONFIG.replace(None);
+}
+
+pub(super) fn work(point: POINT) -> Result<RECT> {
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        GetMonitorInfoW(MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST), &mut info).ok()?;
+    }
+    Ok(info.rcWork)
+}
+fn rect(window: HWND) -> Result<RECT> {
+    let mut r = RECT::default();
+    unsafe {
+        GetWindowRect(window, &mut r)?;
+    }
+    Ok(r)
+}
+
+fn dimensions(r: RECT) -> (i32, i32) {
+    (r.right - r.left, r.bottom - r.top)
+}
+
+fn offset(r: RECT, x: i32, y: i32) -> RECT {
+    RECT {
+        left: r.left + x,
+        right: r.right + x,
+        top: r.top + y,
+        bottom: r.bottom + y,
+    }
+}
+
+pub(super) fn visible_bounds(window: HWND) -> Result<RECT> {
+    let host = rect(window)?;
+    Ok(match CLIP.get() {
+        Some(clip) if enabled(window) => offset(clip.bounds, host.left, host.top),
+        _ => host,
+    })
+}
+
+pub(super) fn contains(window: HWND, pt: POINT) -> bool {
+    let Ok(host) = rect(window) else { return false };
+    let inside = |r: RECT| (r.left..r.right).contains(&pt.x) && (r.top..r.bottom).contains(&pt.y);
+    if let Some(clip) = CLIP.get().filter(|_| enabled(window)) {
+        let hit = |r| inside(offset(r, host.left, host.top));
+        return match clip.parts {
+            Some(parts) => parts.into_iter().any(hit),
+            None => hit(clip.bounds),
+        };
+    }
+    inside(host)
+}
+
+fn clip_to(window: HWND, clip: Clip) -> Result<()> {
+    if CLIP.get() == Some(clip) {
+        return Ok(());
+    }
+    unsafe {
+        let r = clip.parts.map_or(clip.bounds, |parts| parts[0]);
+        let region = CreateRectRgn(r.left, r.top, r.right, r.bottom);
+        if region.is_invalid() {
+            return Err(windows::core::Error::from_win32());
+        }
+        if let Some([_, panel]) = clip.parts {
+            let card = CreateRectRgn(panel.left, panel.top, panel.right, panel.bottom);
+            let failed = card.is_invalid() || CombineRgn(region, region, card, RGN_OR) == RGN_ERROR;
+            if !card.is_invalid() {
+                let _ = DeleteObject(card);
+            }
+            if failed {
+                let _ = DeleteObject(region);
+                return Err(windows::core::Error::from_win32());
+            }
+        }
+        // Windows owns the region on success. Unlike CSS transparency this
+        // also excludes unused space from hit testing in other processes.
+        if SetWindowRgn(window, region, true) == 0 {
+            let error = windows::core::Error::from_win32();
+            let _ = DeleteObject(region);
+            return Err(error);
+        }
+    }
+    CLIP.set(Some(clip));
+    Ok(())
+}
+
+fn anchor_for(area: RECT, r: RECT) -> (IslandAnchor, i32) {
+    let left = r.left - area.left;
+    let right = area.right - r.right;
+    let top = r.top - area.top;
+    let (edge, distance, along, span) = if top <= left && top <= right {
+        (IslandEdge::Top, top, left, left + right)
+    } else {
+        let (edge, distance) = if left <= right {
+            (IslandEdge::Left, left)
+        } else {
+            (IslandEdge::Right, right)
+        };
+        (edge, distance, top, top + area.bottom - r.bottom)
+    };
+    let offset = if span <= 0 {
+        5000
+    } else {
+        ((along.clamp(0, span) as i64 * 10000 + span as i64 / 2) / span as i64) as u16
+    };
+    (
+        IslandAnchor {
+            edge,
+            monitor_x: (area.left + area.right) / 2,
+            monitor_y: (area.top + area.bottom) / 2,
+            offset,
+        },
+        distance,
+    )
+}
+
+fn position(area: RECT, size: (i32, i32), anchor: IslandAnchor) -> RECT {
+    let width = size.0.clamp(1, (area.right - area.left).max(1));
+    let height = size.1.clamp(1, (area.bottom - area.top).max(1));
+    let along = |span: i32| ((span as i64 * anchor.offset.min(10000) as i64 + 5000) / 10000) as i32;
+    let left = match anchor.edge {
+        IslandEdge::Top => area.left + along(area.right - area.left - width),
+        IslandEdge::Left => area.left,
+        IslandEdge::Right => area.right - width,
+    };
+    let top = if anchor.edge == IslandEdge::Top {
+        area.top
+    } else {
+        area.top + along(area.bottom - area.top - height)
+    };
+    RECT {
+        left,
+        top,
+        right: left + width,
+        bottom: top + height,
+    }
+}
+
+fn place(window: HWND, r: RECT, changed: bool) -> Result<()> {
+    let mut flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+    let preserve_order = menu::yielding(window);
+    if preserve_order {
+        flags |= SWP_NOZORDER;
+    }
+    if changed {
+        flags |= SWP_FRAMECHANGED;
+    }
+    unsafe {
+        if !changed && IsWindowVisible(window).as_bool() {
+            let old = rect(window)?;
+            if old == r
+                && (preserve_order
+                    || GetWindowLongPtrW(window, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0)
+            {
+                return Ok(());
+            }
+            if dimensions(old) == dimensions(r) {
+                flags |= SWP_NOSIZE;
+            }
+        }
+        SetWindowPos(
+            window,
+            HWND_TOPMOST,
+            r.left,
+            r.top,
+            r.right - r.left,
+            r.bottom - r.top,
+            flags,
+        )
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn dock(
+    window: HWND,
+    cfg: &OverlayConfig,
+    config: Arc<ConfigManager>,
+    size: Option<(i32, i32)>,
+) -> Result<()> {
+    dock_layout(window, cfg, config, size, None)
+}
+
+pub(crate) fn dock_layout(
+    window: HWND,
+    cfg: &OverlayConfig,
+    config: Arc<ConfigManager>,
+    size: Option<(i32, i32)>,
+    side: Option<[i32; 3]>,
+) -> Result<()> {
+    let changed = !enabled(window);
+    if changed {
+        super::docking::detach(window)?;
+        clear();
+        CONFIG.replace(Some(config));
+        DESKTOP.set(window.0 as isize);
+    }
+    if size.is_some() {
+        SIDE.set(side);
+    }
+    if let Some(mut drag) = DRAG.get() {
+        drag.pending_size = size.or(drag.pending_size);
+        DRAG.set(Some(drag));
+        return Ok(());
+    }
+    let anchor = cfg.anchor.unwrap_or(IslandAnchor {
+        edge: IslandEdge::Top,
+        monitor_x: 0,
+        monitor_y: 0,
+        offset: 5000,
+    });
+    let area = work(POINT {
+        x: anchor.monitor_x,
+        y: anchor.monitor_y,
+    })?;
+    let content = size.unwrap_or(dimensions(visible_bounds(window)?));
+    arrange(window, area, anchor, content, changed)
+}
+
+// Reserve room for both panel layouts once. Never move or resize WebView2
+// for a panel toggle: DWM can otherwise present the old frame at the new origin.
+fn arrange(
+    window: HWND,
+    area: RECT,
+    anchor: IslandAnchor,
+    content: (i32, i32),
+    changed: bool,
+) -> Result<()> {
+    let dpi = unsafe { GetDpiForWindow(window) }.max(96) as i32;
+    let reserve = |logical: i32| (logical * dpi + 95) / 96;
+    let previous = if changed {
+        (0, 0)
+    } else {
+        dimensions(rect(window)?)
+    };
+    let capacity = (
+        reserve(320).max(content.0).max(previous.0),
+        reserve(640).max(content.1).max(previous.1),
+    );
+    let host = position(area, capacity, anchor);
+    let local = offset(host, -host.left, -host.top);
+    let clip = position(local, content, anchor);
+    // Install the clip before showing a newly detached host.
+    clip_to(window, shape(clip, anchor, SIDE.get()))?;
+    place(window, host, changed)
+}
+
+// The hook posts press and release coordinates. Track movement with a short-lived
+// UI timer so motion never floods the WebView queue, even at 8 kHz.
+const TIMER: usize = 0x5350_4944;
+pub(super) fn begin(window: HWND, point: POINT) -> Result<()> {
+    if !enabled(window) {
+        return Ok(());
+    }
+    let original = visible_bounds(window)?;
+    if unsafe { SetTimer(window, TIMER, 12, None) } == 0 {
+        return Err(windows::core::Error::from_win32());
+    }
+    DRAG.set(Some(Drag {
+        down: point,
+        original,
+        moved: false,
+        pending_size: None,
+    }));
+    Ok(())
+}
+
+pub(super) fn is_timer(id: usize) -> bool {
+    id == TIMER
+}
+
+pub(crate) fn stop(window: HWND) {
+    if DRAG.take().is_some() {
+        unsafe {
+            let _ = KillTimer(window, TIMER);
+        }
+    }
+}
+
+pub(super) fn tick(window: HWND) -> Result<()> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+    let released = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } >= 0;
+    let mut cursor = POINT::default();
+    unsafe {
+        GetCursorPos(&mut cursor)?;
+    }
+    // Polling also finishes the gesture if Windows drops the release message.
+    update(window, cursor, released)
+}
+
+pub(super) fn update(window: HWND, cursor: POINT, released: bool) -> Result<()> {
+    let Some(mut drag) = DRAG.get().filter(|_| enabled(window)) else {
+        return Ok(());
+    };
+    let dx = cursor.x - drag.down.x;
+    let dy = cursor.y - drag.down.y;
+    let dpi = unsafe { GetDpiForWindow(window) }.max(96) as i32;
+    drag.moved |= dx.abs().max(dy.abs()) >= 4 * dpi / 96;
+    if released {
+        stop(window);
+    } else {
+        DRAG.set(Some(drag));
+    }
+    if !drag.moved {
+        if let (true, Some(size), Some(config)) = (
+            released,
+            drag.pending_size,
+            CONFIG.with(|c| c.borrow().clone()),
+        ) {
+            let overlay = config.snapshot().overlay;
+            if overlay.desktop {
+                dock_layout(window, &overlay, config, Some(size), SIDE.get())?;
+            }
+        }
+        return Ok(());
+    }
+    let area = work(cursor)?;
+    let size = drag.pending_size.unwrap_or(dimensions(drag.original));
+    let left = drag.original.left + dx;
+    let top = drag.original.top + dy;
+    let free = RECT {
+        left,
+        top,
+        right: left + size.0,
+        bottom: top + size.1,
+    };
+    let (anchor, distance) = anchor_for(area, free);
+    if !released {
+        let target = if distance <= 18 * dpi / 96 {
+            position(area, size, anchor)
+        } else {
+            free
+        };
+        // During a drag the page still uses the starting edge. Move the
+        // entire host by the visible strip's delta, keeping its local clip.
+        let host = rect(window)?;
+        let visible = visible_bounds(window)?;
+        return place(
+            window,
+            offset(host, target.left - visible.left, target.top - visible.top),
+            false,
+        );
+    }
+    arrange(window, area, anchor, size, false)?;
+    if let Some(config) = CONFIG.with(|c| c.borrow().clone()) {
+        if let Err(e) = config.apply_patch(serde_json::json!({"overlay":{"anchor":anchor}})) {
+            tracing::warn!(?e, "saving island position failed");
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const AREA: RECT = RECT {
+        left: -1920,
+        top: 20,
+        right: 0,
+        bottom: 1060,
+    };
+    #[test]
+    fn three_edges_round_trip_on_negative_monitor_and_no_bottom_snap() {
+        for (x, y, edge) in [
+            (-1100, 21, IslandEdge::Top),
+            (-1915, 670, IslandEdge::Left),
+            (-243, 970, IslandEdge::Right),
+            (-1500, 1040, IslandEdge::Left),
+        ] {
+            let (a, _) = anchor_for(
+                AREA,
+                RECT {
+                    left: x,
+                    top: y,
+                    right: x + 240,
+                    bottom: y + 40,
+                },
+            );
+            assert_eq!(a.edge, edge);
+            let r = position(AREA, (240, 40), a);
+            assert!(
+                r.left >= AREA.left
+                    && r.right <= AREA.right
+                    && r.top >= AREA.top
+                    && r.bottom <= AREA.bottom
+            );
+            assert!(r.top == AREA.top || r.left == AREA.left || r.right == AREA.right);
+            assert_eq!(position(AREA, (240, 40), anchor_for(AREA, r).0), r);
+        }
+    }
+    #[test]
+    fn centering_resize_and_invalid_offsets_stay_in_bounds() {
+        let mut a = IslandAnchor {
+            edge: IslandEdge::Top,
+            offset: 5000,
+            monitor_x: 0,
+            monitor_y: 0,
+        };
+        for width in [80, 350, 2200] {
+            let r = position(AREA, (width, 48), a);
+            assert_eq!(r.left + r.right, -1920);
+        }
+        a.offset = u16::MAX;
+        assert_eq!(position(AREA, (100, 48), a).right, 0);
+    }
+}

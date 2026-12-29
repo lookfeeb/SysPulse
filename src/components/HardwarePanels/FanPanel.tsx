@@ -61,7 +61,7 @@ export default function FanPanel({
   const { message } = AntdApp.useApp();
   const fanControl = useHwStore((s) => s.fanControl);
   const setFanControl = useHwStore((s) => s.setFanControl);
-  const cpuTemp = useHwStore((s) => s.current?.cpu?.packageTempC ?? null);
+  const controlTemp = disabled || fanControl.fuseHold ? null : fanControl.maxTempC;
   const [saving, setSaving] = useState(false);
   const [manualPwm, setManualPwm] = useState(40);
 
@@ -279,7 +279,7 @@ export default function FanPanel({
 
       {/* 曲线模式 */}
       {displayMode === "curve" && (
-        <CurveDisplay cpuTemp={cpuTemp} />
+        <CurveDisplay controlTemp={controlTemp} curve={entry?.curve} />
       )}
     </div>
   );
@@ -360,10 +360,11 @@ function ManualControl({
 
 /* ─── Curve Display with live temperature indicator ───────────────────── */
 
-function CurveDisplay({ cpuTemp }: { cpuTemp: number | null }) {
-  const curveMin = OPTIMIZED_CURVE[0].tempC;
-  const curveMax = OPTIMIZED_CURVE[OPTIMIZED_CURVE.length - 1].tempC;
-  const currentPwm = cpuTemp != null ? interpolateCurve(OPTIMIZED_CURVE, cpuTemp) : null;
+function CurveDisplay({ controlTemp, curve }: { controlTemp: number | null; curve?: FanCurvePoint[] }) {
+  const points = curve && curve.length >= 2 ? curve : OPTIMIZED_CURVE;
+  const curveMin = points[0].tempC;
+  const curveMax = points[points.length - 1].tempC;
+  const currentPwm = controlTemp != null ? interpolateCurve(points, controlTemp) : null;
 
   // SVG curve visualization
   const svgW = 360;
@@ -378,7 +379,7 @@ function CurveDisplay({ cpuTemp }: { cpuTemp: number | null }) {
   const toX = (t: number) => padL + ((t - curveMin) / (curveMax - curveMin)) * plotW;
   const toY = (p: number) => padT + plotH - (p / 100) * plotH;
 
-  const pathD = OPTIMIZED_CURVE.map((pt, i) =>
+  const pathD = points.map((pt, i) =>
     `${i === 0 ? "M" : "L"} ${toX(pt.tempC).toFixed(1)} ${toY(pt.pwm).toFixed(1)}`
   ).join(" ");
 
@@ -424,19 +425,19 @@ function CurveDisplay({ cpuTemp }: { cpuTemp: number | null }) {
             ))}
           </div>
         </div>
-        {cpuTemp != null && currentPwm != null && (
+        {controlTemp != null && currentPwm != null && (
           <div
             style={{
               fontSize: 11,
               fontWeight: 600,
               fontVariantNumeric: "tabular-nums",
               color: "#fff",
-              background: cpuTemp >= 70 ? "#ef4444" : cpuTemp >= 40 ? "#f97316" : "#22c55e",
+              background: controlTemp >= 70 ? "#ef4444" : controlTemp >= 40 ? "#f97316" : "#22c55e",
               padding: "2px 10px",
               borderRadius: 10,
             }}
           >
-            {cpuTemp.toFixed(0)}°C → {currentPwm.toFixed(0)}%
+            {controlTemp.toFixed(0)}°C → {currentPwm.toFixed(0)}%
           </div>
         )}
       </div>
@@ -500,8 +501,8 @@ function CurveDisplay({ cpuTemp }: { cpuTemp: number | null }) {
         />
 
         {/* Curve points */}
-        {OPTIMIZED_CURVE.map((pt) => {
-          const isActive = cpuTemp != null && Math.abs(pt.tempC - cpuTemp) < 3;
+        {points.map((pt) => {
+          const isActive = controlTemp != null && Math.abs(pt.tempC - controlTemp) < 3;
           return (
             <circle
               key={pt.tempC}
@@ -516,13 +517,13 @@ function CurveDisplay({ cpuTemp }: { cpuTemp: number | null }) {
         })}
 
         {/* Current temperature indicator */}
-        {cpuTemp != null && currentPwm != null && cpuTemp >= curveMin && cpuTemp <= curveMax && (
+        {controlTemp != null && currentPwm != null && controlTemp >= curveMin && controlTemp <= curveMax && (
           <>
             {/* Vertical line */}
             <line
-              x1={toX(cpuTemp)}
+              x1={toX(controlTemp)}
               y1={toY(currentPwm) + 6}
-              x2={toX(cpuTemp)}
+              x2={toX(controlTemp)}
               y2={toY(0)}
               stroke="#f97316"
               strokeWidth={1}
@@ -533,7 +534,7 @@ function CurveDisplay({ cpuTemp }: { cpuTemp: number | null }) {
             <line
               x1={padL}
               y1={toY(currentPwm)}
-              x2={toX(cpuTemp) - 6}
+              x2={toX(controlTemp) - 6}
               y2={toY(currentPwm)}
               stroke="#f97316"
               strokeWidth={1}
@@ -542,7 +543,7 @@ function CurveDisplay({ cpuTemp }: { cpuTemp: number | null }) {
             />
             {/* Glow effect */}
             <circle
-              cx={toX(cpuTemp)}
+              cx={toX(controlTemp)}
               cy={toY(currentPwm)}
               r={8}
               fill="#f97316"
@@ -550,7 +551,7 @@ function CurveDisplay({ cpuTemp }: { cpuTemp: number | null }) {
             />
             {/* Main dot */}
             <circle
-              cx={toX(cpuTemp)}
+              cx={toX(controlTemp)}
               cy={toY(currentPwm)}
               r={5}
               fill="#f97316"
@@ -561,7 +562,7 @@ function CurveDisplay({ cpuTemp }: { cpuTemp: number | null }) {
         )}
 
         {/* X axis labels */}
-        {OPTIMIZED_CURVE.filter((_, i) => i % 2 === 0 || i === OPTIMIZED_CURVE.length - 1).map((pt) => (
+        {points.filter((_, i) => i % 2 === 0 || i === points.length - 1).map((pt) => (
           <text
             key={pt.tempC}
             x={toX(pt.tempC)}
@@ -597,7 +598,7 @@ function CurveDisplay({ cpuTemp }: { cpuTemp: number | null }) {
           ≤40°C 静音保护 · ≥85°C 全速
         </Text>
         <Text type="secondary" style={{ fontSize: 10 }}>
-          实时插值
+          按 CPU / GPU 最高温度计算
         </Text>
       </div>
     </div>

@@ -97,7 +97,7 @@ export function GpuCard({ gpus }: { gpus: GpuHw[] }) {
         styles={{ body: { minWidth: 0 } }}
         style={{ borderRadius: 10 }}
       >
-        <Statistic title="显卡" value={usage ?? 0} precision={1} suffix="%" />
+        <Statistic title="显卡" value={usage ?? "--"} precision={1} suffix={usage == null ? undefined : "%"} />
         <CardLines
           lines={[
             `温度 ${fmtTemp(temp)} · 显存 ${memUsed != null && memTotal != null

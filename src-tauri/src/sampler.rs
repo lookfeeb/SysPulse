@@ -21,6 +21,21 @@ mod interval_tests {
     use futures_util::FutureExt;
 
     #[tokio::test]
+    async fn shutdown_waits_for_the_sampler_to_finish() {
+        let (shutdown_tx, mut rx) = mpsc::channel(1);
+        let handle = SamplerHandle {
+            shutdown_tx,
+            bus: broadcast::channel(1).0,
+        };
+        let mut done = Box::pin(handle.shutdown());
+        assert!(done.as_mut().now_or_never().is_none());
+        assert_eq!(rx.recv().await, Some(()));
+        assert!(done.as_mut().now_or_never().is_none());
+        drop(rx);
+        done.await;
+    }
+
+    #[tokio::test]
     async fn initial_and_reconfigured_timers_wait_for_their_period() {
         for milliseconds in [5000, 6000, 7000] {
             let mut tick = sampling_interval(milliseconds);
@@ -192,6 +207,8 @@ pub struct SamplerHandle {
 impl SamplerHandle {
     pub async fn shutdown(&self) {
         let _ = self.shutdown_tx.send(()).await;
+        // The receiver is dropped only after the last observe/send_delta finishes.
+        self.shutdown_tx.closed().await;
     }
     pub fn subscribe(&self) -> broadcast::Receiver<Snapshot> {
         self.bus.subscribe()

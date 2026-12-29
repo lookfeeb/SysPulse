@@ -37,3 +37,18 @@ describe("config loading diagnostics", () => {
     expect(useConfigStore.getState()).toMatchObject({ config, firstLoadFailure: null, error: null });
   });
 });
+
+it("serializes partial settings updates without replaying the other field", async () => {
+  let finish!: (value: AppConfig) => void;
+  const save = vi.spyOn(configApi, "setConfig")
+    .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce(config);
+  const {patch} = useConfigStore.getState();
+  const interval = patch({ general: { sampleIntervalMs: 2500 } });
+  const adaptive = patch({ general: { adaptiveInterval: true } });
+  await Promise.resolve();
+  expect(save).toHaveBeenCalledTimes(1);
+  finish(config);
+  await Promise.all([interval, adaptive]);
+  expect(save).toHaveBeenLastCalledWith({ general: { adaptiveInterval: true } });
+});

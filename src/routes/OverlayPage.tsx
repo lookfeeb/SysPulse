@@ -1,6 +1,7 @@
 import { App, Card, Space, Typography } from "antd";
-import { HolderOutlined, EyeOutlined } from "@ant-design/icons";
+import { HolderOutlined, EyeOutlined, CheckCircleFilled, LayoutOutlined } from "@ant-design/icons";
 import { useState } from "react";
+import { IslandSettings } from "@/components/IslandSettings";
 import { OverlayOrderEditor } from "@/components/OverlayOrderEditor";
 import { useConfigStore } from "@/stores/configStore";
 import type { OverlayConfig, OverlayItem } from "@/bindings";
@@ -10,7 +11,26 @@ import {
   toDisplayItems,
 } from "@/utils/overlayItems";
 
+import "./OverlayPage.css";
+
 const { Text } = Typography;
+
+function PlacementPreview({ desktop }: { desktop: boolean }) {
+  return (
+    <svg aria-hidden="true" className="placement-preview" viewBox="0 0 76 50" fill="none">
+      <rect x="1" y="1" width="74" height="48" rx="6" fill="#e6effa" stroke="#bbd0e6" />
+      <path d="M2 34Q22 10 40 23T74 12V41H2Z" fill="#c6dcf6" />
+      <path d="M2 40Q21 27 35 32T74 22V41H2Z" fill="#a4c8ef" />
+      <path d="M2 40H74V43Q74 48 69 48H7Q2 48 2 43Z" fill="white" />
+      {[26, 32, 38, 44].map(x => <rect key={x} x={x} y="42" width="4" height="4" rx="1" fill="#9fb6d2" />)}
+      <g transform={desktop ? "translate(23 1)" : "translate(51 40) scale(.7 .8)"}>
+        <rect width="30" height="10" rx={desktop ? 5 : 2} fill={desktop ? "#162d49" : "#237ace"} />
+        <circle cx="6" cy="5" r="1.6" fill="#63ebcf" />
+        <path d="M10 5h5m3 0h6" stroke="white" strokeWidth="1.6" strokeLinecap="round" />
+      </g>
+    </svg>
+  );
+}
 
 export function OverlaySettingsCard() {
   const { message } = App.useApp();
@@ -24,8 +44,7 @@ export function OverlaySettingsCard() {
   const apply = async (changes: Partial<OverlayConfig>) => {
     setSaving(true);
     try {
-      const latest = useConfigStore.getState().config?.overlay ?? ov;
-      await patch({ overlay: { ...latest, ...changes } });
+      await patch({ overlay: changes });
     } finally {
       setSaving(false);
     }
@@ -33,6 +52,37 @@ export function OverlaySettingsCard() {
 
   return (
     <Space vertical size={16} style={{ width: "100%" }}>
+      <section className="overlay-settings placement" aria-labelledby="placement-title">
+        <header className="overlay-heading">
+          <h3 id="placement-title"><LayoutOutlined />悬浮窗位置</h3>
+        </header>
+        <div role="radiogroup" aria-label="悬浮窗模式" className="placement-options">
+          {[false, true].map(desktop => {
+            const title = desktop ? "桌面灵动岛" : "任务栏";
+            return (
+              <label key={title} className="placement-choice" title={title}>
+                <input
+                  type="radio" name="overlay-position" aria-label={title}
+                  checked={ov.desktop === desktop} disabled={saving}
+                  onChange={() => void apply({ desktop }).catch(() => message.error("悬浮窗模式保存失败"))}
+                />
+                <PlacementPreview desktop={desktop} />
+                <span>
+                  <strong>{title}</strong>
+                  <span className="overlay-hint">{desktop ? "单击展开应用与通知" : "悬停查看实时监控"}</span>
+                </span>
+                <CheckCircleFilled className="placement-check" />
+              </label>
+            );
+          })}
+        </div>
+        <div className="overlay-hint placement-tip">
+          {ov.desktop
+            ? "拖到顶部或左右两侧即可吸附并记住位置。双击打开设置，右键可切回任务栏。"
+            : "磁贴贴合任务栏通知区域，双击打开设置。"}
+        </div>
+      </section>
+      {ov.desktop && <IslandSettings config={ov} save={apply} saving={saving} />}
       {/* 显示项选择 */}
       <Card
         size="small"
@@ -117,7 +167,7 @@ function ItemsPicker({
       <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
         {overlayItemOptions.map((opt) => {
           const active = selectedSet.has(opt.value);
-          const disabled = saving || (!active && atLimit);
+          const disabled = saving || (active ? selected.length === 1 : atLimit);
           return (
             <button
               key={opt.value}

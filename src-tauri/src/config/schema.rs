@@ -48,12 +48,46 @@ impl Default for GeneralConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, specta::Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct OverlayConfig {
+    pub desktop: bool,
+    pub fold_tray: bool,
+    pub manage_banners: bool,
+    pub coding_hooks: bool,
+    pub tray_pins: Vec<String>,
+    pub windows_notifications: bool,
+    pub coding_notifications: bool,
+    pub anchor: Option<IslandAnchor>,
     pub items: Vec<OverlayItem>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum IslandEdge {
+    Top,
+    Left,
+    Right,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct IslandAnchor {
+    pub edge: IslandEdge,
+    // Physical monitor center and relative position in ten-thousandths.
+    pub monitor_x: i32,
+    pub monitor_y: i32,
+    pub offset: u16,
 }
 
 impl Default for OverlayConfig {
     fn default() -> Self {
         Self {
+            desktop: false,
+            fold_tray: true,
+            manage_banners: false,
+            coding_hooks: false,
+            tray_pins: vec![],
+            windows_notifications: false,
+            coding_notifications: false,
+            anchor: None,
             items: vec![
                 OverlayItem::NetDown,
                 OverlayItem::NetUp,

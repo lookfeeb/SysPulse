@@ -19,6 +19,10 @@ pub use ipc::commands::export_bindings;
 
 /// Application entry point invoked by the bin shim in `main.rs`.
 pub fn run() {
+    #[cfg(windows)]
+    if ipc::commands::island_cmd::hooks::handle_signal() {
+        return;
+    }
     logging::init();
     tracing::info!(
         pid = std::process::id(),
@@ -69,7 +73,7 @@ pub fn run() {
         .build(tauri::generate_context!());
 
     match result {
-        Ok(application) => application.run(|_, event| match event {
+        Ok(application) => application.run(|_app, event| match event {
             tauri::RunEvent::ExitRequested { code, api, .. } => {
                 let explicit = app::is_shutting_down();
                 tracing::info!(?code, explicit, "runtime exit requested");
@@ -90,7 +94,10 @@ pub fn run() {
             }
             tauri::RunEvent::Exit => {
                 #[cfg(windows)]
-                windows_api::taskbar::stop_overlay_watchers();
+                {
+                    ipc::commands::island_cmd::takeover::stop(_app);
+                    windows_api::taskbar::stop_overlay_watchers();
+                }
                 tracing::info!("SysPulse runtime exited");
             }
             _ => {}

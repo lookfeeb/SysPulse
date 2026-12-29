@@ -256,3 +256,162 @@ fn shell_broadcast_recreates_a_live_tauri_host_and_settings_ipc_still_works() {
     // WebView2 may release profile files asynchronously; removal is best effort.
     let _ = std::fs::remove_dir_all(profile);
 }
+
+mod island_fixture {
+    #[tauri::command(rename = "get_overlay_config")]
+    pub fn test_overlay_config() -> super::OverlayConfig {
+        super::OverlayConfig::default()
+    }
+
+    #[tauri::command(rename = "resize_overlay")]
+    pub fn test_overlay_size(
+        args: super::ResizeArgs,
+        sender: tauri::State<'_, std::sync::mpsc::Sender<super::ResizeArgs>>,
+    ) {
+        sender.send(args).unwrap();
+    }
+}
+
+/// Run the production overlay on 127.0.0.1:5186. No user settings,
+/// real mouse events, tray access or production background services.
+#[test]
+#[allow(deprecated)]
+#[ignore = "requires the local Vite fixture, Windows desktop and WebView2"]
+fn island_webview_keeps_the_same_viewport_and_readings() {
+    use crate::config::{
+        schema::{IslandAnchor, IslandEdge},
+        ConfigManager,
+    };
+    use crate::windows_api::taskbar::island;
+    use windows::Win32::Foundation::{COLORREF, RECT};
+    use windows::Win32::UI::WindowsAndMessaging::*;
+
+    let profile =
+        std::env::temp_dir().join(format!("syspulse-island-test-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&profile).unwrap();
+    let manager = ConfigManager::load(profile.join("test.toml")).unwrap();
+    let mut context = tauri::generate_context!();
+    let mut window = context
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|w| w.label == OVERLAY_LABEL)
+        .unwrap()
+        .clone();
+    context.config_mut().app.windows.clear();
+    context.config_mut().build.dev_url = Some("http://127.0.0.1:5186".parse().unwrap());
+    window.visible = false;
+    window.data_directory = Some(profile.clone());
+    let (sizes, resize) = std::sync::mpsc::channel::<ResizeArgs>();
+    let mut app = tauri::Builder::default()
+        .any_thread()
+        .manage(sizes)
+        .invoke_handler(tauri::generate_handler![
+            island_fixture::test_overlay_config,
+            island_fixture::test_overlay_size,
+            register_overlay_tooltip_regions
+        ])
+        .build(context)
+        .unwrap();
+    app.run_iteration(|_, _| {});
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let overlay = tauri::WebviewWindowBuilder::from_config(app.handle(), &window)
+        .unwrap()
+        .on_document_title_changed(move |_, title| {
+            let _ = sender.send(title);
+        })
+        .build()
+        .unwrap();
+    let hwnd = HWND(overlay.hwnd().unwrap().0 as *mut _);
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED.0 as isize);
+        SetLayeredWindowAttributes(hwnd, COLORREF(0), 0, LWA_ALPHA).unwrap();
+    }
+    let bounds = || {
+        let mut r = RECT::default();
+        unsafe { GetWindowRect(hwnd, &mut r).unwrap() };
+        r
+    };
+    pump_until(&mut app, |_| resize.try_recv().is_ok());
+    let mut cfg = manager.snapshot().overlay;
+    cfg.desktop = true;
+    for (edge, name) in [
+        (IslandEdge::Right, "right"),
+        (IslandEdge::Left, "left"),
+        (IslandEdge::Top, "top"),
+    ] {
+        cfg.anchor = Some(IslandAnchor {
+            edge,
+            monitor_x: 0,
+            monitor_y: 0,
+            offset: 6700,
+        });
+        island::dock(hwnd, &cfg, manager.clone(), Some((60, 100))).unwrap();
+        let host = bounds();
+        let mut reference = None;
+        for step in 0..=6 {
+            match step {
+                0 => overlay.emit("overlay:config-changed", &cfg).unwrap(),
+                1 => overlay.emit("island:notice", serde_json::json!({"kind":"preview","source":"Test","title":"完成","body":"test"})).unwrap(),
+                3 | 5 => overlay.emit("island:input", "toggle").unwrap(),
+                _ => overlay.eval("document.querySelector('.island-dismiss').click()").unwrap()
+            }
+            let mut size = None;
+            pump_until(&mut app, |_| {
+                assert_eq!(bounds(), host);
+                size = resize.try_recv().ok();
+                size.is_some()
+            });
+            let size = size.unwrap();
+            assert_eq!(size.expanded, Some(step % 2 == 1));
+            let scale = overlay.scale_factor().unwrap();
+            let px = |v| logical_to_physical(v, scale) as i32;
+            assert_eq!(size.side.is_some(), step % 2 == 1 && name != "top");
+            island::dock_layout(
+                hwnd,
+                &cfg,
+                manager.clone(),
+                Some((px(size.width), px(size.height))),
+                size.side.map(|parts| parts.map(px)),
+            )
+            .unwrap();
+            overlay
+                .eval(format!(
+                    r#"requestAnimationFrame(() => requestAnimationFrame(() => {{
+              const r = document.querySelector('.ov-grid').getBoundingClientRect();
+              document.title = 'sample:' + JSON.stringify([innerWidth,innerHeight,r.x,r.y,{step}]);
+            }}))"#
+                ))
+                .unwrap();
+            let mut sample = None;
+            pump_until(&mut app, |_| {
+                assert_eq!(bounds(), host, "host moved on {name} step {step}");
+                for title in receiver.try_iter() {
+                    assert!(!title.starts_with("error:"), "{title}");
+                    if let Some(json) = title.strip_prefix("sample:") {
+                        sample = Some(serde_json::from_str::<serde_json::Value>(json).unwrap());
+                    }
+                }
+                sample.is_some()
+            });
+            let sample = sample.unwrap();
+            let values = sample.as_array().unwrap();
+            assert_eq!(
+                &values[..4],
+                reference
+                    .get_or_insert_with(|| values[..4].to_vec())
+                    .as_slice()
+            );
+            assert_eq!(bounds(), host);
+        }
+        eprintln!("{name} stable viewport and readings: {reference:?}");
+    }
+    island::clear();
+    overlay.destroy().unwrap();
+    pump_until(&mut app, |app| app.webview_windows().is_empty());
+    drop(app);
+    drop(manager);
+    let _ = std::fs::remove_dir_all(profile);
+}

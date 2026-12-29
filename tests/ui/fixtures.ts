@@ -14,7 +14,7 @@ export const trafficFixture = {
 export const autostartFixture = { enabled: new URLSearchParams(location.search).has("autostart-enabled"), delayMs: 600, reads: 0, writes: 0, fail: false };
 
 // Only this test entry imports the mock. No native commands or real files are accessed.
-const config: AppConfig = { schemaVersion: 1, general: { sampleIntervalMs: 1000, adaptiveInterval: false }, overlay: { items: [] }, network: { monitorMode: "all", monitorInterfaces: [], includeLoopback: false, includeVirtual: false }, history: { retainDays: 30 } };
+const config: AppConfig = { schemaVersion: 1, general: { sampleIntervalMs: 1000, adaptiveInterval: false }, overlay: { items: [], desktop: false, anchor: null, trayPins: [], foldTray: true, manageBanners: false, codingHooks: false, windowsNotifications: false, codingNotifications: false }, network: { monitorMode: "all", monitorInterfaces: [], includeLoopback: false, includeVirtual: false }, history: { retainDays: 30 } };
 if (new URLSearchParams(location.search).has("overlay-order")) {
   config.overlay.items = ["net-down", "net-up", "cpu", "cpu-temp", "mem", "disk-read", "disk-write", "fan-rpm"];
 }
@@ -108,19 +108,30 @@ mockIPC(async (cmd, payload) => {
         throw new Error('模拟目录已不存在');
       }
       return null;
+    case 'island_takeover_status': return {
+      hidden: [],
+      folded: config.overlay.foldTray ? config.overlay.trayPins.filter(id => id !== "syspulse.exe") : [],
+      banners: config.overlay.manageBanners ? 2 : 0,
+      hooks: config.overlay.codingHooks ? ["Claude Code"] : [],
+      warnings: [],
+    };
+    case 'island_tray_apps': return [{id:"syspulse.exe",name:"SysPulse",icon:"/app-icon.png"},{id:"example.exe",name:"Example",icon:""}];
+    case 'island_notification_access': return true;
+    case 'island_preview': case 'island_system_settings': return null;
     case 'get_config':
       if (failConfig && ++configAttempts <= 2) throw new Error('模拟配置读取失败');
       await new Promise(resolve => setTimeout(resolve, 300));
       return config;
     case 'set_config': {
       const patch = args.patch as Partial<AppConfig>;
-      if (patch.overlay) overlayOrderFixture.writes.push([...patch.overlay.items]);
+      if (patch.overlay?.items) overlayOrderFixture.writes.push([...patch.overlay.items]);
       await new Promise(resolve => setTimeout(resolve, overlayOrderFixture.delayMs));
       if (overlayOrderFixture.failNext) {
         overlayOrderFixture.failNext = false;
         throw new Error('模拟保存失败');
       }
-      Object.assign(config, patch);
+      Object.assign(config, { ...patch, general: { ...config.general, ...patch.general },
+        overlay: { ...config.overlay, ...patch.overlay } });
       return structuredClone(config);
     }
     case 'get_realtime_stats': case 'plugin:updater|check': return null;
@@ -132,7 +143,8 @@ mockIPC(async (cmd, payload) => {
       hardwareFixture.fanWrites.push({fanId:args.fanId,mode,pwm:args.pwm});
       await new Promise(r=>setTimeout(r,hardwareFixture.fanWriteDelayMs));
       if (hardwareFixture.failNextFanWrite) {hardwareFixture.failNextFanWrite=false;throw new Error('模拟风扇写入失败');}
-      hardwareFanControl = {...hardwareFanControl,entries:hardwareFanControl.entries.filter(e=>e.fanId!==args.fanId)};
+      hardwareFanControl = {...hardwareFanControl, maxTempC: Math.max(hardwareSnapshot?.cpu?.packageTempC ?? 0,
+        ...(hardwareSnapshot?.gpus ?? []).map(gpu => gpu.tempC ?? 0)), entries:hardwareFanControl.entries.filter(e=>e.fanId!==args.fanId)};
       if (mode!=='bios') hardwareFanControl.entries.push({fanId:args.fanId,mode,manualPwm:args.pwm??40,curve:args.curve??[],lastWrittenPwm:args.pwm??null,writeFailures:0});
       return hardwareFanControl;
     }

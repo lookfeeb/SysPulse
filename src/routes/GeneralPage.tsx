@@ -65,7 +65,7 @@ export default function GeneralPage() {
 
   const apply = async (changes: Partial<GeneralConfig>) => {
     try {
-      await patch({ general: { ...config.general, ...changes } });
+      await patch({ general: changes });
     } catch (e: unknown) {
       void message.error(e instanceof Error ? e.message : String(e));
     }
@@ -184,7 +184,8 @@ export default function GeneralPage() {
                       max={5000}
                       step={250}
                       value={config.general.sampleIntervalMs}
-                      addonAfter="ms"
+                      suffix="ms"
+                      precision={0}
                       size="small"
                       style={{ width: 150 }}
                       onChange={(value) => {

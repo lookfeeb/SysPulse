@@ -1,0 +1,413 @@
+import { overlayFixture as fixture } from "./overlay-fixture";
+
+/** Run from tests/ui/overlay.html. Exercise the real markup and resize requests. */
+export async function checkOverlayLayout() {
+  const root = document.querySelector<HTMLElement>("#root")!;
+  const bodyStyle = document.body.style.cssText;
+  const rootStyle = root.style.cssText;
+  const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+  const results: string[] = [];
+  const items = ["cpu", "mem", "net-down", "net-up", "disk-read", "disk-write", "cpu-temp", "fan-rpm"];
+
+  const cpuAndTemp = ["net-down", "net-up", "cpu", "cpu-temp", "mem", "fan-rpm"];
+  async function verify(keys: string[], edge?: "left" | "right" | "top") {
+    const vertical = edge === "left" || edge === "right";
+    const before = fixture.sizes.length;
+    const previousRegions = fixture.regionCalls.length;
+    await fixture.configure(keys, edge);
+    await fixture.publish(1234000, 65400000, 36, 982);
+    await frame();
+    await frame();
+    const regions = fixture.regionCalls.at(-1)?.regions;
+    if (!regions || fixture.regionCalls.length === previousRegions ||
+        (edge ? regions.length !== 0 : regions.length !== 1 || regions[0].key !== "__all__")) {
+      throw new Error("Wrong hover target in " + (edge ?? "taskbar"));
+    }
+    if (fixture.sizes.length === before) throw new Error("Missing resize on layout change");
+    const { width, height } = fixture.sizes.at(-1)!;
+    document.body.style.width = width + "px";
+    document.body.style.height = height + "px";
+    root.style.height = edge ? "" : height + "px";
+    await frame();
+    if (vertical ? width >= height : width <= height) throw new Error("Wrong orientation");
+    const cells = [...root.querySelectorAll<HTMLElement>(".ov-grid > *")];
+    const bounds = root.getBoundingClientRect();
+    let bottom = bounds.top;
+    for (const cell of cells) {
+      const r = cell.getBoundingClientRect();
+      if (r.left < bounds.left || r.right > bounds.right || r.top < bounds.top || r.bottom > bounds.bottom) {
+        throw new Error("Clipped metric " + cell.innerText);
+      }
+      if (vertical && r.top < bottom) throw new Error("Side metrics must stack vertically");
+      bottom = r.bottom;
+    }
+    if (keys === cpuAndTemp) {
+      const colors = new Set<string>();
+      for (const [key, name] of [["cpu", "cpu"], ["cpu-temp", "temperature"], ["mem", "mem"], ["fan-rpm", "fan"]]) {
+        const value = root.querySelector<HTMLElement>(".ov-grid [data-key='" + key + "'] .val")!;
+        const icon = value.closest(".metric-group")!.querySelector<SVGElement>(".icon-" + name);
+        if (!icon) throw new Error("Missing icon for " + key);
+        const color = getComputedStyle(icon).color;
+        if (color === getComputedStyle(value).color) throw new Error("Uncolored icon for " + key);
+        colors.add(color);
+        const a = icon.getBoundingClientRect();
+        const b = value.getBoundingClientRect();
+        if (!vertical && Math.abs((a.top + a.bottom - b.top - b.bottom) / 2) > 1) {
+          throw new Error("Icon not centered on its reading for " + key);
+        }
+      }
+      if (colors.size !== 4) throw new Error("Metric colors must be distinct");
+      if (vertical && width > 58) throw new Error("Unexpectedly wide side dock");
+      if (root.querySelectorAll(".ov-grid .metric-icon").length !== 6) throw new Error("Missing or duplicate icon");
+    }
+    const expected = keys === items ? 6 : keys === cpuAndTemp ? 5 : 1;
+    if (cells.length !== expected) throw new Error("Lost or duplicated metrics");
+    results.push((edge ?? "taskbar") + " " + width + "×" + height);
+  }
+
+  try {
+    for (const edge of ["top", "left", "right", "top", "right", undefined] as const) {
+      await verify(items, edge);
+      await verify(cpuAndTemp, edge);
+    }
+    await verify(["cpu"], "left");
+    await verify(["net-down", "net-up"], "right");
+    return results;
+  } finally {
+    document.body.style.cssText = bodyStyle;
+    root.style.cssText = rootStyle;
+    await fixture.configure(fixture.items);
+  }
+}
+
+export async function checkIslandPanel() {
+  const wait = (ms = 40) => new Promise(resolve => setTimeout(resolve, ms));
+  const root = document.querySelector<HTMLElement>("#root")!;
+  const panel = root.querySelector<HTMLElement>(".island-panel")!;
+  const expanded = () => document.body.classList.contains("expanded");
+  const latest = () => fixture.sizes.at(-1)!;
+  const verify = (ok: boolean, reason: string) => { if (!ok) throw new Error(reason); };
+  const click = (selector: string) => panel.querySelector<HTMLButtonElement>(selector)!.click();
+  const result: string[] = [];
+  await fixture.island(false);
+  await fixture.input("toggle");
+  await fixture.notify("任务栏忽略");
+  verify(!expanded(), "Taskbar accepted island input");
+  const bodyStyle = document.body.style.cssText;
+  const rootStyle = root.style.cssText;
+  async function fit(edge: string) {
+    await wait(70);
+    const {width, height} = latest();
+    document.body.style.width = width + "px";
+    document.body.style.height = height + "px";
+    await wait(380);
+    const grid = root.querySelector<HTMLElement>(".ov-grid")!;
+    const g = grid.getBoundingClientRect();
+    const p = panel.getBoundingClientRect();
+    verify(expanded() && !!g.width && !!p.width && !!grid.querySelector(".val") &&
+      Math.min(g.left, p.left, g.top, p.top) >= -0.5 && Math.max(g.right, p.right) <= width + .5 &&
+      Math.max(g.bottom, p.bottom) <= height + .5, edge + " panel clipped");
+    verify(edge === "top" ? width > height && g.bottom <= p.top :
+      (edge === "left" ? g.right <= p.left : g.left >= p.right), edge + " covered readings");
+    return width + "×" + height;
+  }
+  for (const edge of ["top","left","right"]) {
+    await fixture.island(false);
+    await fixture.island(true, edge);
+    await fixture.publish(100,200);
+    await wait();
+    const collapsed = latest();
+    await fixture.input("toggle");
+    await wait();
+    result.push(edge + " apps " + await fit(edge));
+    verify(panel.querySelectorAll(".app-pin").length === 2 && !!panel.querySelector(".app-pin[aria-disabled=true]"), "Missing pins");
+    const controls = panel.querySelectorAll(".island-heading button[aria-label] svg[aria-hidden=true]");
+    const pins = panel.querySelectorAll<HTMLButtonElement>(".app-pin");
+    const left = pins[0].getBoundingClientRect().left;
+    const right = pins[1].getBoundingClientRect().right;
+    const bounds = panel.getBoundingClientRect();
+    verify(controls.length === 2 && Math.abs(left + right - bounds.left - bounds.right) < 1,
+      edge + " heading or centered pins");
+    const appsSize = latest();
+    const menuStart = fixture.menus.length;
+    pins[0].dispatchEvent(new MouseEvent("contextmenu", {bubbles:true, cancelable:true, button:2}));
+    await wait();
+    verify(expanded() && panel.contains(pins[0]) && !pins[0].disabled && fixture.menus.length === menuStart + 1 &&
+      latest().height === appsSize.height && latest().width === appsSize.width,
+      edge + " context menu collapsed or resized the island");
+    await fixture.publish(100,200);
+    await wait();
+    verify(latest().width === appsSize.width && latest().height === appsSize.height &&
+      !fixture.regionCalls.at(-1)?.regions.length, "Stats resized open island or hover not suppressed");
+    const returned = fixture.unpinned.length;
+    await fixture.returnToTray(0, 0);
+    verify(fixture.unpinned.length === returned, "Returned a non-icon");
+    const offline = panel.querySelector<HTMLElement>(".app-pin[aria-disabled=true]")!;
+    const r = offline.getBoundingClientRect();
+    await fixture.returnToTray(r.x + r.width / 2, r.y + r.height / 2);
+    verify(fixture.unpinned.length === returned, "Missing pointer-down removed a pin");
+    offline.dispatchEvent(new PointerEvent("pointerdown", { bubbles:true, button:0 }));
+    offline.dispatchEvent(new PointerEvent("pointerup", { bubbles:true, button:0 }));
+    await fixture.returnToTray(r.x + r.width / 2, r.y + r.height / 2);
+    await wait();
+    verify(fixture.unpinned.length === returned + 1 && fixture.unpinned.at(-1) === "offline.exe", "Offline return failed");
+    await fixture.input("dismiss");
+    await wait();
+    verify(!expanded() && latest().width === collapsed.width && latest().height === collapsed.height, edge + " did not recover");
+    root.dispatchEvent(new PointerEvent("pointerup"));
+    root.dispatchEvent(new PointerEvent("pointerleave"));
+    await wait();
+    verify(fixture.regionCalls.at(-1)?.regions.length === 0, edge + " restored a hover card");
+    await fixture.notify("编程完成");
+    result.push(edge + " notice " + await fit(edge));
+    const row = panel.querySelector<HTMLElement>(".notice-row")!;
+    verify(getComputedStyle(row).flexDirection === (edge === "top" ? "row" : "column"), edge + " notice direction");
+    const surface = panel.querySelector<HTMLElement>(".notice-surface")!;
+    const from = edge === "top" ? "translateY(-100%)" : edge === "left" ? "translateX(-100%)" : "translateX(100%)";
+    const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    verify(getComputedStyle(surface).getPropertyValue("--from").trim() === from &&
+      getComputedStyle(surface).animationName === (reduced ? "none" : "notice-in, notice-out"),
+      edge + " motion settings");
+    verify(!!row.querySelector(".notice-done") && !row.querySelector(".notice-ring"), "Missing completion badge");
+    await fixture.notify("连续完成");
+    click(".island-dismiss");
+    const next = panel.querySelector<HTMLElement>(".notice-surface")!;
+    verify(!!next && next !== surface && next.textContent!.includes("连续完成"), "Lost queued animation");
+    verify(reduced ? !next.getAnimations({subtree: true}).length :
+      next.getAnimations().some(a => a instanceof CSSAnimation && a.animationName === "notice-in"),
+      edge + " queued notice motion");
+    click(".island-dismiss");
+    await wait();
+    verify(!expanded() && latest().width === collapsed.width && latest().height === collapsed.height, edge + " notice did not recover");
+    result.push(edge + " restored");
+  }
+  await fixture.island(false);
+  await fixture.island(true, "right", 5000, ["dark.exe", "light.exe", "small.exe"]);
+  await fixture.input("toggle");
+  await wait();
+  const icons = [...panel.querySelectorAll<HTMLImageElement>(".app-pin img")];
+  await Promise.all(icons.map(img => img.decode()));
+  await wait();
+  const tiles = icons.map(img => img.parentElement!);
+  verify(icons.length === 3 && icons.slice(0, 2).every(img => img.width >= 34 && !img.draggable) &&
+    tiles.every(tile => !tile.title && !tile.textContent && !!tile.getAttribute("aria-label")), "Icon-only tray layout");
+  verify(tiles[0].classList.contains("light-tile") && !tiles[1].classList.contains("light-tile") &&
+    getComputedStyle(tiles[0]).backgroundColor !== getComputedStyle(tiles[1]).backgroundColor, "Tray contrast");
+  verify(icons[2].getBoundingClientRect().width * devicePixelRatio <= 20.1 &&
+    tiles[2].getBoundingClientRect().width === tiles[0].getBoundingClientRect().width, "Upscaled small icon or resized drag target");
+  verify(tiles.every(tile => tile.offsetTop === tiles[0].offsetTop), "Three pins should fit on one row");
+  const { popupCalls, opened: {length: openCount}, menus: {length: previousMenus} } = fixture;
+  const rightClick = async (target: Element) => {
+    verify(!target.dispatchEvent(new MouseEvent("contextmenu", {bubbles:true, cancelable:true, button:2})), "Default menu not blocked");
+    await wait();
+  };
+  fixture.openError = "OTHER";
+  await rightClick(icons[1]);
+  verify(expanded() && !!panel.querySelector(".drop-result")?.textContent?.includes("托盘菜单"), "Missing menu failure feedback");
+  fixture.openError = "";
+  await rightClick(tiles[1]);
+  verify(expanded() && panel.contains(tiles[1]) && fixture.menus.slice(previousMenus).join() === "light.exe,light.exe" &&
+    fixture.opened.length === openCount && fixture.popupCalls === popupCalls, "Pin menu routed to left-click or island");
+  await fixture.input("dismiss");
+  verify(!expanded(), "Outside click failed to close panel after menu");
+  await rightClick(root.querySelector(".ov-strip")!);
+  verify(fixture.popupCalls === popupCalls + 1, "Island body menu lost");
+  result.push("pin context menu and retry");
+  for (const edge of ["right", "left"] as const) {
+    await fixture.island(false);
+    await fixture.island(true, edge, 5000, undefined, ["net-up", "net-down", "cpu", "cpu-temp", "mem", "fan-rpm"]);
+    await fixture.publish(100, 200);
+    await fixture.input("toggle");
+    await wait();
+    const sidePanel = panel.getBoundingClientRect();
+    const strip = root.querySelector<HTMLElement>(".ov-strip")!.getBoundingClientRect();
+    const centerX = sidePanel.x + sidePanel.width / 2;
+    verify(latest().side?.[2] === panel.offsetHeight && sidePanel.height < strip.height &&
+      getComputedStyle(root).backgroundColor === "rgba(0, 0, 0, 0)", "Black side panel padding");
+    for (const y of [sidePanel.top - 10, sidePanel.bottom + 10]) {
+      verify(!root.contains(document.elementFromPoint(centerX, y)), "Invisible side area intercepts input");
+    }
+    const originalHeight = latest().height;
+    await fixture.notify("完成");
+    await wait();
+    verify(latest().height === originalHeight && latest().side?.[2] === panel.offsetHeight &&
+      panel.offsetHeight > sidePanel.height, "Panel-only height change missed");
+    click(".recent-heading button");
+    verify(latest().side?.[2] === panel.offsetHeight, "Panel did not shrink after clear");
+    result.push(edge + " compact side hit area");
+  }
+  result.push("icon-only", "light and dark tiles", "native resolution fallback");
+  await fixture.input("dismiss");
+  await fixture.island(true);
+  await fixture.hover(true);
+  verify(root.classList.contains("tray-hover"), "Missing tray drop target");
+  await fixture.hover(false);
+  verify(!root.classList.contains("tray-hover"), "Tray highlight stuck");
+  await fixture.drop("已固定到灵动岛");
+  await wait();
+  verify(expanded() && !!panel.querySelector(".drop-result"), "No drag feedback");
+  const menuCount = fixture.menus.length;
+  await rightClick(panel.querySelector(".app-pin[aria-disabled=true]")!);
+  verify(expanded() && fixture.menus.length === menuCount && fixture.popupCalls === popupCalls + 1, "Offline pin leaked menu");
+  fixture.openError = "NOT_FOUND";
+  click(".app-pin[aria-disabled=false]");
+  await wait();
+  verify(expanded() && !!panel.querySelector(".drop-result")?.textContent?.includes("已退出") &&
+    !panel.querySelector(".app-pin:disabled"), "Exit feedback or retry failed");
+  fixture.openError = "";
+  click(".app-pin[aria-disabled=false]");
+  await wait();
+  verify(!expanded() && fixture.opened.at(-1) === "syspulse.exe", "Activation failed");
+  await fixture.notify("本轮回复已完成");
+  await fixture.notify("<img src=x>", "windows");
+  await fixture.notify("<img src=x>", "windows");
+  verify(panel.textContent!.includes("本轮回复已完成"), "Queue overwritten");
+  click(".island-dismiss");
+  verify(panel.textContent!.includes("<img src=x>") && !panel.querySelector("img"), "Notice not escaped");
+  verify(!!panel.querySelector(".notice-surface[data-kind=windows] .notice-mark svg") &&
+    !panel.querySelector(".notice-done"), "Wrong Windows notice badge");
+  click(".notice-open");
+  await wait();
+  verify(panel.querySelectorAll(".notice-row").length === 2, "Duplicate or missing history");
+  click(".recent-heading button");
+  verify(!panel.querySelector(".notice-row"), "Clear failed");
+  for (let i = 1; i <= 100; i++) await fixture.notify("通知 " + i);
+  const list = panel.querySelector<HTMLElement>(".recent-list")!;
+  list.focus();
+  const hiddenScrollbar = () => getComputedStyle(list).scrollbarWidth === "none" ||
+    getComputedStyle(list, "::-webkit-scrollbar").display === "none";
+  verify(document.activeElement === list && hiddenScrollbar() && list.offsetWidth === list.clientWidth, "Visible scrollbar on focus");
+  list.scrollTop = 400;
+  const anchor = list.children[6];
+  const before = anchor.getBoundingClientRect().top;
+  await fixture.notify("通知 101");
+  const titles = [...list.querySelectorAll("strong")].map(node => node.textContent);
+  verify(titles.length === 100 && titles.every((t, i) => t === "通知 " + (101 - i)), "History eviction order");
+  verify(list.scrollTop > 400 && Math.abs(anchor.getBoundingClientRect().top - before) <= 1 &&
+    hiddenScrollbar(), "New notice disturbed scrolling");
+  click(".island-dismiss");
+  await fixture.input("toggle");
+  await wait();
+  verify(panel.querySelectorAll(".recent-list .notice-row").length === 100, "History limit after reopen");
+  for (const edge of ["left", "right", "top"]) {
+    await fixture.island(true, edge, 5000, Array.from({ length: 12 }, (_, i) => i + ".exe"));
+    await wait();
+    const grid = panel.querySelector<HTMLElement>(".app-grid")!;
+    const history = panel.querySelector<HTMLElement>(".recent-list")!;
+    verify(grid.childElementCount === 12 && grid.clientHeight <= 82 &&
+      grid.scrollWidth === grid.clientWidth && history.scrollHeight > history.clientHeight,
+      "Unbounded panel on " + edge);
+    if (edge !== "top") {
+      verify(panel.offsetHeight <= 288 && grid.scrollHeight > grid.clientHeight, "Oversize side panel");
+      grid.scrollTop = grid.scrollHeight;
+      verify(grid.scrollTop > 0 && history.scrollTop === 0, "Pin scroll affected history");
+    }
+    const beforeDrop = panel.offsetHeight;
+    await fixture.drop("已固定，原图标仅设置为折叠到「∧」");
+    verify(panel.offsetHeight === beforeDrop, "Drop feedback grew the panel");
+    result.push(edge + " 12 pins + 100 notices " + panel.offsetHeight);
+  }
+  click(".recent-heading button");
+  verify(!panel.querySelector(".recent-list"), "History not cleared");
+  result.push("hidden scrollbar", "scroll position", "100 newest");
+  click(".island-dismiss");
+  await fixture.notify("计时测试");
+  await wait(5000);
+  verify(!expanded(), "Timeout did not restore island");
+  await fixture.notify("切换模式");
+  await fixture.island(false);
+  await wait();
+  verify(!expanded() && !panel.textContent, "Taskbar retained panel");
+  verify(fixture.regionCalls.at(-1)?.regions[0]?.key === "__all__", "Missing taskbar hover after mode change");
+  await fixture.island(true);
+  await fixture.input("toggle");
+  verify(!panel.querySelector(".notice-row"), "History survived disable");
+  await fixture.input("dismiss");
+  await fixture.configure(fixture.items);
+  document.body.style.cssText = bodyStyle;
+  root.style.cssText = rootStyle;
+  return [...result, "drag return", "drop", "activation", "queue", "escaped text", "dedup", "clear", "timeout", "taskbar"];
+}
+
+/** Simulate the reserved WebView2 viewport, checking the strip before and after paint. */
+export async function checkIslandStability() {
+  const root = document.querySelector<HTMLElement>("#root")!;
+  const panel = root.querySelector<HTMLElement>(".island-panel")!;
+  const grid = root.querySelector<HTMLElement>(".ov-grid")!;
+  const bodyStyle = document.body.style.cssText;
+  const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+  const latest = () => fixture.sizes.at(-1)!;
+  const strip = root.querySelector<HTMLElement>(".ov-strip")!;
+  const pointer = (type: string) => grid.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0 }));
+  const results: string[] = [];
+  try {
+    for (const edge of ["right", "left", "top"]) {
+      for (const offset of [1500, 5000, 8500]) {
+        await fixture.island(false);
+        const initialCalls = fixture.trayCalls;
+        const noPins = offset === 5000;
+        await fixture.island(true, edge, offset, noPins ? [] : undefined);
+        await fixture.publish(100, 200);
+        await frame();
+        document.body.style.width = "320px";
+        document.body.style.height = "640px";
+        const x = edge === "top" ? offset / 10000 : Number(edge === "right");
+        const y = edge === "top" ? 0 : offset / 10000;
+        const screenPosition = () => {
+          const r = grid.getBoundingClientRect();
+          const s = strip.getBoundingClientRect();
+          if (Math.abs(s.left - (320 - s.width) * x) > 1 || Math.abs(s.top - (640 - s.height) * y) > 1) {
+            throw new Error(edge + " strip not on expected anchor");
+          }
+          return [r.left, r.top, s.left, s.top, s.width, s.height];
+        };
+        const origin = screenPosition();
+        let drift = 0;
+        const check = (expanded: boolean) => {
+          const pos = screenPosition();
+          drift = Math.max(drift, ...pos.map((v, i) => Math.abs(v - origin[i])));
+          if (drift !== 0 || latest().expanded !== expanded || document.body.classList.contains("expanded") !== expanded) {
+            throw new Error([edge, offset, expanded, "strip moved or resize delayed", origin, pos].join(" "));
+          }
+        };
+        const transition = async (expanded: boolean) => {
+          check(expanded);
+          await frame();
+          check(expanded);
+          await frame();
+          check(expanded);
+        };
+        await fixture.notify("完成");
+        await transition(true);
+        panel.querySelector<HTMLButtonElement>(".island-dismiss")!.click();
+        await transition(false);
+        for (const close of ["strip", "outside", "button"]) {
+          const before = fixture.sizes.length;
+          pointer("pointerdown");
+          await fixture.input("toggle");
+          pointer("pointerup");
+          grid.click();
+          if ([root, panel].some(el => getComputedStyle(el).animationName !== "none")) {
+            throw new Error("Manual open is animated");
+          }
+          await transition(true);
+          if (close === "outside") await fixture.input("dismiss");
+          else if (close === "button") panel.querySelector<HTMLButtonElement>(".island-dismiss")!.click();
+          else {
+            pointer("pointerdown");
+            pointer("pointerup");
+            grid.click();
+          }
+          await transition(false);
+          if (fixture.sizes.length !== before + 2) throw new Error("Redundant resize on " + close);
+        }
+        if (noPins && fixture.trayCalls !== initialCalls) throw new Error("Unnecessary tray scan");
+        results.push(edge + " " + offset / 100 + "% drift " + drift + "px");
+      }
+    }
+    return results;
+  } finally {
+    document.body.style.cssText = bodyStyle;
+    await fixture.configure(fixture.items);
+  }
+}

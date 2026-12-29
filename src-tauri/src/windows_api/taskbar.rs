@@ -5,13 +5,14 @@
 //! higher Z-order band when Start opens. A desktop topmost popup cannot do so.
 
 mod docking;
+pub(crate) mod island;
 #[cfg(all(test, feature = "desktop-tests"))]
 pub(crate) use docking::dock_to_layout;
 pub use docking::{dock_overlay, is_overlay_hit};
 mod lifecycle;
 pub use lifecycle::{watch_taskbar_restarts, OverlayRecovery, RecoveryAction, ShellIdentity};
-mod input;
-pub use input::watch as watch_overlay_input;
+pub(crate) mod input;
+pub use input::{watch as watch_overlay_input, OverlayAction};
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
@@ -104,7 +105,7 @@ fn stop_overlay_z_order_watch() {
 unsafe extern "system" fn on_shell_window_event(
     _hook: HWINEVENTHOOK,
     event: u32,
-    _window: HWND,
+    window: HWND,
     object: i32,
     _child: i32,
     _thread: u32,
@@ -120,6 +121,9 @@ unsafe extern "system" fn on_shell_window_event(
     HANDLING_Z_ORDER.with(|handling| {
         if handling.replace(true) {
             return;
+        }
+        if matches!(event, EVENT_OBJECT_SHOW | EVENT_SYSTEM_FOREGROUND) {
+            island::menu::on_show(window);
         }
         // Do not hold the RefCell borrow across Win32 calls: they can dispatch
         // nested events while menus run their own message loop.
@@ -161,6 +165,9 @@ pub fn ensure_overlay_above_taskbar(overlay: HWND) -> windows::core::Result<()> 
 }
 
 fn ensure_above_window(overlay: HWND, reference: HWND) -> windows::core::Result<bool> {
+    if island::menu::yielding(overlay) {
+        return Ok(false);
+    }
     if docking::is_taskbar_child(overlay, reference) {
         return docking::raise_child_if_needed(overlay);
     }

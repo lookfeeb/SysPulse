@@ -41,8 +41,8 @@ function defaultQuery(): HistoryQuery {
 export default function HistoryPage() {
   const { t } = useTranslation();
   const { message } = AntdApp.useApp();
-  const { query, rows, loading, error, updatedAt, load } = useHistoryStore();
-  const [initialQuery] = useState(() => query ?? defaultQuery());
+  const { query, pendingQuery, rows, loading, error, updatedAt, load } = useHistoryStore();
+  const [initialQuery] = useState(() => pendingQuery ?? query ?? defaultQuery());
   const [range, setRange] = useState<HistoryRange>([
     initialQuery.from ? dayjs(initialQuery.from) : null,
     initialQuery.to ? dayjs(initialQuery.to) : null,

@@ -16,6 +16,14 @@ pub fn normalize(cfg: &mut AppConfig) -> bool {
         cfg.overlay.items = AppConfig::default().overlay.items;
     }
     normalize_overlay_item_groups(&mut cfg.overlay.items);
+    let mut seen = std::collections::HashSet::new();
+    cfg.overlay.tray_pins.retain(|id| {
+        id.ends_with(".exe")
+            && id.len() <= 256
+            && !id.contains(['/', '\\'])
+            && seen.insert(id.clone())
+    });
+    cfg.overlay.tray_pins.truncate(12);
 
     *cfg != original
 }

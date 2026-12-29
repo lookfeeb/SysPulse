@@ -66,3 +66,13 @@ describe("live history", () => {
     expect(trafficTotals([]).total).toBe(0);
   });
 });
+
+it("exposes the requested month while remounting during a slow load", async () => {
+  useHistoryStore.setState({query, rows});
+  const month = {...query, granularity:"month" as const};
+  vi.spyOn(api,"queryTrafficHistory").mockResolvedValue([]);
+  const load = useHistoryStore.getState().load(month);
+  expect(useHistoryStore.getState()).toMatchObject({pendingQuery:month, query});
+  await load;
+  expect(useHistoryStore.getState()).toMatchObject({pendingQuery:null, query:month});
+});

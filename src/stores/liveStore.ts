@@ -3,7 +3,7 @@ import type { Snapshot } from "@/bindings";
 import { subscribeStats, getRealtimeStats } from "@/ipc";
 import { createEventBinder } from "@/utils/bindOnce";
 
-const HISTORY_LIMIT = 60;
+const WINDOW_MS = 60_000;
 
 interface LiveState {
   current: Snapshot | null;
@@ -16,14 +16,15 @@ export const useLiveStore = create<LiveState>((set, get) => ({
   current: null,
   history: [],
   push: (s) => {
-    const next = [...get().history, s];
-    if (next.length > HISTORY_LIMIT) next.shift();
+    const next = get().history.filter((v) =>
+      v.timestampMs < s.timestampMs && s.timestampMs - v.timestampMs <= WINDOW_MS);
+    next.push(s);
     set({ current: s, history: next });
   },
   prime: async () => {
     try {
       const last = await getRealtimeStats();
-      if (last) get().push(last);
+      if (last && (!get().current || last.timestampMs > get().current!.timestampMs)) get().push(last);
     } catch {
       /* ignore */
     }

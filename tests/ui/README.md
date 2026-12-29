@@ -97,3 +97,13 @@ CPU 温度应为 62°C，缺失占用显示未知；等待 6 秒后读数标记�
 - `mcpFixture.oauthCalls` 在切页或发布 `mcp-tokens-updated` 事件后不增加。启停服务器只增加 `toggleCalls`，界面与统计立即更新，切页后保留。
 - 设 `mcpFixture.failNextRead = true` 后手动刷新，旧列表应保留；切页不重试，再手动刷新可恢复。
 - 向 `cleanupFixture.directoryChoices` 放入合成路径后，“添加目录”和“替换目录”的选择框返回该路径。检查空态、长路径、16 项上限、取消移除及保存后重新打开；全部操作只改变模拟数据和此测试页面的本地存储。
+
+在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkOverlayLayout()`，检查顶部横排、两侧竖排、切回任务栏、单项及读数边界。三边的灵动岛收起、展开和松开鼠标后均不应注册悬停区域，切回任务栏后应恢复实时监控卡命中区域。
+
+在同一页面执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkIslandPanel()`，检查三边右击应用后面板保持展开、点击外部收起、菜单失败重试、展开时监控读数边界、通知方向、托盘拖入高亮、拖回离线图标、无效落点、通知队列、去重、最近 100 条淘汰顺序、隐藏滚动条和阅读位置、超时和切换清空。测试使用模拟应用、原生事件和通知。Windows 下另可运行只读探针 `cargo test --manifest-path src-tauri/Cargo.toml --lib tray_snapshot_probe -- --ignored --nocapture` 检查托盘区域与图标命中。
+
+在 /tests/ui/index.html?overlay-order 的「通用 → 桌面灵动岛」检查拖动说明和固定数量，确认不再显示选择器和自动折叠开关。开启 Windows 通知、横幅接管、编程提醒和原生回调，确认显示 2 项横幅与 Claude Code。点击「关闭接管并恢复」后，固定列表和两项提醒应保留，三项接管均关闭。关闭再打开提醒时，子开关仍应关闭。此页面只写模拟配置。
+
+在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkIslandStability()`，检查三条边各三个吸附位置。通知和应用开关时，固定视口中的监控条及读数位移应为 0，空托盘应跳过图标扫描。
+
+启动 `npm run dev -- --host 127.0.0.1 --port 5186 --strictPort` 后，单独运行 `cargo test --manifest-path src-tauri/Cargo.toml --locked --features desktop-tests --lib island_webview_keeps -- --ignored --test-threads=1 --nocapture`，使用独立配置和透明的 WebView2 窗口检查三边展开及关闭时的窗口位置、视口尺寸和读数坐标。

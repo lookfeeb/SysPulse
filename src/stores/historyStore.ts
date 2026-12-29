@@ -5,6 +5,7 @@ import { errorMessage } from "@/utils/errorMessage";
 
 interface HistoryState {
   query: HistoryQuery | null;
+  pendingQuery: HistoryQuery | null;
   rows: DailyTraffic[];
   loading: boolean;
   refreshing: boolean;
@@ -17,11 +18,11 @@ interface HistoryState {
 let revision = 0;
 
 export const useHistoryStore = create<HistoryState>((set, get) => ({
-  query: null, rows: [], loading: false, refreshing: false, error: null, updatedAt: null,
+  query: null, pendingQuery: null, rows: [], loading: false, refreshing: false, error: null, updatedAt: null,
   load: async (query, silent = false) => {
     if (silent && (get().loading || get().refreshing)) return false;
     const startedRevision = ++revision;
-    set({ loading: !silent, refreshing: silent, error: silent ? get().error : null });
+    set({ pendingQuery: silent ? null : query, loading: !silent, refreshing: silent, error: silent ? get().error : null });
     try {
       const rows = await queryTrafficHistory(query);
       if (startedRevision !== revision) return false;
@@ -31,7 +32,7 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
       if (startedRevision === revision) set({ error: errorMessage(e) });
       return false;
     } finally {
-      if (startedRevision === revision) set({ loading: false, refreshing: false });
+      if (startedRevision === revision) set({ pendingQuery: null, loading: false, refreshing: false });
     }
   },
   refresh: () => {
