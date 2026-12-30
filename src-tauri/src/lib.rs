@@ -20,7 +20,9 @@ pub use ipc::commands::export_bindings;
 /// Application entry point invoked by the bin shim in `main.rs`.
 pub fn run() {
     #[cfg(windows)]
-    if ipc::commands::island_cmd::hooks::handle_signal() {
+    if ipc::commands::island_cmd::takeover::handle_guardian()
+        || ipc::commands::island_cmd::hooks::handle_signal()
+    {
         return;
     }
     logging::init();

@@ -35,35 +35,50 @@ struct Clip {
 
 // The panel is centered within the taller strip. When the panel is taller,
 // the strip keeps its own anchor, exactly as in the fixed WebView viewport.
-fn shape(bounds: RECT, anchor: IslandAnchor, side: Option<[i32; 3]>) -> Clip {
+fn shape(bounds: RECT, anchor: IslandAnchor, side: Option<[i32; 4]>) -> Clip {
     let mut clip = Clip {
         bounds,
         parts: None,
     };
-    let Some([width, height, panel]) = side else {
+    let Some([width, height, panel, gap]) = side else {
         return clip;
     };
     let (w, h) = dimensions(bounds);
-    if anchor.edge == IslandEdge::Top || width <= 0 || width >= w || height <= 0 || panel <= 0 {
+    if width <= 0 || height <= 0 || panel <= 0 || gap < 0 {
         return clip;
     }
     let strip = position(bounds, (width, height), anchor);
     let mut card = bounds;
-    if anchor.edge == IslandEdge::Left {
-        card.left = strip.right;
-    } else {
-        card.right = strip.left;
+    // The translucent cards float apart from the strip. Keep the intervening
+    // desktop outside the window region and the low-level pointer hit test.
+    match anchor.edge {
+        IslandEdge::Top => {
+            if gap >= h - height {
+                return clip;
+            }
+            card.top = strip.bottom + gap;
+        }
+        edge => {
+            if gap >= w - width {
+                return clip;
+            }
+            if edge == IslandEdge::Left {
+                card.left = strip.right + gap;
+            } else {
+                card.right = strip.left - gap;
+            }
+            let inset = (h - panel).max(0) / 2;
+            card.top += inset;
+            card.bottom -= inset;
+        }
     }
-    let inset = (h - panel).max(0) / 2;
-    card.top += inset;
-    card.bottom -= inset;
     clip.parts = Some([strip, card]);
     clip
 }
 
 thread_local! {
     // Window-relative bounds of the only visible and interactive part of the host.
-    static SIDE: Cell<Option<[i32; 3]>> = const {Cell::new(None)};
+    static SIDE: Cell<Option<[i32; 4]>> = const {Cell::new(None)};
     static CLIP: Cell<Option<Clip>> = const {Cell::new(None)};
     static EXPANDED: Cell<bool> = const {Cell::new(false)};
     static DESKTOP: Cell<isize> = const {Cell::new(0)};
@@ -281,7 +296,7 @@ pub(crate) fn dock_layout(
     cfg: &OverlayConfig,
     config: Arc<ConfigManager>,
     size: Option<(i32, i32)>,
-    side: Option<[i32; 3]>,
+    side: Option<[i32; 4]>,
 ) -> Result<()> {
     let changed = !enabled(window);
     if changed {
@@ -329,7 +344,7 @@ fn arrange(
         dimensions(rect(window)?)
     };
     let capacity = (
-        reserve(320).max(content.0).max(previous.0),
+        reserve(400).max(content.0).max(previous.0),
         reserve(640).max(content.1).max(previous.1),
     );
     let host = position(area, capacity, anchor);
@@ -483,6 +498,30 @@ mod tests {
             assert_eq!(position(AREA, (240, 40), anchor_for(AREA, r).0), r);
         }
     }
+    #[test]
+    fn notification_gap_excludes_desktop_on_all_three_edges() {
+        for edge in [IslandEdge::Top, IslandEdge::Left, IslandEdge::Right] {
+            let anchor = IslandAnchor {
+                edge,
+                offset: 6700,
+                monitor_x: 0,
+                monitor_y: 0,
+            };
+            let bounds = position(AREA, (360, 320), anchor);
+            let [strip, card] = shape(bounds, anchor, Some([60, 120, 188, 12]))
+                .parts
+                .unwrap();
+            assert_eq!(strip, position(bounds, (60, 120), anchor));
+            let gap = match edge {
+                IslandEdge::Top => card.top - strip.bottom,
+                IslandEdge::Left => card.left - strip.right,
+                IslandEdge::Right => strip.left - card.right,
+            };
+            assert_eq!(gap, 12);
+            assert_eq!(dimensions(card).1, 188);
+        }
+    }
+
     #[test]
     fn centering_resize_and_invalid_offsets_stay_in_bounds() {
         let mut a = IslandAnchor {

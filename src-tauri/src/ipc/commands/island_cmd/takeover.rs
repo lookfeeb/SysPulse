@@ -1,8 +1,10 @@
 //! Journal live tray visibility and current-user shell preferences before
 //! changing them, including absent values. Never restart Explorer.
+mod guardian;
 use super::*;
 use crate::ai::backend::utils::fs::atomic_write;
 use crate::config::OverlayConfig;
+pub(crate) use guardian::handle_guardian;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -377,9 +379,9 @@ fn with_revealed_icon(
 pub(super) fn invoke_tray(app: &AppHandle, id: &str, invoke: impl FnOnce() -> bool) -> bool {
     // Serialize with reconciliation, unpin and shutdown, including the re-hide.
     let state = app.state::<State>();
-    let store = state.lock();
+    let mut runtime = state.lock();
     let cfg = app.state::<AppState>().config.snapshot().overlay;
-    if store.stopped
+    if runtime.stopped
         || crate::app::is_shutting_down()
         || !cfg.desktop
         || !cfg.tray_pins.iter().any(|pin| pin == id)
@@ -391,8 +393,9 @@ pub(super) fn invoke_tray(app: &AppHandle, id: &str, invoke: impl FnOnce() -> bo
     };
     // Only retry existing shell buttons if there is no managed hidden registration.
     let mut action = Some(invoke);
-    let invoked =
-        cfg.fold_tray && with_revealed_icon(&root, &store.file, id, || action.take().unwrap()());
+    let invoked = cfg.fold_tray
+        && runtime.protection.ready()
+        && with_revealed_icon(&root, &runtime.store.file, id, || action.take().unwrap()());
     invoked || action.is_some_and(|run| run())
 }
 
@@ -629,8 +632,18 @@ struct Store {
     file: PathBuf,
     home: PathBuf,
     exe: PathBuf,
-    stopped: bool,
 }
+
+fn fold_enabled(cfg: &OverlayConfig) -> bool {
+    cfg.desktop && cfg.fold_tray && cfg.tray_pins.iter().any(|id| id != "syspulse.exe")
+}
+fn banners_enabled(cfg: &OverlayConfig) -> bool {
+    cfg.desktop && cfg.windows_notifications && cfg.manage_banners
+}
+fn hooks_enabled(cfg: &OverlayConfig) -> bool {
+    cfg.desktop && cfg.coding_notifications && cfg.coding_hooks
+}
+
 fn persist_journal(file: &Path, j: &Journal) -> Result<(), String> {
     atomic_write(
         file,
@@ -640,6 +653,14 @@ fn persist_journal(file: &Path, j: &Journal) -> Result<(), String> {
 }
 
 impl Store {
+    fn local() -> Self {
+        Self {
+            file: crate::paths::data_local_dir().join("island-restore.json"),
+            home: dirs::home_dir().unwrap_or_default(),
+            exe: std::env::current_exe().unwrap_or_default(),
+        }
+    }
+
     fn persist(&self, j: &Journal) -> Result<(), String> {
         persist_journal(&self.file, j)
     }
@@ -666,9 +687,8 @@ impl Store {
             }
             j.promoting = None;
         }
-        let fold =
-            cfg.desktop && cfg.fold_tray && cfg.tray_pins.iter().any(|id| id != "syspulse.exe");
-        let banners = cfg.desktop && cfg.windows_notifications && cfg.manage_banners;
+        let fold = fold_enabled(cfg);
+        let banners = banners_enabled(cfg);
         if banners && !healthy {
             status
                 .warnings
@@ -702,7 +722,7 @@ impl Store {
         let edits = hooks::prepare(
             &self.home,
             &self.exe,
-            cfg.desktop && cfg.coding_notifications && cfg.coding_hooks,
+            hooks_enabled(cfg),
             &mut j.hooks,
             &mut status,
         );
@@ -725,49 +745,100 @@ impl Store {
     }
 }
 
-type State = Mutex<Store>;
-fn run(store: &Store, cfg: &OverlayConfig) -> TakeoverStatus {
-    store
-        .reconcile(
-            &RegKey::predef(HKEY_CURRENT_USER),
-            cfg,
-            notifications::healthy(),
-        )
-        .unwrap_or_else(|_| TakeoverStatus {
-            warnings: vec!["灵动岛恢复记录无法读取或保存，未完成接管或恢复".into()],
-            ..Default::default()
-        })
+struct Runtime {
+    store: Store,
+    protection: guardian::Protection,
+    stopped: bool,
+}
+
+type State = Mutex<Runtime>;
+
+impl Runtime {
+    fn new(store: Store) -> Self {
+        Self {
+            store,
+            protection: guardian::Protection::default(),
+            stopped: false,
+        }
+    }
+
+    fn run(&mut self, registry: &RegKey, cfg: &OverlayConfig, healthy: bool) -> TakeoverStatus {
+        if self.stopped {
+            return TakeoverStatus::default();
+        }
+        let active = fold_enabled(cfg) || banners_enabled(cfg) || hooks_enabled(cfg);
+        if let Err(e) = self.protection.claim(&self.store.file) {
+            tracing::warn!(?e, "cannot acquire island recovery lock");
+            return TakeoverStatus {
+                warnings: vec!["暂时无法独占灵动岛恢复记录，稍后重试".into()],
+                ..Default::default()
+            };
+        }
+        // Fail closed: if the helper cannot start, undo previous changes and
+        // leave the requested configuration intact for the next sync.
+        let mut warning = None;
+        let disabled = OverlayConfig::default();
+        let target = if active && !self.protection.ready() {
+            match self.protection.arm(&self.store) {
+                Ok(()) => cfg,
+                Err(e) => {
+                    tracing::warn!(?e, "cannot start island recovery helper");
+                    warning = Some("崩溃保护启动失败，已暂停接管，稍后重试".to_owned());
+                    &disabled
+                }
+            }
+        } else {
+            cfg
+        };
+        let mut status = self
+            .store
+            .reconcile(registry, target, healthy)
+            .unwrap_or_else(|_| TakeoverStatus {
+                warnings: vec!["灵动岛恢复记录无法读取或保存，未完成接管或恢复".into()],
+                ..Default::default()
+            });
+        if !active && status.warnings.is_empty() {
+            self.protection.disarm();
+        }
+        status.warnings.extend(warning);
+        status
+    }
+
+    fn stop(&mut self, registry: &RegKey) {
+        if self.stopped {
+            return;
+        }
+        let status = self.run(registry, &OverlayConfig::default(), false);
+        self.stopped = true;
+        if !status.warnings.is_empty() {
+            tracing::warn!("island restore incomplete, keeping recovery journal");
+        }
+    }
 }
 
 pub(super) fn sync(app: &AppHandle) -> TakeoverStatus {
     let state = app.state::<State>();
-    let store = state.lock();
-    if store.stopped || crate::app::is_shutting_down() {
+    let mut runtime = state.lock();
+    if runtime.stopped || crate::app::is_shutting_down() {
         return TakeoverStatus::default();
     }
     let cfg = app.state::<AppState>().config.snapshot().overlay;
-    run(&store, &cfg)
+    runtime.run(
+        &RegKey::predef(HKEY_CURRENT_USER),
+        &cfg,
+        notifications::healthy(),
+    )
 }
 
 pub(crate) fn stop(app: &AppHandle) {
     if let Some(state) = app.try_state::<State>() {
-        let mut store = state.lock();
-        store.stopped = true;
-        let status = run(&store, &OverlayConfig::default());
-        if !status.warnings.is_empty() {
-            tracing::warn!("island restore incomplete, retrying on next launch");
-        }
+        state.lock().stop(&RegKey::predef(HKEY_CURRENT_USER));
     }
 }
 
 pub(super) fn start(app: AppHandle) {
     let mut changes = app.state::<AppState>().config.subscribe();
-    app.manage(Mutex::new(Store {
-        file: crate::paths::data_local_dir().join("island-restore.json"),
-        home: dirs::home_dir().unwrap_or_default(),
-        exe: std::env::current_exe().unwrap_or_default(),
-        stopped: false,
-    }));
+    app.manage(Mutex::new(Runtime::new(Store::local())));
     tauri::async_runtime::spawn(async move {
         while !crate::app::is_shutting_down() {
             let handle = app.clone();
@@ -783,6 +854,9 @@ pub(super) fn start(app: AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod recovery;
+    pub(super) use recovery::configure_helper;
 
     struct Sandbox {
         store: Store,
@@ -803,7 +877,6 @@ mod tests {
                 file: home.join("restore.json"),
                 exe: home.join("test.exe"),
                 home,
-                stopped: false,
             };
             Self { store, root, name }
         }

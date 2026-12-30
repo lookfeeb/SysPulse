@@ -368,13 +368,17 @@ fn island_webview_keeps_the_same_viewport_and_readings() {
             assert_eq!(size.expanded, Some(step % 2 == 1));
             let scale = overlay.scale_factor().unwrap();
             let px = |v| logical_to_physical(v, scale) as i32;
-            assert_eq!(size.side.is_some(), step % 2 == 1 && name != "top");
+            assert_eq!(
+                size.side.map(|parts| parts[3]),
+                (step % 2 == 1).then_some(12)
+            );
             island::dock_layout(
                 hwnd,
                 &cfg,
                 manager.clone(),
                 Some((px(size.width), px(size.height))),
-                size.side.map(|parts| parts.map(px)),
+                size.side
+                    .map(|parts| parts.map(|v| (f64::from(v) * scale).round() as i32)),
             )
             .unwrap();
             overlay

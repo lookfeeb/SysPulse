@@ -15,6 +15,10 @@ interface Notice {
   at: number;
 }
 
+function sameSource(a: Notice, b: Notice) {
+  return a.kind === b.kind && a.source === b.source;
+}
+
 function element<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text = "") {
   const node = document.createElement(tag);
   node.className = cls;
@@ -30,6 +34,7 @@ function button(cls: string, text: string, action: () => void) {
 }
 
 const paths = {
+  back: "M15 4.5 7.5 12l7.5 7.5",
   close: "M6 6l12 12M18 6 6 18",
   settings: "M9.5 4 10 2h4l.5 2 2 1.2 2.1-.6 2 3.5-1.6 1.5v4.8l1.6 1.5-2 3.5-2.1-.6-2 1.2-.5 2h-4l-.5-2-2-1.2-2.1.6-2-3.5L5 14.4V9.6L3.4 8.1l2-3.5 2.1.6Z M15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0Z",
   bell: "M5.5 10a6.5 6.5 0 0 1 13 0v2c0 3 2 3 2 5H3.5c0-2 2-2 2-5z M10 20q2 2 4 0",
@@ -47,7 +52,7 @@ function symbol(name: keyof typeof paths) {
   return svg;
 }
 
-function iconButton(cls: string, label: string, icon: "close" | "settings", action: () => void) {
+function iconButton(cls: string, label: string, icon: "back" | "close" | "settings", action: () => void) {
   const node = button(cls + " island-control", "", action);
   node.setAttribute("aria-label", label);
   node.append(symbol(icon));
@@ -78,7 +83,9 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
   panel.setAttribute("aria-live", "polite");
   root.append(panel);
   let config: OverlayConfig | undefined;
-  let mode: "closed" | "apps" | "notice" = "closed";
+  let mode: "closed" | "apps" | "notice" | "history" = "closed";
+  let group: Notice | undefined;
+  let appScroll = { pins: 0, notices: 0 };
   let timer = 0;
   let opening: string | undefined;
   let pressing = false;
@@ -110,6 +117,7 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
   function collapse() {
     window.clearTimeout(timer);
     mode = "closed";
+    group = undefined;
     current = undefined;
     pinPress = undefined;
     window.clearTimeout(pressReleaseTimer);
@@ -127,22 +135,47 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
 
   const dismiss = () => iconButton("island-dismiss", "收起", "close", close);
 
-  function row(n: Notice) {
+  function row(n: Notice, count = 1) {
     const node = element("div", "notice-row");
     node.dataset.kind = n.kind;
     const badge = element("span", "notice-mark");
     if (n.kind === "windows") {
-      badge.append(symbol("bell"));
+      if (/^(calendar|日历)$/i.test(n.source)) {
+        const date = new Date(n.at);
+        badge.classList.add("calendar");
+        badge.append(element("small", "", date.toLocaleDateString("zh-CN", { weekday: "short" })), String(date.getDate()));
+      } else {
+        badge.append(symbol("bell"));
+      }
     } else {
       const done = element("span", "notice-done");
       done.append(symbol("check"));
-      badge.append(symbol("terminal"), done);
+      const brand = n.kind === "preview" ? "/app-icon.png"
+        : n.source === "Codex" ? "/brands/openai.svg"
+        : n.source === "Claude Code" ? "/brands/claude.svg" : undefined;
+      if (brand) {
+        const img = element("img", "");
+        img.alt = "";
+        img.src = brand;
+        badge.classList.add("branded");
+        badge.append(img);
+      } else {
+        badge.append(symbol("terminal"));
+      }
+      badge.append(done);
     }
     const copy = element("div", "notice-copy");
     const meta = element("div", "notice-meta");
-    meta.append(element("span", "", n.source), element("time", "", noticeTime.format(n.at)));
+    const time = element("time", "", mode === "notice" && Date.now() - n.at < 60000
+      ? "刚刚" : noticeTime.format(n.at));
+    time.dateTime = new Date(n.at).toISOString();
+    meta.append(element("span", "", n.source));
+    if (count > 1) meta.append(element("span", "notice-count", count + " 条"));
+    meta.append(time);
     copy.append(meta, element("strong", "", n.title));
-    if (n.body) copy.append(element("small", "", n.body));
+    if (n.body && (n.kind !== "coding" || n.body !== "可返回查看结果")) {
+      copy.append(element("small", "", n.body));
+    }
     node.append(badge, copy);
     return node;
   }
@@ -153,17 +186,99 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     current = n;
     document.body.classList.add("expanded");
     panel.dataset.view = mode;
-    const card = row(n);
-    const open = button("notice-open", "", showApps);
+    const count = recent.filter(item => sameSource(item, n)).length;
+    const card = row(n, count);
+    const open = button("notice-open", "", () => showHistory(count > 1 ? n : undefined));
     open.append(card);
     // A new surface restarts the entrance even for consecutive notices of the same kind.
     const surface = element("div", "notice-surface");
     surface.dataset.kind = n.kind;
     surface.style.setProperty("--notice-duration", NOTICE_MS + "ms");
+    if (count > 1) {
+      surface.classList.add("stacked");
+      if (count > 2) surface.append(element("div", "notice-sheet deep"));
+      surface.append(element("div", "notice-sheet"));
+    }
     surface.append(open, dismiss());
     panel.replaceChildren(surface);
     refit();
+    if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      root.querySelector(".ov-strip")?.animate([
+        { boxShadow: "inset 0 0 0 1px #ffffff20" },
+        { boxShadow: "inset 0 0 0 1px #aaf9ff, inset 0 0 15px #84e7ff67", offset: .28 },
+        { boxShadow: "inset 0 0 0 1px #ffffff20" },
+      ], 820);
+    }
     timer = window.setTimeout(close, NOTICE_MS);
+  }
+
+  function historyItem(n: Notice) {
+    const item = row(n);
+    const remove = iconButton("notice-remove", "清除该通知", "close", () => {
+      recent = recent.filter(entry => entry !== n);
+      item.remove();
+      if (!recent.length) collapse();
+      else if (!panel.querySelector(".notice-row")) showHistory();
+      else refit();
+    });
+    const copy = item.querySelector<HTMLElement>(".notice-copy")!;
+    const details = button("notice-details", "", () => {
+      const expanded = item.classList.toggle("detailed");
+      details.setAttribute("aria-expanded", String(expanded));
+      refit();
+      if (expanded) item.scrollIntoView({ block: "nearest" });
+    });
+    details.setAttribute("aria-expanded", "false");
+    details.append(copy);
+    item.append(details, remove);
+    return item;
+  }
+
+  function backToApps() {
+    showApps();
+    const pins = panel.querySelector<HTMLElement>(".app-grid");
+    const notices = panel.querySelector<HTMLElement>(".recent-list");
+    if (pins) pins.scrollTop = appScroll.pins;
+    if (notices) notices.scrollTop = appScroll.notices;
+  }
+
+  function showHistory(source?: Notice) {
+    // Switching from a group to all notifications stays in the same view.
+    if (mode === "apps") {
+      appScroll = {
+        pins: panel.querySelector<HTMLElement>(".app-grid")?.scrollTop ?? 0,
+        notices: panel.querySelector<HTMLElement>(".recent-list")?.scrollTop ?? 0,
+      };
+    } else if (mode !== "history") {
+      appScroll = { pins: 0, notices: 0 };
+    }
+    window.clearTimeout(timer);
+    mode = "history";
+    root.classList.remove("has-unread");
+    group = source && recent.some(n => sameSource(n, source)) ? source : undefined;
+    current = undefined;
+    queue = [];
+    document.body.classList.add("expanded");
+    panel.dataset.view = mode;
+    const header = element("header", "recent-heading");
+    header.append(
+      iconButton("history-back", "返回应用面板", "back", backToApps),
+      element("strong", "", group?.source ?? "通知中心"),
+    );
+    if (group) header.append(button("history-action", "全部", () => showHistory()));
+    header.append(button("island-manage history-action", group ? "清除本组" : "清空", () => {
+      const selected = group;
+      recent = selected ? recent.filter(n => !sameSource(n, selected)) : [];
+      if (recent.length) showHistory();
+      else collapse();
+    }), dismiss());
+    const list = element("div", "recent-list");
+    list.tabIndex = 0;
+    list.setAttribute("role", "region");
+    list.setAttribute("aria-label", "最近通知");
+    list.append(...recent.filter(n => !group || sameSource(n, group)).map(historyItem));
+    panel.replaceChildren(header, list);
+    refit();
   }
 
   async function activate(id: string, node: HTMLButtonElement, menu = false) {
@@ -230,6 +345,14 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     }
   }
 
+  function recentItem(n: Notice) {
+    const item = row(n);
+    const open = button("recent-open", "", () => showHistory(n));
+    open.append(...item.childNodes);
+    item.append(open);
+    return item;
+  }
+
   function renderApps() {
     appsDirty = false;
     const heading = element("header", "island-heading");
@@ -239,28 +362,33 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     });
     heading.append(element("strong", "", "应用"), manage, dismiss());
     const result = panel.querySelector(".drop-result");
-    panel.replaceChildren(heading);
+    const card = element("div", "app-card");
+    card.append(heading);
+    panel.replaceChildren(card);
     if (result) panel.prepend(result);
     const pins = config?.trayPins ?? [];
     if (pins.length === 0) {
       const empty = element("div", "island-empty");
       empty.append(element("span", "drop-plus", "+"), element("span", "", "把托盘图标拖到这里"));
-      panel.append(empty);
+      card.append(empty);
     } else {
       const grid = element("div", "app-grid");
       grid.setAttribute("role", "group");
       grid.setAttribute("aria-label", "固定应用，拖回托盘即可移除");
       renderPins(grid, pins);
-      panel.append(grid, element("div", "return-hint", "拖回托盘即可移除"));
+      card.append(grid, element("div", "return-hint", "拖回托盘即可移除"));
     }
     if (recent.length) {
-      const header = element("header", "recent-heading", "最近通知");
+      const header = element("header", "recent-heading");
+      const center = button("open-history", "最近通知 ›", () => showHistory());
+      center.setAttribute("aria-label", "打开通知中心");
+      header.append(center);
       header.append(button("island-manage", "清空", () => { recent = []; renderApps(); }));
       const list = element("div", "recent-list");
       list.tabIndex = 0;
       list.setAttribute("role", "region");
       list.setAttribute("aria-label", "最近通知");
-      list.append(...recent.map(row));
+      list.append(...recent.map(recentItem));
       panel.append(header, list);
     }
     refit();
@@ -276,6 +404,8 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
   function showApps() {
     window.clearTimeout(timer);
     mode = "apps";
+    root.classList.remove("has-unread");
+    group = undefined;
     current = undefined;
     queue = [];
     document.body.classList.add("expanded");
@@ -367,7 +497,7 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     if (!config?.desktop) return;
     pressing = false;
     if (payload === "toggle") showApps();
-    if (payload === "dismiss" && mode === "apps") collapse();
+    if (payload === "dismiss" && (mode === "apps" || mode === "history")) collapse();
   });
   await listen<Notice>("island:notice", ({ payload }) => {
     const n = { ...payload, at: Date.now() };
@@ -375,7 +505,21 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     if (n.kind === "windows" && recent.some(r => n.at - r.at < 2000 && r.kind === n.kind &&
       r.source === n.source && r.title === n.title && r.body === n.body)) return;
     recent.unshift(n);
-    if (recent.length > HISTORY_LIMIT) recent.pop();
+    const evicted = recent.length > HISTORY_LIMIT ? recent.pop() : undefined;
+    if (mode === "history") {
+      const list = panel.querySelector<HTMLElement>(".recent-list")!;
+      const offset = list.scrollTop;
+      if (!group || sameSource(group, n)) {
+        const newest = historyItem(n);
+        list.prepend(newest);
+        if (offset > 0) list.scrollTop = offset + (newest.nextElementSibling instanceof HTMLElement
+          ? newest.nextElementSibling.offsetTop - newest.offsetTop : newest.offsetHeight);
+      }
+      if (evicted && (!group || sameSource(group, evicted))) list.lastElementChild?.remove();
+      if (!list.childElementCount) showHistory();
+      else refit();
+      return;
+    }
     if (mode === "apps") {
       const list = panel.querySelector<HTMLElement>(".recent-list");
       if (!list || pinPress) {
@@ -384,14 +528,25 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
       }
       // Keep the current reading position when browsing older notifications.
       const offset = list.scrollTop;
-      const newest = row(n);
+      const newest = recentItem(n);
       list.prepend(newest);
       if (list.childElementCount > HISTORY_LIMIT) list.lastElementChild?.remove();
-      if (offset > 0) list.scrollTop = offset + newest.offsetHeight;
+      if (offset > 0 && newest.nextElementSibling instanceof HTMLElement) {
+        list.scrollTop = offset + newest.nextElementSibling.offsetTop - newest.offsetTop;
+      }
       refit();
       return;
     }
-    queue = [...queue, n].slice(-5);
+    root.classList.add("has-unread");
+    // Keep one pending banner per source. An active burst stacks in place
+    // without resetting the deadline for other apps waiting their turn.
+    if (current && sameSource(current, n) && !queue.length) {
+      display(n);
+      return;
+    }
+    const pending = queue.findIndex(item => sameSource(item, n));
+    if (pending >= 0) queue[pending] = n;
+    else queue = [...queue, n].slice(-5);
     drain();
   });
 
@@ -399,6 +554,7 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     config = cfg;
     if (pinPress && !cfg.trayPins?.includes(pinPress.id)) pinPress = undefined;
     recent = recent.filter(allowed);
+    if (!recent.length) root.classList.remove("has-unread");
     queue = queue.filter(allowed);
     if (!cfg.desktop) {
       pressing = false;
@@ -408,6 +564,9 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
       if (mode !== "closed") collapse();
       drain();
     } else if (mode === "apps") showApps();
-    else if (mode === "notice") refit();
+    else if (mode === "history") {
+      if (recent.length) showHistory(group);
+      else collapse();
+    } else if (mode === "notice") refit();
   };
 }

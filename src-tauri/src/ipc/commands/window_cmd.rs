@@ -952,8 +952,8 @@ pub struct ResizeArgs {
     pub width: u32,
     pub height: u32,
     pub expanded: Option<bool>,
-    /// Logical strip width, strip height and panel height for a side dock.
-    pub side: Option<[u32; 3]>,
+    /// Logical strip width, strip height, panel height and gap for a split window region.
+    pub side: Option<[u32; 4]>,
 }
 
 #[tauri::command]
@@ -969,7 +969,7 @@ pub fn resize_overlay(app: AppHandle, args: ResizeArgs) -> Result<(), IpcError> 
             Some((width as i32, height as i32)),
             Some(args.expanded.unwrap_or(false)),
             args.side
-                .map(|parts| parts.map(|v| logical_to_physical(v, scale) as i32)),
+                .map(|parts| parts.map(|v| (f64::from(v) * scale).round() as i32)),
         )?;
         #[cfg(not(windows))]
         w.set_size(tauri::PhysicalSize::new(width, height))
@@ -1003,7 +1003,7 @@ fn dock_overlay_with_size(
     app: &AppHandle,
     content_size: Option<(i32, i32)>,
     expanded: Option<bool>,
-    side: Option<[i32; 3]>,
+    side: Option<[i32; 4]>,
 ) -> Result<(), AppError> {
     #[cfg(windows)]
     {

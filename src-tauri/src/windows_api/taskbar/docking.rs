@@ -384,7 +384,7 @@ mod tests {
                     &saved,
                     reload(),
                     Some((196, 288)),
-                    Some([52, 288, 186]),
+                    Some([52, 288, 186, 0]),
                 )
                 .unwrap();
                 island::dock(hwnd, &saved, reload(), None).unwrap();

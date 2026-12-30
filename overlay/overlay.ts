@@ -5,7 +5,7 @@ import { Menu } from "@tauri-apps/api/menu";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { fmtFreq, fmtPct, fmtRpm, fmtSpeed, fmtTemp, maxValid, sumValid } from "@/utils/format";
 import { expandOrderedItems, overlayItemOptions, overlayPairFor } from "@/utils/overlayItems";
-import type { OverlayConfig, OverlayItem } from "@/bindings";
+import type { OverlayConfig, OverlayItem, ResizeArgs } from "@/bindings";
 import { sensorAge, visibleHardware } from "@/utils/hardwareFreshness";
 
 interface InterfaceStats {
@@ -153,7 +153,7 @@ function layoutItems(root: HTMLElement, orderedKeys: OverlayItem[]) {
 
 let stripWidth = 0;
 let stripHeight = 0;
-let lastFit: { width: number; height: number; expanded: boolean; side: number[] | null } | undefined;
+let lastFit: ResizeArgs | undefined;
 let fitFrame: number | null = null;
 
 // Coalesce readings, but resize immediately for a click or a dismissal.
@@ -185,16 +185,18 @@ function fitWindow(root: HTMLElement) {
   }
   let width = stripWidth;
   let height = stripHeight;
-  let side: number[] | null = null;
+  let side: ResizeArgs["side"] = null;
   if (expanded) {
     const panel = root.querySelector<HTMLElement>(".island-panel")!;
+    const gap = 12;
+    root.style.setProperty("--panel-gap", gap + "px");
+    side = [stripWidth, stripHeight, panel.offsetHeight, gap];
     if (vertical) {
-      width += panel.offsetWidth;
-      side = [stripWidth, stripHeight, panel.offsetHeight];
+      width += panel.offsetWidth + gap;
       height = Math.max(height, panel.offsetHeight);
     } else {
       width = Math.max(width, panel.offsetWidth);
-      height += panel.offsetHeight;
+      height += panel.offsetHeight + gap;
     }
   }
   if (desktop) {

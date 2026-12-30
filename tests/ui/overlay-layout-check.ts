@@ -89,6 +89,14 @@ export async function checkIslandPanel() {
   const verify = (ok: boolean, reason: string) => { if (!ok) throw new Error(reason); };
   const click = (selector: string) => panel.querySelector<HTMLButtonElement>(selector)!.click();
   const result: string[] = [];
+  function checkCard(selector: string) {
+    const style = getComputedStyle(panel.querySelector(selector)!);
+    verify(style.backgroundColor.startsWith("rgb(") && style.backgroundImage.includes("gradient") &&
+      style.borderRadius !== "0px", selector + " missing opaque rounded surface");
+    const shadows = style.boxShadow.replace(/rgba?\([^)]+\)/g, "").split(",");
+    verify(style.boxShadow === "none" || shadows.every(shadow => shadow.includes("inset")),
+      selector + " shadow leaks into transparent gaps");
+  }
   await fixture.island(false);
   await fixture.input("toggle");
   await fixture.notify("任务栏忽略");
@@ -123,12 +131,23 @@ export async function checkIslandPanel() {
     verify(panel.querySelectorAll(".app-pin").length === 2 && !!panel.querySelector(".app-pin[aria-disabled=true]"), "Missing pins");
     const controls = panel.querySelectorAll(".island-heading button[aria-label] svg[aria-hidden=true]");
     const pins = panel.querySelectorAll<HTMLButtonElement>(".app-pin");
-    const left = pins[0].getBoundingClientRect().left;
+    const viewport = panel.querySelector<HTMLElement>(".app-grid")!.getBoundingClientRect();
+    const tile = pins[0].getBoundingClientRect();
+    verify(tile.top - viewport.top >= 4 && viewport.bottom - tile.bottom >= 6,
+      edge + " pin shadow clipped");
+    const left = tile.left;
     const right = pins[1].getBoundingClientRect().right;
     const bounds = panel.getBoundingClientRect();
     verify(controls.length === 2 && Math.abs(left + right - bounds.left - bounds.right) < 1,
       edge + " heading or centered pins");
     const appsSize = latest();
+    checkCard(".app-card");
+    const bezel = root.querySelector<HTMLElement>(".ov-strip")!.getBoundingClientRect();
+    const distance = edge === "top" ? bounds.top - bezel.bottom :
+      edge === "left" ? bounds.left - bezel.right : bezel.left - bounds.right;
+    verify(appsSize.side?.[3] === 12 && Math.abs(distance - 12) < 1 &&
+      getComputedStyle(panel).backgroundColor === "rgba(0, 0, 0, 0)" &&
+      getComputedStyle(panel).backgroundImage === "none", edge + " attached app panel");
     const menuStart = fixture.menus.length;
     pins[0].dispatchEvent(new MouseEvent("contextmenu", {bubbles:true, cancelable:true, button:2}));
     await wait();
@@ -162,20 +181,38 @@ export async function checkIslandPanel() {
     result.push(edge + " notice " + await fit(edge));
     const row = panel.querySelector<HTMLElement>(".notice-row")!;
     verify(getComputedStyle(row).flexDirection === (edge === "top" ? "row" : "column"), edge + " notice direction");
+    checkCard(".notice-open");
     const surface = panel.querySelector<HTMLElement>(".notice-surface")!;
-    const from = edge === "top" ? "translateY(-100%)" : edge === "left" ? "translateX(-100%)" : "translateX(100%)";
+    const from = edge === "top" ? "translateY(-28px)" : edge === "left" ? "translateX(-28px)" : "translateX(28px)";
     const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
     verify(getComputedStyle(surface).getPropertyValue("--from").trim() === from &&
       getComputedStyle(surface).animationName === (reduced ? "none" : "notice-in, notice-out"),
       edge + " motion settings");
     verify(!!row.querySelector(".notice-done") && !row.querySelector(".notice-ring"), "Missing completion badge");
+    const strip = root.querySelector<HTMLElement>(".ov-strip")!.getBoundingClientRect();
+    const card = panel.getBoundingClientRect();
+    const gap = edge === "top" ? card.top - strip.bottom :
+      edge === "left" ? card.left - strip.right : strip.left - card.right;
+    verify(Math.abs(gap - 12) <= 1 && latest().side?.[3] === 12, edge + " missing native gap");
     await fixture.notify("连续完成");
-    click(".island-dismiss");
     const next = panel.querySelector<HTMLElement>(".notice-surface")!;
     verify(!!next && next !== surface && next.textContent!.includes("连续完成"), "Lost queued animation");
     verify(reduced ? !next.getAnimations({subtree: true}).length :
       next.getAnimations().some(a => a instanceof CSSAnimation && a.animationName === "notice-in"),
       edge + " queued notice motion");
+    verify(next.querySelector(".notice-count")?.textContent === "2 条", edge + " missing stack");
+    await fixture.notify("其他来源", "windows");
+    click(".notice-open");
+    checkCard(".recent-heading");
+    checkCard(".recent-list .notice-row");
+    verify(panel.dataset.view === "history" && panel.querySelectorAll(".notice-row").length === 2 &&
+      !panel.textContent?.includes("其他来源"), "Group leaked other sources");
+    click(".notice-details");
+    verify(!!panel.querySelector(".detailed"), "History did not expand");
+    click(".notice-remove");
+    verify(panel.querySelectorAll(".notice-row").length === 1, "Remove one failed");
+    click(".recent-heading .island-manage");
+    verify(panel.textContent?.includes("其他来源") === true, "Group clear lost other sources");
     click(".island-dismiss");
     await wait();
     verify(!expanded() && latest().width === collapsed.width && latest().height === collapsed.height, edge + " notice did not recover");
@@ -230,9 +267,14 @@ export async function checkIslandPanel() {
     const originalHeight = latest().height;
     await fixture.notify("完成");
     await wait();
+    const preview = panel.querySelector<HTMLElement>(".recent-list .notice-row")!;
+    checkCard(".recent-heading");
+    checkCard(".recent-list .notice-row");
+    verify(preview.querySelector(".notice-mark img")?.getBoundingClientRect().width! > 0,
+      edge + " missing notification logo");
     verify(latest().height === originalHeight && latest().side?.[2] === panel.offsetHeight &&
       panel.offsetHeight > sidePanel.height, "Panel-only height change missed");
-    click(".recent-heading button");
+    click(".recent-heading .island-manage");
     verify(latest().side?.[2] === panel.offsetHeight, "Panel did not shrink after clear");
     result.push(edge + " compact side hit area");
   }
@@ -269,8 +311,9 @@ export async function checkIslandPanel() {
   click(".notice-open");
   await wait();
   verify(panel.querySelectorAll(".notice-row").length === 2, "Duplicate or missing history");
-  click(".recent-heading button");
-  verify(!panel.querySelector(".notice-row"), "Clear failed");
+  click(".recent-heading .island-manage");
+  verify(!expanded(), "Clear failed");
+  await fixture.input("toggle");
   for (let i = 1; i <= 100; i++) await fixture.notify("通知 " + i);
   const list = panel.querySelector<HTMLElement>(".recent-list")!;
   list.focus();
@@ -294,7 +337,12 @@ export async function checkIslandPanel() {
     await wait();
     const grid = panel.querySelector<HTMLElement>(".app-grid")!;
     const history = panel.querySelector<HTMLElement>(".recent-list")!;
-    verify(grid.childElementCount === 12 && grid.clientHeight <= 82 &&
+    const viewport = grid.getBoundingClientRect();
+    const first = grid.firstElementChild!.getBoundingClientRect();
+    const rowsHeight = grid.clientHeight - parseFloat(getComputedStyle(grid).paddingTop)
+      - parseFloat(getComputedStyle(grid).paddingBottom);
+    verify(first.left - viewport.left >= 6 && first.top - viewport.top >= 4 &&
+      grid.childElementCount === 12 && rowsHeight <= 82 &&
       grid.scrollWidth === grid.clientWidth && history.scrollHeight > history.clientHeight,
       "Unbounded panel on " + edge);
     if (edge !== "top") {
@@ -302,18 +350,57 @@ export async function checkIslandPanel() {
       grid.scrollTop = grid.scrollHeight;
       verify(grid.scrollTop > 0 && history.scrollTop === 0, "Pin scroll affected history");
     }
+    const last = grid.lastElementChild!.getBoundingClientRect();
+    verify(viewport.bottom - last.bottom >= 6 && viewport.right - last.right >= 6,
+      edge + " last pin shadow clipped");
+    history.scrollTop = 300;
+    const pinOffset = grid.scrollTop;
+    const noticeOffset = history.scrollTop;
+    for (const entry of [".open-history", ".recent-open"]) {
+      click(entry);
+      const back = panel.querySelector<HTMLButtonElement>(".history-back");
+      verify(panel.dataset.view === "history" && !!back?.querySelector("svg") &&
+        back.getAttribute("aria-label") === "返回应用面板", edge + " missing history back button");
+      click(".history-back");
+      await wait();
+      verify(expanded() && panel.dataset.view === "apps" &&
+        panel.querySelectorAll(".app-pin").length === 12 &&
+        panel.querySelectorAll(".notice-row").length === 100 &&
+        panel.querySelector(".app-grid")!.scrollTop === pinOffset &&
+        panel.querySelector(".recent-list")!.scrollTop === noticeOffset,
+        edge + " back lost apps, notifications or scroll position");
+    }
+    result.push(edge + " history and group back");
     const beforeDrop = panel.offsetHeight;
     await fixture.drop("已固定，原图标仅设置为折叠到「∧」");
     verify(panel.offsetHeight === beforeDrop, "Drop feedback grew the panel");
     result.push(edge + " 12 pins + 100 notices " + panel.offsetHeight);
   }
-  click(".recent-heading button");
+  click(".recent-heading .island-manage");
   verify(!panel.querySelector(".recent-list"), "History not cleared");
   result.push("hidden scrollbar", "scroll position", "100 newest");
   click(".island-dismiss");
   await fixture.notify("计时测试");
   await wait(5000);
-  verify(!expanded(), "Timeout did not restore island");
+  verify(!expanded() && root.classList.contains("has-unread"), "Missing unread marker on timeout");
+  await fixture.input("toggle");
+  verify(!root.classList.contains("has-unread"), "Unread marker survived opening");
+  click(".recent-open");
+  verify(panel.querySelector(".recent-heading strong")?.textContent === "Codex", "Recent card did not open group");
+  click(".recent-heading .history-action");
+  verify(panel.querySelector(".recent-heading strong")?.textContent === "通知中心", "Missing all notifications");
+  click(".history-back");
+  verify(expanded() && !!panel.querySelector(".open-history"), "All notifications did not return to apps");
+  click(".open-history");
+  verify(!panel.querySelector(".notice-count"), "List index rendered as stack count");
+  const center = panel.querySelector<HTMLElement>(".recent-list")!;
+  for (let i = 0; i < 100; i++) await fixture.notify("日程 " + i, "windows", "日历", "长消息".repeat(60));
+  verify(center.childElementCount === 100 && center.scrollHeight > center.clientHeight &&
+    center.clientHeight <= 252 && !!center.querySelector(".calendar"), "Unbounded notification center");
+  click(".notice-details");
+  verify(center.scrollWidth === center.clientWidth, "Long notice overflow");
+  await fixture.input("dismiss");
+  verify(!expanded(), "Notification center ignored outside click");
   await fixture.notify("切换模式");
   await fixture.island(false);
   await wait();

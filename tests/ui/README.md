@@ -100,7 +100,7 @@ CPU 温度应为 62°C，缺失占用显示未知；等待 6 秒后读数标记�
 
 在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkOverlayLayout()`，检查顶部横排、两侧竖排、切回任务栏、单项及读数边界。三边的灵动岛收起、展开和松开鼠标后均不应注册悬停区域，切回任务栏后应恢复实时监控卡命中区域。
 
-在同一页面执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkIslandPanel()`，检查三边右击应用后面板保持展开、点击外部收起、菜单失败重试、展开时监控读数边界、通知方向、托盘拖入高亮、拖回离线图标、无效落点、通知队列、去重、最近 100 条淘汰顺序、隐藏滚动条和阅读位置、超时和切换清空。测试使用模拟应用、原生事件和通知。Windows 下另可运行只读探针 `cargo test --manifest-path src-tauri/Cargo.toml --lib tray_snapshot_probe -- --ignored --nocapture` 检查托盘区域与图标命中。
+在同一页面执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkIslandPanel()`，检查三边右击应用后面板保持展开、点击外部收起、菜单失败重试、展开时监控读数边界、通知方向、卡片间隙、同来源叠放、分组清除、通知中心与分组返回应用面板时保留滚动位置、通知中心长消息、未读提示、托盘拖入高亮、拖回离线图标、无效落点、通知队列、去重、最近 100 条淘汰顺序、隐藏滚动条和阅读位置、超时和切换清空。测试使用模拟应用、原生事件和通知。Windows 下另可运行只读探针 `cargo test --manifest-path src-tauri/Cargo.toml --lib tray_snapshot_probe -- --ignored --nocapture` 检查托盘区域与图标命中。
 
 在 /tests/ui/index.html?overlay-order 的「通用 → 桌面灵动岛」检查拖动说明和固定数量，确认不再显示选择器和自动折叠开关。开启 Windows 通知、横幅接管、编程提醒和原生回调，确认显示 2 项横幅与 Claude Code。点击「关闭接管并恢复」后，固定列表和两项提醒应保留，三项接管均关闭。关闭再打开提醒时，子开关仍应关闭。此页面只写模拟配置。
 

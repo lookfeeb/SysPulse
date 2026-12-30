@@ -21,9 +21,8 @@ export const overlayFixture = {
     windowsNotifications: true, codingNotifications: true, anchor: {edge, offset}
   }),
   input: (action: string) => emit("island:input", action),
-  notify: (title: string, kind = "coding") => emit("island:notice", {
-    kind, title, body: "可返回查看结果", source: kind === "coding" ? "Codex" : "Windows"
-  }),
+  notify: (title: string, kind = "coding", source = kind === "coding" ? "Codex" : "Windows",
+    body = "可返回查看结果") => emit("island:notice", {kind, title, body, source}),
   sizes: [] as { width: number; height: number; expanded: boolean; side?: number[] | null }[],
   regionCalls: [] as {regions:{key:string;left:number;top:number;right:number;bottom:number}[]}[],
   items: ["net-down", "cpu", "cpu-temp", "mem", "fan-rpm"],
