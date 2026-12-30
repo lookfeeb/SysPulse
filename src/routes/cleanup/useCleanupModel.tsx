@@ -8,7 +8,7 @@ import { CodeOutlined } from "@ant-design/icons";
 import { open } from "@tauri-apps/plugin-dialog";
 import { App as AntdApp, Checkbox, Space, Tag, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 const { Text } = Typography;
 const SELECTED_STORAGE_KEY = "syspulse.cleanup.selectedCategories.v4";
 const EXCLUDED_PATHS_STORAGE_KEY = "syspulse.cleanup.excludedPaths.v1";
@@ -92,7 +92,7 @@ function relativeScanTime(scannedAtMs: number, nowMs: number): string {
 }
 export function useCleanupModel() {
     const { message } = AntdApp.useApp();
-    const { scan: cleanupCache, phase, consumed, cancelRequested, scanProgress, cleanProgress, lastCleanResult } = useCleanupStore();
+    const { scan: cleanupCache, phase, consumed, cleanError, cancelRequested, scanProgress, cleanProgress, lastCleanResult } = useCleanupStore();
     const scanning = phase === "scanning";
     const cleaning = phase === "cleaning";
     const categories = cleanupCache?.categories ?? [];
@@ -118,14 +118,12 @@ export function useCleanupModel() {
         const timer = window.setInterval(() => setNowMs(Date.now()), 15000);
         return () => window.clearInterval(timer);
     }, [cleanupCache]);
-    useEffect(() => {
+    useLayoutEffect(() => {
         if (!cleanupCache) return;
         const restored = restoreSelected(cleanupCache.categories);
         const excluded = validExcludedPaths(cleanupCache.categories, restoreExcludedPaths());
         setSelected(restored);
         setExcludedPaths(excluded);
-        writeStoredStringList(SELECTED_STORAGE_KEY, restored);
-        writeStoredStringList(EXCLUDED_PATHS_STORAGE_KEY, excluded);
         setNowMs(Date.now());
     }, [cleanupCache]);
     const selectedAdvanced = categories.some((category) => category.riskLevel === "advanced" && selected.has(category.id));
@@ -135,9 +133,7 @@ export function useCleanupModel() {
     const selectedPathCount = categories.reduce((sum, category) => sum + cleanablePaths(category, selected, excludedPaths).length, 0);
     const totalPathCount = categories.reduce((sum, category) => sum + category.paths.length, 0);
     const canClean = selectedPathCount > 0 && !!scanId && !scanIncomplete && !busy;
-    const scanButton = cleaning ? { label: cancelRequested ? "正在停止…" : "停止清理", action: "stop" as const, danger: true, disabled: cancelRequested } : scanButtonState({ scanning, cancelRequested, cleaning, exporting: false });
-    const saveSelected = (next: Set<string>) => writeStoredStringList(SELECTED_STORAGE_KEY, next);
-    const saveExcludedPaths = (next: Set<string>) => writeStoredStringList(EXCLUDED_PATHS_STORAGE_KEY, next);
+    const scanButton = cleaning ? { label: cancelRequested ? "正在停止…" : "停止清理", action: "stop" as const, danger: true, disabled: cancelRequested } : scanButtonState({ scanning, cancelRequested, cleaning });
     const invalidateScan = () => {
         useCleanupStore.getState().invalidate();
         setDetailCat(null);
@@ -156,8 +152,14 @@ export function useCleanupModel() {
         }
     };
     const commitSelection = (nextSelected: Set<string>, nextExcludedPaths: Set<string>) => {
-        saveSelected(nextSelected);
-        saveExcludedPaths(nextExcludedPaths);
+        if (busy || scanIncomplete || consumed) return;
+        // Only explicit edits may replace preferences for visible paths.
+        const ids = new Set(categories.map(category => category.id));
+        const paths = new Set(categories.flatMap(category => category.paths.map(path => normalizePathKey(path.path))));
+        const hiddenIds = (readStoredStringList(SELECTED_STORAGE_KEY) ?? []).filter(id => !ids.has(id));
+        const hiddenPaths = [...restoreExcludedPaths()].filter(path => !paths.has(path));
+        writeStoredStringList(SELECTED_STORAGE_KEY, [...hiddenIds, ...nextSelected]);
+        writeStoredStringList(EXCLUDED_PATHS_STORAGE_KEY, [...hiddenPaths, ...nextExcludedPaths]);
         setSelected(nextSelected);
         setExcludedPaths(nextExcludedPaths);
     };
@@ -195,7 +197,13 @@ export function useCleanupModel() {
     };
     const chooseProjectRoot = async (): Promise<string | null> => {
         const chosen = await open({ directory: true, multiple: false, title: "选择项目工作区" });
-        return typeof chosen === "string" ? chosen : null;
+        if (typeof chosen !== "string") return null;
+        const [root] = normalizeProjectRoots([chosen]);
+        if (!root) {
+            void message.warning("请选择具体的项目文件夹，不能添加磁盘或共享根目录");
+            return null;
+        }
+        return root;
     };
     const onAddProjectRoot = async () => {
         if (projectRoots.length >= MAX_PROJECT_ROOTS) {
@@ -216,6 +224,10 @@ export function useCleanupModel() {
         const chosen = await chooseProjectRoot();
         if (!chosen)
             return;
+        if (projectRoots.some(root => normalizePathKey(root) === normalizePathKey(chosen))) {
+            void message.info("该目录已在扫描范围内");
+            return;
+        }
         persistProjectRoots(replaceProjectRoot(projectRoots, index, chosen), "项目目录已替换");
     };
     const openDetail = (category: DisplayCategory) => {
@@ -225,6 +237,7 @@ export function useCleanupModel() {
     const closeDetail = () => {
         setDetailCat(null);
     };
+    const readOnly = busy || scanIncomplete || consumed;
     const categoryRows = sortedDisplayCategories.map((category) => {
         const selection = displayCategorySelection(category, selected, excludedPaths);
         const activePaths = category.childCategories
@@ -246,7 +259,7 @@ export function useCleanupModel() {
             render: (_, row) => {
                 const meta = riskMeta(row.category.riskLevel);
                 return (<div className="cleanup-category-cell">
-            <Checkbox checked={row.selection.checked} indeterminate={row.selection.indeterminate} aria-label={`选择${row.category.name}`} disabled={busy} onClick={(event) => event.stopPropagation()} onChange={() => toggleCategory(row.category)}/>
+            <Checkbox checked={row.selection.checked} indeterminate={row.selection.indeterminate} aria-label={`选择${row.category.name}`} disabled={readOnly} onClick={(event) => event.stopPropagation()} onChange={() => toggleCategory(row.category)}/>
             <span className="cleanup-category-icon">
               {row.category.id === PROGRAMMING_CATEGORY_ID ? <CodeOutlined /> : categoryIcon(row.category.id)}
             </span>
@@ -314,7 +327,7 @@ export function useCleanupModel() {
         : scanning
         ? `${progressMeta.label} · ${scanProgress?.phase ?? "正在建立扫描任务"}`
         : cleanupCache
-            ? `${relativeScanTime(cleanupCache.scannedAtMs, nowMs)} · ${cleanupCache.complete && !cleanupCache.cancelled ? "结果完整" : "仅供审核"}`
+            ? `${relativeScanTime(cleanupCache.scannedAtMs, nowMs)} · ${cleanError ? "快照已失效" : scanIncomplete ? "仅供审核" : cleanupCache.skippedPaths || cleanupCache.warnings.length ? "有扫描提示" : "结果完整"}`
             : "尚未扫描 · 当前处于只读审核模式";
     const heroScanDetail = cleaning
         ? cleanProgress?.currentPath ?? "正在校验清理路径"
@@ -325,6 +338,6 @@ export function useCleanupModel() {
             : "默认只选择超过保留期的安全项；清理由你最后确认。";
     const heroScoutTasks = scanning ? scanProgress?.scoutTasks ?? 0 : cleanupCache?.scoutTasks ?? 0;
     const heroEngineerTasks = scanning ? scanProgress?.engineerTasks ?? 0 : cleanupCache?.engineerTasks ?? 0;
-    return { lastCleanResult, phase, Text, activeDetailCategory, activeDetailSelection, busy, canClean, categories, categoryColumns, categoryIcon, categoryRows, cleanProgress, cleaning, cleanupCache, closeDetail, compactNumber, detailAllSelection, detailCat, detailCategories, detailSelectedFiles, detailSelectedPaths, detailSelectedSize, detailToolchains, discoveredToolchains, excludedPaths, heroEngineerTasks, heroScanDetail, heroScanState, heroScoutTasks, onAddProjectRoot, onClean, onReplaceProjectRoot, onScanButton, openDetail, persistProjectRoots, progressMeta, projectManagerOpen, projectRoots, riskMeta, scanButton, scanIncomplete, scanProgress, scanning, selected, selectedAdvanced, selectedCaution, selectedFiles, selectedPathCount, setActiveToolchainId, setCategoriesChecked, setProjectManagerOpen, sourceLabel, toggleCategory, togglePath, totalPathCount, totalSelected, visibleDetailPaths };
+    return { cleanError, readOnly, lastCleanResult, phase, Text, activeDetailCategory, activeDetailSelection, busy, canClean, categories, categoryColumns, categoryIcon, categoryRows, cleanProgress, cleaning, cleanupCache, closeDetail, compactNumber, detailAllSelection, detailCat, detailCategories, detailSelectedFiles, detailSelectedPaths, detailSelectedSize, detailToolchains, discoveredToolchains, excludedPaths, heroEngineerTasks, heroScanDetail, heroScanState, heroScoutTasks, onAddProjectRoot, onClean, onReplaceProjectRoot, onScanButton, openDetail, persistProjectRoots, progressMeta, projectManagerOpen, projectRoots, riskMeta, scanButton, scanIncomplete, scanProgress, scanning, selected, selectedAdvanced, selectedCaution, selectedFiles, selectedPathCount, setActiveToolchainId, setCategoriesChecked, setProjectManagerOpen, sourceLabel, toggleCategory, togglePath, totalPathCount, totalSelected, visibleDetailPaths };
 }
 export type CleanupModel = ReturnType<typeof useCleanupModel>;

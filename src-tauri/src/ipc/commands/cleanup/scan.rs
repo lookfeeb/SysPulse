@@ -221,7 +221,11 @@ pub(super) fn run_scan_jobs(jobs: Vec<ScanJob<'_>>, worker_count: usize) -> Vec<
         .collect()
 }
 
-pub(super) fn do_scan(custom_project_roots: Vec<PathBuf>, colony: ColonyConfig) -> ScanResult {
+pub(super) fn do_scan(
+    custom_project_roots: Vec<PathBuf>,
+    colony: ColonyConfig,
+    scanned_at_ms: i64,
+) -> ScanResult {
     let diagnostics = Arc::new(ScanDiagnostics::default());
     let _diagnostics_guard = ActiveScanDiagnostics::install(diagnostics.clone());
     let directory_measures = Arc::new(Mutex::new(std::collections::HashMap::new()));
@@ -320,7 +324,16 @@ pub(super) fn do_scan(custom_project_roots: Vec<PathBuf>, colony: ColonyConfig) 
     for category in run_scan_jobs(jobs, colony.scout_workers.clamp(2, 3)) {
         merge_scan_category(&mut categories, category);
     }
-    let mut result = finalize_scan_result(categories, &diagnostics, colony, &hotspot_keys);
+    let mut result = finalize_scan_result(
+        categories,
+        &diagnostics,
+        colony,
+        &hotspot_keys,
+        scanned_at_ms,
+    );
+    result
+        .categories
+        .retain(|category| !category.paths.is_empty());
     update_hotspot_index(
         previous_hotspots,
         &result.categories,
@@ -342,7 +355,7 @@ pub(super) fn merge_scan_category(
     } else {
         categories.push(extra);
     }
-    deduplicate_category_paths(categories);
+    // Resolve duplicate ownership once, after every category has been merged.
 }
 
 pub(super) fn scan_should_stop() -> bool {
@@ -362,6 +375,7 @@ pub(super) fn finalize_scan_result(
     diagnostics: &ScanDiagnostics,
     colony: ColonyConfig,
     hotspot_keys: &std::collections::HashSet<String>,
+    scanned_at_ms: i64,
 ) -> ScanResult {
     deduplicate_category_paths(&mut categories);
     for category in &mut categories {
@@ -383,6 +397,11 @@ pub(super) fn finalize_scan_result(
             }
         }
     }
+    diagnostics
+        .plan
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .finalize(&mut categories, scanned_at_ms);
     let total_size_bytes = categories.iter().map(|c| c.size_bytes).sum();
     let total_file_count = categories.iter().map(|c| c.file_count).sum();
     let (scanned_paths, skipped_paths, ignored_paths, warnings) = diagnostics.snapshot();
@@ -394,7 +413,7 @@ pub(super) fn finalize_scan_result(
         categories,
         total_size_bytes,
         total_file_count,
-        scanned_at_ms: 0,
+        scanned_at_ms,
         duration_ms: 0,
         scanned_paths,
         skipped_paths,
@@ -414,7 +433,15 @@ pub(super) fn finalize_scan_result(
 pub(super) fn deduplicate_category_paths(categories: &mut [CleanupCategory]) {
     let mut seen_paths = std::collections::HashSet::<String>::new();
     let mut seen_identities = std::collections::HashSet::<(u64, u64)>::new();
-    for category in categories {
+    // A default-selected category must never take ownership from a more
+    // restrictive category just because its scan completed first.
+    let mut by_risk: Vec<_> = categories.iter_mut().collect();
+    by_risk.sort_by_key(|category| match category.risk_level {
+        CleanupRisk::Advanced => 0,
+        CleanupRisk::Caution => 1,
+        CleanupRisk::Safe => 2,
+    });
+    for category in by_risk {
         category.paths.retain(|detail| {
             let path_key = normalize_path_key(&detail.path);
             if !seen_paths.insert(path_key) {
@@ -467,7 +494,7 @@ pub(super) fn cleanup_policy(id: &str) -> CleanupPolicy {
 
 pub(super) fn category_matched_rule(id: &str) -> &'static str {
     match id {
-        "win-temp" => "临时目录 + 保留期",
+        "win-temp" => "临时目录 + 临时文件、日志或转储后缀 + 保留期",
         "rust-target" => "Cargo.toml + target 构建产物标记",
         "node-cache" => "包管理器缓存目录",
         "python-cache" => "Python 工具缓存或项目标记",
@@ -482,7 +509,7 @@ pub(super) fn category_matched_rule(id: &str) -> &'static str {
         "thumbnails" => "thumbcache/iconcache 文件名规则",
         "wer-cache" => "Windows 错误报告目录",
         "shader-cache" => "GPU 着色器缓存目录",
-        "installer-cache" => "安装器临时缓存目录 + 保留期",
+        "installer-cache" => "安装器缓存目录 + 安装包、归档或临时文件后缀 + 保留期",
         _ => "已验证缓存目录",
     }
 }
@@ -537,13 +564,18 @@ pub(super) fn programming_matched_rule(id: &str, path: &Path) -> &'static str {
             "Cargo.toml + target 构建产物标记"
         }
         "rust-target" => "Cargo 显式 target-dir 构建产物标记",
-        "node-cache" if normalized.contains(r"\npm-cache") => "npm 下载缓存目录",
+        "node-cache" if matches!(name.as_str(), "npm-cache" | ".npm") => {
+            "npm 内容与索引哈希分桶、_logs 日志"
+        }
         "node-cache" if normalized.contains(r"\yarn\cache") => "Yarn 下载缓存目录",
         "node-cache"
             if normalized.contains(r"\.bun\install\cache")
                 || normalized.contains(r"\bun\install\cache") =>
         {
             "Bun 下载缓存目录"
+        }
+        "python-cache" if name == "__pycache__" => {
+            "Python 项目标记或同级源码 + 直接子级 .pyc 字节码"
         }
         "python-cache" if normalized.ends_with(r"\pip\cache") => "pip 下载缓存目录",
         "python-cache" if normalized.ends_with(r"\uv\cache") => "uv 下载缓存目录",
@@ -552,7 +584,7 @@ pub(super) fn programming_matched_rule(id: &str, path: &Path) -> &'static str {
         "python-cache" if normalized.ends_with(r"\pipx\cache") => "pipx 下载缓存目录",
         "python-cache" if normalized.ends_with(r"\pkgs") => "conda 压缩包缓存（仅归档文件）",
         "python-cache" => "pyproject/setup/tox 项目标记 + 工具缓存目录",
-        "go-cache" => "go env GOCACHE 编译缓存",
+        "go-cache" => "GOCACHE + 分桶与文件哈希前缀一致",
         "cpp-cache" if normalized.ends_with(r"\ccache") => "ccache 编译缓存目录",
         "cpp-cache" if normalized.ends_with(r"\sccache") => "sccache 编译缓存目录",
         "cpp-cache" if normalized.ends_with(r"\vcpkg\archives") => "vcpkg 下载归档缓存",
@@ -620,9 +652,6 @@ pub(super) fn scan_dir_category(
     let mut pending = Vec::new();
 
     for dir in dirs.iter().flatten() {
-        if !dir.exists() {
-            continue;
-        }
         let canonical_dir = match safe_cleanup_root(dir) {
             Some(path) => path,
             None => continue,
@@ -631,7 +660,11 @@ pub(super) fn scan_dir_category(
         if !seen.insert(canonical) {
             continue;
         }
-        let measurement = schedule_dir_size(&canonical_dir, policy.min_age_days);
+        let measurement = schedule_filtered_size(
+            &canonical_dir,
+            policy.min_age_days,
+            FileRule::for_root(id, &canonical_dir),
+        );
         pending.push((canonical_dir, measurement));
     }
 
@@ -693,6 +726,7 @@ pub(super) fn push_cache_dir(paths: &mut Vec<PathBuf>, path: PathBuf) {
 pub(super) fn queue_dir_size(
     path: &Path,
     min_age_days: Option<u32>,
+    rule: FileRule,
     measurement: DirectoryMeasureCell,
 ) -> bool {
     let Some(queue) = current_scan_file_queue() else {
@@ -704,7 +738,7 @@ pub(super) fn queue_dir_size(
     queue.shared.try_push(FileScanJob {
         path: path.to_path_buf(),
         depth: 0,
-        group: Arc::new(DirectoryScanGroup::new(min_age_days, measurement)),
+        group: Arc::new(DirectoryScanGroup::new(min_age_days, rule, measurement)),
     })
 }
 

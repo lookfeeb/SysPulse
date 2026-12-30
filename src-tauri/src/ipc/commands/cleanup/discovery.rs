@@ -41,18 +41,8 @@ pub(super) fn project_search_plan(
         push_project_search_root(&mut roots, root.clone(), ProjectScoutMode::Deep);
     }
     if let Some(home) = dirs::home_dir() {
-        for path in [
-            home.clone(),
-            home.join("Desktop"),
-            home.join("Documents"),
-            home.join("Downloads"),
-            home.join("OneDrive"),
-            home.join("source").join("repos"),
-            home.join("projects"),
-            home.join("code"),
-            home.join("src"),
-            home.join("dev"),
-        ] {
+        push_project_search_root(&mut roots, home, ProjectScoutMode::Deep);
+        for path in dedicated_user_roots() {
             push_project_search_root(&mut roots, path, ProjectScoutMode::Deep);
         }
     }
@@ -154,6 +144,7 @@ pub(super) struct ProjectScoutTask {
     pub(super) root: PathBuf,
     pub(super) dir: PathBuf,
     pub(super) depth: u32,
+    pub(super) max_depth: u32,
     pub(super) mode: ProjectScoutMode,
 }
 
@@ -188,6 +179,7 @@ impl ProjectScoutQueue {
                 root: root.path.clone(),
                 dir: root.path.clone(),
                 depth: 0,
+                max_depth: project_search_depth(&root.path),
                 mode: root.mode,
             })
             .collect::<std::collections::VecDeque<_>>();
@@ -383,6 +375,9 @@ pub(super) fn normalize_custom_project_roots(roots: Vec<String>) -> Vec<PathBuf>
         .take(16)
         .filter_map(|value| {
             let path = PathBuf::from(value.trim_matches('"'));
+            if !path.is_absolute() || is_volume_root(&path) {
+                return None;
+            }
             safe_cleanup_root(&path).filter(|path| is_safe_project_root(path))
         })
         .collect::<Vec<_>>();
@@ -434,44 +429,6 @@ pub(super) fn scan_project_cache_task(
         diagnostics.skip_expected(1);
         return;
     }
-    let mut scan_root = task.root.clone();
-    let mut scan_depth = task.depth;
-    let mut scan_mode = task.mode;
-    if scan_mode == ProjectScoutMode::FixedVolumeProbe && directory_has_project_marker(&task.dir) {
-        scan_root = task.dir.clone();
-        scan_depth = 0;
-        scan_mode = ProjectScoutMode::Deep;
-    }
-    if !diagnostics.should_continue(&task.dir) {
-        return;
-    }
-    for cache in nested_node_cache_dirs(&task.dir) {
-        discovery.node.push(cache);
-        found.fetch_add(1, Ordering::Relaxed);
-    }
-    if let Some(target) = cargo_config_target_from_project_root(&task.dir) {
-        if !discovery
-            .rust
-            .iter()
-            .any(|existing| same_path(existing, &target))
-        {
-            discovery.rust.push(target);
-            found.fetch_add(1, Ordering::Relaxed);
-        }
-    }
-    if !diagnostics.should_continue(&task.dir)
-        || found.load(Ordering::Relaxed) >= MAX_PROJECT_CACHE_PATHS
-    {
-        if found.load(Ordering::Relaxed) >= MAX_PROJECT_CACHE_PATHS {
-            diagnostics.truncated.store(true, Ordering::Relaxed);
-            diagnostics.warn(format!(
-                "{}: 项目缓存候选超过 {} 项，已停止发现",
-                task.root.display(),
-                MAX_PROJECT_CACHE_PATHS
-            ));
-        }
-        return;
-    }
     let entries = match std::fs::read_dir(&task.dir) {
         Ok(entries) => entries,
         Err(error) => {
@@ -483,45 +440,104 @@ pub(super) fn scan_project_cache_task(
             return;
         }
     };
-    let max_depth = project_search_depth(&scan_root);
-    for entry in entries {
+    // ReadDir carries the attributes on Windows. Keep only child names while
+    // looking for project markers; don't stat package.json or open two Cargo
+    // configs in every ordinary source folder. Bound the buffer for wide trees.
+    let marked = std::cell::Cell::new(false);
+    let mut children = entries
+        .take_while(|_| diagnostics.try_visit(&task.dir))
+        .filter_map(|entry| {
+            let entry = entry
+                .map_err(|error| {
+                    diagnostics.warn(format!(
+                        "{}: 读取项目目录项失败: {}",
+                        task.dir.display(),
+                        error
+                    ));
+                })
+                .ok()?;
+            let metadata = entry
+                .metadata()
+                .map_err(|error| {
+                    diagnostics.warn(format!(
+                        "{}: 读取元数据失败: {}",
+                        entry.path().display(),
+                        error
+                    ));
+                })
+                .ok()?;
+            if metadata_is_reparse_point(&metadata) {
+                diagnostics.skip_expected(1);
+                return None;
+            }
+            if metadata.is_dir() {
+                return Some(entry.file_name());
+            }
+            if !marked.get() && metadata.is_file() && is_project_marker(&entry.file_name()) {
+                marked.set(true);
+            }
+            None
+        });
+    const BUFFER: usize = 1024;
+    let buffered: Vec<_> = children.by_ref().take(BUFFER).collect();
+    if !diagnostics.should_continue(&task.dir) {
+        return;
+    }
+    let project =
+        marked.get() || (buffered.len() == BUFFER && directory_has_project_marker(&task.dir));
+    let mut scan_root = task.root;
+    let mut scan_depth = task.depth;
+    let mut scan_mode = task.mode;
+    let mut max_depth = task.max_depth;
+    if project && scan_mode == ProjectScoutMode::FixedVolumeProbe {
+        scan_root = task.dir.clone();
+        scan_depth = 0;
+        scan_mode = ProjectScoutMode::Deep;
+        max_depth = project_search_depth(&scan_root);
+    }
+    // Let verified workspaces reach nested packages. Repeated manifests
+    // cannot reset the absolute depth limit.
+    if project {
+        max_depth = max_depth.max((scan_depth + 28).min(36));
+    }
+    let mut checked_node = false;
+    for child_name in buffered.into_iter().chain(children) {
         if !diagnostics.should_continue(&task.dir) {
             return;
         }
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(error) => {
+        if found.load(Ordering::Relaxed) >= MAX_PROJECT_CACHE_PATHS {
+            if !diagnostics.truncated.swap(true, Ordering::Relaxed) {
                 diagnostics.warn(format!(
-                    "{}: 读取项目目录项失败: {}",
-                    task.dir.display(),
-                    error
+                    "项目缓存候选达到 {} 项，已停止发现",
+                    MAX_PROJECT_CACHE_PATHS
                 ));
-                continue;
             }
-        };
-        let path = entry.path();
-        if !diagnostics.try_visit(&path) {
             return;
         }
-        let metadata = match entry.metadata() {
-            Ok(metadata) => metadata,
-            Err(error) => {
-                diagnostics.warn(format!("{}: 读取元数据失败: {}", path.display(), error));
-                continue;
+        let path = task.dir.join(&child_name);
+        let name = child_name.to_string_lossy().to_ascii_lowercase();
+        if matches!(name.as_str(), "node_modules" | ".next") {
+            if !checked_node {
+                checked_node = true;
+                for cache in nested_node_cache_dirs(&task.dir) {
+                    discovery.node.push(cache);
+                    found.fetch_add(1, Ordering::Relaxed);
+                }
             }
-        };
-        if !metadata.is_dir() {
+            // Only inspect the known cache subdirectories, not dependencies or bundled output.
             continue;
         }
-        if metadata_is_reparse_point(&metadata) {
-            diagnostics.skip_expected(1);
+        if name == ".cargo" {
+            if let Some(target) = cargo_config_target_from_project_root(&task.dir) {
+                discovery.rust.push(target);
+                found.fetch_add(1, Ordering::Relaxed);
+            }
             continue;
         }
         if queue.is_assigned_root(&path) {
             diagnostics.skip_expected(1);
             continue;
         }
-        let name = entry.file_name().to_string_lossy().to_lowercase();
         if is_verified_rust_target(&path, &name) {
             discovery.rust.push(path);
             found.fetch_add(1, Ordering::Relaxed);
@@ -542,6 +558,9 @@ pub(super) fn scan_project_cache_task(
             found.fetch_add(1, Ordering::Relaxed);
             continue;
         }
+        if should_skip_project_path(&scan_root, &name, scan_depth) {
+            continue;
+        }
         let next_mode = match scan_mode {
             ProjectScoutMode::Deep => (scan_depth < max_depth).then_some(ProjectScoutMode::Deep),
             ProjectScoutMode::FixedVolumeProbe => {
@@ -557,16 +576,13 @@ pub(super) fn scan_project_cache_task(
                 }
             }
         };
-        if next_mode.is_none() && !should_skip_project_path(&scan_root, &path, &name, scan_depth) {
+        if next_mode.is_none() {
             diagnostics.warn(format!(
                 "{}: 已达到项目发现深度边界；可将此目录加入扫描根继续检查",
                 path.display()
             ));
         }
         if let Some(next_mode) = next_mode {
-            if should_skip_project_path(&scan_root, &path, &name, scan_depth) {
-                continue;
-            }
             if next_mode == ProjectScoutMode::FixedVolumeProbe
                 && volume_probe_tasks
                     .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
@@ -590,6 +606,11 @@ pub(super) fn scan_project_cache_task(
                     path.clone()
                 } else {
                     scan_root.clone()
+                },
+                max_depth: if promote {
+                    project_search_depth(&path)
+                } else {
+                    max_depth
                 },
                 dir: path,
                 depth: if promote { 0 } else { scan_depth + 1 },
@@ -634,38 +655,55 @@ pub(super) fn is_project_container_name(name: &str) -> bool {
     CONTAINER_NAMES.contains(&name)
 }
 
+fn is_project_marker(name: &std::ffi::OsStr) -> bool {
+    let Some(name) = name.to_str() else {
+        return false;
+    };
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "cargo.toml"
+            | "package.json"
+            | "pnpm-workspace.yaml"
+            | "pyproject.toml"
+            | "setup.py"
+            | "setup.cfg"
+            | "tox.ini"
+            | "go.mod"
+            | "cmakelists.txt"
+            | "meson.build"
+            | "xmake.lua"
+            | "build.gradle"
+            | "build.gradle.kts"
+            | "settings.gradle"
+            | "settings.gradle.kts"
+            | "pom.xml"
+    ) || name.rsplit_once('.').is_some_and(|(_, ext)| {
+        matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "sln" | "vcxproj" | "csproj" | "fsproj" | "vbproj"
+        )
+    })
+}
+
 pub(super) fn directory_has_project_marker(path: &Path) -> bool {
-    const MARKERS: &[&str] = &[
-        "cargo.toml",
-        "package.json",
-        "pnpm-workspace.yaml",
-        "pyproject.toml",
-        "setup.py",
-        "go.mod",
-        "cmakelists.txt",
-        "meson.build",
-        "xmake.lua",
-        "build.gradle",
-        "build.gradle.kts",
-        "pom.xml",
-    ];
     let Ok(entries) = std::fs::read_dir(path) else {
         return false;
     };
-    entries.flatten().any(|entry| {
-        let name = entry.file_name().to_string_lossy().to_lowercase();
-        MARKERS.contains(&name.as_str())
-            || entry
-                .path()
-                .extension()
-                .and_then(|extension| extension.to_str())
-                .is_some_and(|extension| {
-                    matches!(
-                        extension.to_ascii_lowercase().as_str(),
-                        "sln" | "vcxproj" | "csproj"
-                    )
-                })
-    })
+    let diagnostics = current_scan_diagnostics();
+    for entry in entries {
+        if diagnostics.as_ref().is_some_and(|d| !d.try_visit(path)) {
+            break;
+        }
+        let Ok(entry) = entry else { continue };
+        if is_project_marker(&entry.file_name())
+            && entry
+                .metadata()
+                .is_ok_and(|meta| meta.is_file() && !metadata_is_reparse_point(&meta))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 pub(super) fn project_search_depth(root: &Path) -> u32 {
@@ -682,7 +720,7 @@ pub(super) fn project_search_depth(root: &Path) -> u32 {
     ]
     .into_iter()
     .flatten()
-    .any(|path| paths_overlap(&path, root) && paths_overlap(root, &path));
+    .any(|path| same_path(&path, root));
     if is_broad_user_root {
         16
     } else {
@@ -690,7 +728,7 @@ pub(super) fn project_search_depth(root: &Path) -> u32 {
     }
 }
 
-pub(super) fn should_skip_project_path(root: &Path, path: &Path, name: &str, depth: u32) -> bool {
+pub(super) fn should_skip_project_path(root: &Path, name: &str, depth: u32) -> bool {
     if name == ".git" || name == ".svn" || name == ".hg" {
         return true;
     }
@@ -724,32 +762,21 @@ pub(super) fn should_skip_project_path(root: &Path, path: &Path, name: &str, dep
     if depth != 0 {
         return false;
     }
-    if dirs::home_dir().is_some_and(|home| same_path(&home, root)) {
-        return dedicated_user_roots()
-            .iter()
-            .any(|candidate| same_path(candidate, path))
-            || matches!(
-                name,
-                "contacts"
-                    | "favorites"
-                    | "links"
-                    | "music"
-                    | "pictures"
-                    | "saved games"
-                    | "searches"
-                    | "videos"
-                    | "3d objects"
-            );
-    }
-    if is_volume_root(root) {
-        if name == "users" {
-            return true;
-        }
-        return dedicated_volume_roots(root)
-            .iter()
-            .any(|candidate| same_path(candidate, path));
-    }
-    false
+    // Dedicated roots have already been assigned by the queue. Avoid resolving
+    // special folders and reopening each of them for every child of a root.
+    (name == "users" && is_volume_root(root))
+        || (matches!(
+            name,
+            "contacts"
+                | "favorites"
+                | "links"
+                | "music"
+                | "pictures"
+                | "saved games"
+                | "searches"
+                | "videos"
+                | "3d objects"
+        ) && dirs::home_dir().is_some_and(|home| same_path(&home, root)))
 }
 
 pub(super) fn dedicated_user_roots() -> Vec<PathBuf> {
@@ -769,7 +796,7 @@ pub(super) fn dedicated_user_roots() -> Vec<PathBuf> {
     ]
     .into_iter()
     .flatten()
-    .filter(|path| path.exists())
+    .filter(|path| !is_volume_root(path) && path.is_dir())
     .collect()
 }
 
@@ -808,10 +835,29 @@ pub(super) fn is_verified_rust_target(path: &Path, name: &str) -> bool {
 }
 
 pub(super) fn is_rust_target_artifact_dir(path: &Path) -> bool {
-    path.join("CACHEDIR.TAG").is_file()
-        || path.join(".rustc_info.json").is_file()
-        || path.join("debug").is_dir()
-        || path.join("release").is_dir()
+    // A profile name or CACHEDIR.TAG alone is not proof of a Cargo output directory.
+    if !path.is_absolute()
+        || !is_safe_project_root(path)
+        || [
+            "Cargo.toml",
+            "Cargo.lock",
+            ".cargo",
+            ".git",
+            "src",
+            "package.json",
+            "pyproject.toml",
+        ]
+        .iter()
+        .any(|marker| path.join(marker).exists())
+    {
+        return false;
+    }
+    path.join(".rustc_info.json").is_file()
+        || ["debug", "release"].iter().any(|profile| {
+            let dir = path.join(profile);
+            dir.join(".fingerprint").is_dir()
+                || (dir.join("deps").is_dir() && dir.join("build").is_dir())
+        })
 }
 
 pub(super) fn is_verified_cpp_build_dir(path: &Path, name: &str) -> bool {
@@ -832,26 +878,25 @@ pub(super) fn is_verified_cpp_build_dir(path: &Path, name: &str) -> bool {
     ) {
         return false;
     }
-    let cmake_metadata = path.join("CMakeCache.txt").is_file()
-        || path.join("CMakeFiles").is_dir()
-        || path.join("build.ninja").is_file();
-    let meson_metadata = path.join("meson-private").is_dir() && path.join("build.ninja").is_file();
-    let xmake_metadata = path.join(".gens").is_dir() || path.join(".objs").is_dir();
-    let build_name = matches!(
-        name,
-        "build"
-            | "build-debug"
-            | "build-release"
-            | "cmake-build-debug"
-            | "cmake-build-release"
-            | "cmake-build-relwithdebinfo"
-    );
-    if build_name && (cmake_metadata || meson_metadata || xmake_metadata) {
-        return true;
+    if ["CMakeLists.txt", "meson.build", "xmake.lua", ".git", "src"]
+        .iter()
+        .any(|marker| path.join(marker).exists())
+    {
+        return false;
     }
+    let generated = |dir: &Path| {
+        (dir.join("CMakeCache.txt").is_file() && dir.join("CMakeFiles").is_dir())
+            || (dir.join("build.ninja").is_file()
+                && (dir.join("meson-private").is_dir()
+                    || dir.join(".ninja_log").is_file()
+                    || dir.join(".ninja_deps").is_file()))
+            || (dir.join(".objs").is_dir()
+                && dir
+                    .parent()
+                    .is_some_and(|parent| parent.join("xmake.lua").is_file()))
+    };
     if matches!(name, "debug" | "release" | "relwithdebinfo") {
-        let parent = path.parent().unwrap_or(path);
-        return parent.join("CMakeCache.txt").is_file() || parent.join("build.ninja").is_file();
+        return generated(path) || path.parent().is_some_and(generated);
     }
     if matches!(name, "obj" | "bin") {
         let Some(project_root) = path.parent() else {
@@ -863,7 +908,7 @@ pub(super) fn is_verified_cpp_build_dir(path: &Path, name: &str) -> bool {
             || directory_has_extension(path, &["obj", "pch", "pdb", "ilk", "tlog"]);
         return has_msbuild_project && has_generated_content;
     }
-    false
+    generated(path)
 }
 
 pub(super) fn directory_has_extension(path: &Path, extensions: &[&str]) -> bool {
@@ -871,15 +916,16 @@ pub(super) fn directory_has_extension(path: &Path, extensions: &[&str]) -> bool 
         return false;
     };
     entries.flatten().any(|entry| {
-        entry
-            .path()
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| {
-                extensions
-                    .iter()
-                    .any(|value| extension.eq_ignore_ascii_case(value))
-            })
+        entry.file_type().is_ok_and(|kind| kind.is_file())
+            && entry
+                .path()
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| {
+                    extensions
+                        .iter()
+                        .any(|value| extension.eq_ignore_ascii_case(value))
+                })
     })
 }
 

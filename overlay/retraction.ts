@@ -3,7 +3,7 @@
 export function installRetraction(root: HTMLElement, refit: () => void, busy: () => boolean) {
   let enabled = false;
   let timer = 0;
-  const blocked = () => busy() || root.matches(":hover, .files-over, .tray-hover, .menu-open, .returning")
+  const blocked = () => busy() || root.matches(":hover, .tray-hover, .menu-open, .returning")
     || document.body.classList.contains("expanded");
   function wake() {
     window.clearTimeout(timer);

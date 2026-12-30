@@ -102,77 +102,27 @@ pub(super) fn do_clean(
         .plan
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let selected: Vec<_> = scan
-        .categories
-        .iter()
-        .filter(|cat| category_ids.contains(&cat.id))
-        .flat_map(|cat| {
-            cat.paths
-                .iter()
-                .filter(|path| !excluded_paths.contains(&path.path))
-                .map(move |path| (cat, path))
-        })
-        .collect();
-    let excluded_keys: Vec<_> = excluded_paths
-        .iter()
-        .map(|path| normalize_path_key(path))
-        .collect();
-    let eligible = |category: &CleanupCategory, root: &PathDetail, file: &PlannedFile| {
-        let key = normalize_path_key(&file.path.to_string_lossy());
-        if excluded_keys
-            .iter()
-            .any(|excluded| path_is_within_key(&key, excluded))
-        {
-            return false;
-        }
-        let name = file.path.file_name().unwrap_or_default().to_string_lossy();
-        let direct = file
-            .path
-            .parent()
-            .is_some_and(|parent| same_path(parent, Path::new(&root.path)));
-        if category.id == "thumbnails" && (!direct || !is_thumbnail_cache_file(&name)) {
-            return false;
-        }
-        if category.id == "python-cache"
-            && Path::new(&root.path).ends_with("pkgs")
-            && (!direct || !is_conda_archive(&name))
-        {
-            return false;
-        }
-        if let Some(days) = category.min_age_days {
-            let Some(cutoff) = scan_timestamp(scan.scanned_at_ms)
-                .and_then(|time| time.checked_sub(Duration::from_secs(u64::from(days) * 86400)))
-            else {
-                return false;
-            };
-            if file.modified > cutoff {
-                return false;
-            }
-        }
-        true
-    };
-    let total = selected
-        .iter()
-        .flat_map(|(category, root)| {
-            plan.under(Path::new(&root.path))
-                .filter(|file| eligible(category, root, file))
-                .map(|file| &file.path)
-        })
-        .collect::<std::collections::HashSet<_>>()
-        .len() as u64;
+    let selected = plan.selected_files(&scan, category_ids, excluded_paths);
+    let total = selected.values().map(|files| files.len() as u64).sum();
     let mut progress = CleanProgress::new(app, total);
     let mut reports = Vec::new();
-    let mut processed = std::collections::HashSet::new();
     let processes = running_process_snapshot();
-    for (category, root) in selected {
+    for ((category_index, path_index), files) in selected {
+        let category = &scan.categories[category_index];
+        let root = &category.paths[path_index];
         let mut report = CleanPathReport {
             path: display_cleanup_path(&root.path),
             category: category.name.clone(),
             ..Default::default()
         };
         let blockers = running_process_blockers_for_path(&category.id, &root.path, &processes);
-        for file in plan.under(Path::new(&root.path)) {
-            if !eligible(category, root, file) || !processed.insert(&file.path) {
+        let unsafe_target = category.id == "rust-target"
+            && !normalize_path_key(&root.path).ends_with(r"\.cargo\registry\cache")
+            && !is_rust_target_artifact_dir(Path::new(&root.path));
+        for file in files {
+            if unsafe_target {
+                report.changed_files += 1;
+                progress.skip(1);
                 continue;
             }
             progress.set_current(

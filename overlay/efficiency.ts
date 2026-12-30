@@ -23,7 +23,7 @@ function bandwidthView(body: HTMLElement, refit: () => void) {
   let direction: Direction = "downloadBytesPerSec";
   let stopped = false, timeout = 0;
   const list = el("div","traffic-list");
-  const note = el("div","tool-note","正在采集进程流量…");
+  const note = el("div","tool-note");
   const menu = el("div","traffic-switch");
   const down = button("↓ 下载", () => { direction = "downloadBytesPerSec"; render(); });
   const up = button("↑ 上传", () => { direction = "uploadBytesPerSec"; render(); });
@@ -45,23 +45,21 @@ function bandwidthView(body: HTMLElement, refit: () => void) {
         item.style.setProperty("--share", (row[direction]/top[0][direction]*100) + "%");
         list.append(item);
       }
-      note.textContent = top.length ? "每 2 秒更新 · 按进程统计" : "当前方向暂无流量";
+      note.textContent = top.length ? "每秒更新 · 按进程统计" : "当前方向暂无流量";
     }
     refit();
   }
-  const stop = () => void invoke("island_bandwidth",{stop:true}).catch(() => {});
   async function sample() {
     try {
-      if (!rows) note.textContent = "正在采集进程流量…";
-      rows = await invoke<BandwidthProcess[] | null>("island_bandwidth",{stop:false});
+      const latest = await invoke<BandwidthProcess[] | null>("island_bandwidth");
       if (stopped) return;
-      if (!rows) note.textContent = "正在采集进程流量…";
+      rows = latest;
+      if (!rows) note.textContent = "正在获取首秒流量…";
       render();
-      timeout = window.setTimeout(sample,2000);
+      timeout = window.setTimeout(sample, rows ? 1000 : 200);
     } catch {
       if (stopped) return;
       rows = null;
-      stop();
       note.textContent = "无法采集进程流量，请检查管理员权限和系统跟踪服务。";
       retry.hidden = false;
       render();
@@ -69,7 +67,7 @@ function bandwidthView(body: HTMLElement, refit: () => void) {
   }
   render();
   void sample();
-  return () => { stopped = true; window.clearTimeout(timeout); stop(); };
+  return () => { stopped = true; window.clearTimeout(timeout); };
 }
 
 const clipboard = (action:string, id?:number) =>
@@ -78,6 +76,7 @@ const clipboard = (action:string, id?:number) =>
 export function installEfficiency(hooks: Options, refit: () => void) {
   const secondary = getCurrentWindow().label.startsWith("overlay-screen-");
   let tab: Tab = "timer";
+  let bandwidthEnabled = false;
   const timer = new Countdown();
   let tick = 0;
   let mode = "专注";
@@ -174,8 +173,14 @@ export function installEfficiency(hooks: Options, refit: () => void) {
   }
 
   function clipboardView(body: HTMLElement) {
-    const bar = el("div","file-bar");
+    const bar = el("div","clip-bar");
     const list = el("div","tool-list clip-list");
+    let hideThumb = 0;
+    list.addEventListener("scroll", () => {
+      list.classList.add("scrolling");
+      window.clearTimeout(hideThumb);
+      hideThumb = window.setTimeout(() => list.classList.remove("scrolling"), 700);
+    });
     const note = el("div","tool-note");
     note.setAttribute("role","status");
     const pause = button(paused ? "恢复记录" : "暂停记录", () => void request(paused ? "resume" : "pause"), "tool-link");
@@ -203,7 +208,7 @@ export function installEfficiency(hooks: Options, refit: () => void) {
           const scroll = list.scrollTop;
           list.replaceChildren();
           for (const item of page.items) {
-            const row = el("div","file-row");
+            const row = el("div","clip-row");
             const copy = button("", () => void request("copy",item.id),"clip-copy");
             const time = new Date(item.at).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"});
             copy.append(el("small","",time),el("span","",item.preview));
@@ -224,12 +229,21 @@ export function installEfficiency(hooks: Options, refit: () => void) {
     }
     showClipboard = () => void request();
     showClipboard();
-    return () => { stopped = true; showClipboard = undefined; schedule(); };
+    return () => {
+      stopped = true;
+      window.clearTimeout(hideThumb);
+      showClipboard = undefined;
+      schedule();
+    };
   }
 
   function configure() {
     const cfg = hooks.config();
     const next = !!(cfg?.desktop && cfg.clipboardHistory);
+    const nextBandwidth = !!(cfg?.desktop && cfg.bandwidthMonitor);
+    const rebuild = (tab === "bandwidth" && bandwidthEnabled !== nextBandwidth)
+      || (tab === "clipboard" && enabled !== next);
+    bandwidthEnabled = nextBandwidth;
     if (enabled !== next) {
       enabled = next;
       paused = false;
@@ -242,6 +256,7 @@ export function installEfficiency(hooks: Options, refit: () => void) {
       timer.reset(minutes);
       tab = "timer";
     }
+    return rebuild;
   }
 
   function view(body: HTMLElement) {
@@ -255,13 +270,13 @@ export function installEfficiency(hooks: Options, refit: () => void) {
       for (const node of menu.querySelectorAll("button")) node.setAttribute("aria-pressed",String(node.dataset.tab === next));
       content.replaceChildren();
       if (tab === "timer") stop = timerView(content);
-      else if (tab === "bandwidth" && hooks.config()?.bandwidthMonitor) stop = bandwidthView(content,refit);
+      else if (tab === "bandwidth" && bandwidthEnabled) stop = bandwidthView(content,refit);
       else if (tab === "clipboard" && enabled) stop = clipboardView(content);
       else disabledPane(content,tab === "clipboard" ? "剪贴板历史" : "进程带宽排行",hooks.close);
       refit();
     }
     for (const key of Object.keys(tabs) as Tab[]) {
-      const node = button(tabs[key], () => select(key));
+      const node = button(tabs[key], () => { if (key !== tab) select(key); });
       node.dataset.tab = key;
       menu.append(node);
     }

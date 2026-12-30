@@ -561,3 +561,12 @@
 .cleanup-report-path { overflow-wrap: anywhere; color: #667085; font-size: 12px; margin: 4px 0; }
 .cleanup-report-counts { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; }
 .cleanup-report li { overflow-wrap: anywhere; font-size: 12px; }
+
+.cleanup-warnings summary { cursor: pointer; }
+.cleanup-warnings ul {
+  margin: 6px 0 0;
+  padding-left: 20px;
+  max-height: 144px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}

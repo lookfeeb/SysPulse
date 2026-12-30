@@ -9,42 +9,41 @@ pub(super) fn dir_size_with_min_age(path: &Path, min_age_days: Option<u32>) -> (
 }
 
 pub(super) fn schedule_dir_size(path: &Path, min_age_days: Option<u32>) -> DirectoryMeasureCell {
+    schedule_filtered_size(path, min_age_days, FileRule::All)
+}
+
+pub(super) fn schedule_filtered_size(
+    path: &Path,
+    min_age_days: Option<u32>,
+    rule: FileRule,
+) -> DirectoryMeasureCell {
+    let measurement = Arc::new(DirectoryMeasureCellState::default());
     if let Some(measures) = current_scan_directory_measures() {
         let key = DirectoryMeasureKey {
             path: normalize_path_key(&path.to_string_lossy()),
             min_age_days,
+            rule,
         };
-        let (measurement, should_schedule) = match measures.lock() {
-            Ok(mut cached) => match cached.entry(key) {
-                std::collections::hash_map::Entry::Occupied(entry) => (entry.get().clone(), false),
+        if let Ok(mut cached) = measures.lock() {
+            match cached.entry(key) {
+                std::collections::hash_map::Entry::Occupied(entry) => return entry.get().clone(),
                 std::collections::hash_map::Entry::Vacant(entry) => {
-                    let measurement = Arc::new(DirectoryMeasureCellState::default());
                     entry.insert(measurement.clone());
-                    (measurement, true)
                 }
-            },
-            Err(_) => return schedule_dir_size_uncached(path, min_age_days),
-        };
-        if should_schedule && !queue_dir_size(path, min_age_days, measurement.clone()) {
-            measurement.complete(dir_size_with_min_age_inline(path, min_age_days));
+            }
         }
-        return measurement;
     }
-    schedule_dir_size_uncached(path, min_age_days)
-}
-
-pub(super) fn schedule_dir_size_uncached(
-    path: &Path,
-    min_age_days: Option<u32>,
-) -> DirectoryMeasureCell {
-    let measurement = Arc::new(DirectoryMeasureCellState::default());
-    if !queue_dir_size(path, min_age_days, measurement.clone()) {
-        measurement.complete(dir_size_with_min_age_inline(path, min_age_days));
+    if !queue_dir_size(path, min_age_days, rule, measurement.clone()) {
+        measurement.complete(dir_size_with_min_age_inline(path, min_age_days, rule));
     }
     measurement
 }
 
-pub(super) fn dir_size_with_min_age_inline(path: &Path, min_age_days: Option<u32>) -> (u64, u64) {
+pub(super) fn dir_size_with_min_age_inline(
+    path: &Path,
+    min_age_days: Option<u32>,
+    rule: FileRule,
+) -> (u64, u64) {
     let cutoff = scan_age_cutoff(min_age_days);
     let mut result = DirectoryMeasure::default();
     let local_visited_files = Mutex::new(std::collections::HashSet::new());
@@ -55,6 +54,7 @@ pub(super) fn dir_size_with_min_age_inline(path: &Path, min_age_days: Option<u32
         0,
         DIRECTORY_SCAN_MAX_DEPTH,
         cutoff,
+        rule,
     );
     with_scan_diagnostics(|diagnostics| {
         for warning in result.warnings {
@@ -78,10 +78,15 @@ pub(super) struct DirectoryScanGroup {
     totals: Mutex<(u64, u64)>,
     visited: Mutex<std::collections::HashSet<FileIdentity>>,
     cutoff: Option<SystemTime>,
+    rule: FileRule,
 }
 
 impl DirectoryScanGroup {
-    pub(super) fn new(min_age_days: Option<u32>, measurement: DirectoryMeasureCell) -> Self {
+    pub(super) fn new(
+        min_age_days: Option<u32>,
+        rule: FileRule,
+        measurement: DirectoryMeasureCell,
+    ) -> Self {
         Self {
             pending: AtomicUsize::new(0),
             diagnostics: current_scan_diagnostics(),
@@ -89,6 +94,7 @@ impl DirectoryScanGroup {
             totals: Mutex::new((0, 0)),
             visited: Mutex::new(std::collections::HashSet::new()),
             cutoff: scan_age_cutoff(min_age_days),
+            rule,
         }
     }
 
@@ -117,6 +123,7 @@ struct DirectoryWalk<'a> {
     diagnostics: Option<Arc<ScanDiagnostics>>,
     max_depth: u32,
     cutoff: Option<SystemTime>,
+    rule: FileRule,
     dispatch: Option<(&'a SharedFileScanQueue, &'a Arc<DirectoryScanGroup>)>,
 }
 
@@ -134,6 +141,7 @@ pub(super) fn measure_directory_job(
             diagnostics: job.group.diagnostics.clone(),
             max_depth: DIRECTORY_SCAN_MAX_DEPTH,
             cutoff: job.group.cutoff,
+            rule: job.group.rule,
             dispatch: Some((queue, &job.group)),
         },
     );
@@ -155,6 +163,7 @@ pub(super) fn dir_size_recursive(
     depth: u32,
     max_depth: u32,
     cutoff: Option<SystemTime>,
+    rule: FileRule,
 ) {
     walk_directory(
         path,
@@ -165,6 +174,7 @@ pub(super) fn dir_size_recursive(
             diagnostics: current_scan_diagnostics(),
             max_depth,
             cutoff,
+            rule,
             dispatch: None,
         },
     );
@@ -260,6 +270,20 @@ fn walk_directory(
                 diagnostics.skip_expected(1);
             }
             continue;
+        }
+        if context.rule != FileRule::All {
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            let accepted = if meta.is_dir() {
+                context.rule.descend(&name, depth)
+            } else {
+                context.rule.accepts(&name)
+            };
+            if !accepted {
+                if let Some(diagnostics) = &context.diagnostics {
+                    diagnostics.skip_expected(1);
+                }
+                continue;
+            }
         }
         if meta.is_dir() {
             if let Some((queue, group)) = context.dispatch {
@@ -376,14 +400,16 @@ pub(super) fn file_handle_identity(path: &Path, directory: bool) -> Option<(u64,
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     let identity_result = unsafe { GetFileInformationByHandle(handle, &mut info) };
     let mut standard = FILE_STANDARD_INFO::default();
-    let standard_result = unsafe {
-        GetFileInformationByHandleEx(
-            handle,
-            FileStandardInfo,
-            &mut standard as *mut _ as *mut std::ffi::c_void,
-            std::mem::size_of::<FILE_STANDARD_INFO>() as u32,
-        )
-    };
+    let standard_result = !directory
+        && unsafe {
+            GetFileInformationByHandleEx(
+                handle,
+                FileStandardInfo,
+                &mut standard as *mut _ as *mut std::ffi::c_void,
+                std::mem::size_of::<FILE_STANDARD_INFO>() as u32,
+            )
+            .is_ok()
+        };
     unsafe {
         let _ = CloseHandle(handle);
     }
@@ -393,8 +419,7 @@ pub(super) fn file_handle_identity(path: &Path, directory: bool) -> Option<(u64,
     }
     let file_id = ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64;
     let allocated = standard_result
-        .ok()
-        .map(|_| standard.AllocationSize.max(0) as u64)
+        .then_some(standard.AllocationSize.max(0) as u64)
         .unwrap_or(((info.nFileSizeHigh as u64) << 32) | info.nFileSizeLow as u64);
     Some((info.dwVolumeSerialNumber as u64, file_id, allocated))
 }

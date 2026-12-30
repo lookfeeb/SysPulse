@@ -1,20 +1,17 @@
 body.vertical.expanded #root .island-panel[data-view=tools] { width: 272px; }
-body.island #root.files-over .ov-strip { box-shadow: inset 0 0 0 2px #6ef7c2, inset 0 0 24px #6ef7c23d; }
 .island-tools { display:flex; gap:4px; margin-top:10px; }
 .island-tools button {
   flex:1; min-width:0; padding:5px 0; border-radius:10px; font-size:12px;
   color:var(--secondary); background:var(--chip); box-shadow:var(--edge);
 }
-.island-tools sup { color:var(--accent); margin-left:2px; font-size:9px; }
-.island-tools button:hover, .tool-list button:hover, .file-row:hover, .transport button:hover { background:var(--hover); }
+.island-tools button:hover, .tool-list button:hover, .clip-row:hover, .transport button:enabled:hover { background:var(--hover); }
 .tools-card .island-heading { justify-content:space-between; }
 .tools-card .island-control { flex:none; font-size:18px; line-height:1; }
 .tools-card [hidden], .tool-note:empty, .tool-list:empty { display:none; }
 .tool-body { margin-top:10px; }
 .tool-note { font-size:12px; color:var(--muted); margin:8px 0; overflow-wrap:anywhere; }
 .vertical .island-tools { gap:2px; }
-.vertical .island-tools button { font-size:11px; white-space:nowrap; position:relative; }
-.vertical .island-tools sup { position:absolute; right:0; top:-5px; background:var(--ink); color:var(--chip); padding:0 2px; border-radius:6px; }
+.vertical .island-tools button { font-size:11px; white-space:nowrap; }
 .efficiency-tabs, .timer-actions, .traffic-switch { display:flex; gap:4px; }
 .efficiency-tabs { background:var(--chip); padding:3px; border-radius:13px; box-shadow:var(--edge); margin-bottom:12px; }
 .efficiency-tabs button, .timer-actions button, .traffic-switch button {
@@ -40,20 +37,26 @@ body.island #root.files-over .ov-strip { box-shadow: inset 0 0 0 2px #6ef7c2, in
 .bandwidth-row strong { font-weight:600; color:var(--accent); }
 .clip-copy { flex:1; min-width:0; display:flex; gap:8px; align-items:center; text-align:left; }
 .clip-copy span, .bandwidth-row span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.clip-list { max-height:180px; }
 .tool-body .tool-link { color:var(--accent); font-size:12px; padding:4px 0; }
-.tool-list { max-height:228px; overflow:auto; scrollbar-width:thin; margin-bottom:8px; }
-.player-text > *, .file-name > * { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.file-row, .file-bar, .player-track, .transport, .player-time { display:flex; align-items:center; gap:8px; }
-.file-row, .file-bar { justify-content:space-between; }
-.file-row { padding:5px 4px; border-radius:9px; }
-.file-grip { cursor:grab; touch-action:none; user-select:none; }
-.file-name { flex:1; min-width:0; }
-.file-name small { direction:ltr; unicode-bidi:isolate; text-align:left; color:var(--muted); }
-.file-name strong { font-weight:500; }
-.file-name span { float:left; color:#d1683b; }
-.file-empty { border:1px dashed #859abc; color:var(--muted); padding:18px 14px; text-align:center; border-radius:14px; }
-.drag-all { font-size:12px; border-radius:8px; background:var(--chip); padding:5px; }
+.tool-list { max-height:228px; overflow:auto; margin-bottom:8px; }
+/* Keep the native drag target at a constant width so rows never shift on hover. */
+.clip-list { overflow-x:hidden; --clip-thumb:transparent; }
+.clip-list:is(:hover,.scrolling,:has(:focus-visible)) {
+  --clip-thumb:color-mix(in srgb,var(--muted) 42%,transparent);
+}
+.clip-list::-webkit-scrollbar { width:10px; background:transparent; }
+.clip-list::-webkit-scrollbar-button { display:none; }
+.clip-list::-webkit-scrollbar-track { background:transparent; }
+.clip-list::-webkit-scrollbar-thumb {
+  background:var(--clip-thumb); background-clip:padding-box;
+  border:3px solid transparent; border-radius:10px; min-height:28px;
+}
+.clip-list::-webkit-scrollbar-thumb:hover { background-color:var(--muted); border-width:2px; }
+.clip-list::-webkit-scrollbar-thumb:active { background-color:var(--accent); border-width:2px; }
+.player-text > * { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.clip-row, .clip-bar, .player-track, .transport, .player-time { display:flex; align-items:center; gap:8px; }
+.clip-row, .clip-bar { justify-content:space-between; }
+.clip-row { padding:5px 4px; border-radius:9px; }
 .player-source { display:block; width:100%; border:none; border-radius:8px; font:inherit; padding:4px; color:var(--secondary); background:var(--chip); }
 .player-source option { color:#162438; background:#fff; }
 .player-track { gap:12px; margin:12px 0; }
@@ -73,3 +76,27 @@ body.island #root.files-over .ov-strip { box-shadow: inset 0 0 0 2px #6ef7c2, in
 .transport .player-toggle svg { width:22px; height:22px; }
 .transport .player-toggle:enabled:hover { background:#164ba0; }
 .tools-card button:disabled { opacity:.48; cursor:default; }
+.mini-player:not([hidden]) {
+  display:flex; align-items:center; gap:6px; margin-top:12px; padding:7px 6px 7px 8px;
+  border-radius:14px; background:var(--chip); box-shadow:var(--edge);
+}
+.mini-player .player-track {
+  flex:1; min-width:0; gap:8px; margin:0; text-align:left; border-radius:8px;
+}
+.mini-player .player-track:hover strong { color:var(--accent); }
+.mini-player .player-cover { width:34px; height:34px; border-radius:9px; font-size:18px; }
+.mini-player .player-text { line-height:16px; }
+.mini-player .player-text strong { font-size:12px; font-weight:650; }
+.mini-player .player-text span { margin-top:1px; font-size:11px; }
+.mini-player .transport { flex:none; margin:0; gap:2px; }
+.mini-player .transport button { width:28px; height:30px; }
+.mini-player .transport svg { width:16px; height:16px; }
+.mini-player .transport .player-toggle { width:32px; height:32px; }
+.mini-player .player-toggle svg { width:17px; height:17px; }
+.mini-player .transport button:disabled { opacity:.45; cursor:default; }
+.mini-player .transport[aria-busy=true] .player-toggle:disabled { opacity:.8; }
+.mini-player .transport button:enabled:active { transform:scale(.93); }
+.compact .apps-music:has(.mini-player:not([hidden])) + .island-tools { border-top:0; padding-top:0; margin-top:7px; }
+.vertical:not(.compact) .mini-player:not([hidden]) { flex-direction:column; padding:7px; }
+.vertical:not(.compact) .mini-player .player-track { width:100%; }
+.vertical:not(.compact) .mini-player .transport { gap:8px; }

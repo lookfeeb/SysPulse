@@ -11,7 +11,7 @@ export default function CleanupDetailModal({ model }: {
     model: CleanupModel;
 }) {
     const { message } = App.useApp();
-    const { activeDetailCategory, activeDetailSelection, busy, categoryIcon, closeDetail, compactNumber, detailAllSelection, detailCat, detailCategories, detailSelectedFiles, detailSelectedPaths, detailSelectedSize, detailToolchains, discoveredToolchains, excludedPaths, riskMeta, selected, setActiveToolchainId, setCategoriesChecked, sourceLabel, toggleCategory, togglePath, visibleDetailPaths } = model;
+    const { activeDetailCategory, activeDetailSelection, readOnly: busy, categoryIcon, closeDetail, compactNumber, detailAllSelection, detailCat, detailCategories, detailSelectedFiles, detailSelectedPaths, detailSelectedSize, detailToolchains, discoveredToolchains, excludedPaths, riskMeta, selected, setActiveToolchainId, setCategoriesChecked, sourceLabel, toggleCategory, togglePath, visibleDetailPaths } = model;
     return (<Modal title={null} closable={false} open={!!detailCat} onCancel={closeDetail} footer={null} width={detailCat?.childCategories ? 1040 : 760} centered className="cleanup-modal cleanup-review-modal" styles={{ container: { padding: 0, overflow: "hidden" }, body: { padding: 0 } }}>
         {detailCat && activeDetailCategory && (<div className="cleanup-review-shell cleanup-modal-shell">
             <header className="cleanup-modal-header">

@@ -1,12 +1,12 @@
-//! One live system logger, owned exclusively by this overlay. Only PID and
-//! byte counts leave the callback. Dropped requests expire after five seconds.
+//! One opt-in ETW session shared by all overlays. Keep only the current
+//! counters and the last complete interval. Resolve process names on demand.
 use super::BandwidthProcess;
 use crate::error::{AppError, Result};
 use parking_lot::Mutex;
 use std::{
     collections::HashMap,
     mem::size_of,
-    sync::Arc,
+    sync::{Arc, OnceLock},
     thread,
     time::{Duration, Instant},
 };
@@ -94,16 +94,81 @@ impl Drop for Consumer {
         }
     }
 }
+const INTERVAL: Duration = Duration::from_secs(1);
+
+struct Snapshot {
+    traffic: Traffic,
+    seconds: f64,
+    rows: OnceLock<Vec<BandwidthProcess>>,
+}
+
+impl Snapshot {
+    fn rows(&self) -> &[BandwidthProcess] {
+        self.rows
+            .get_or_init(|| leaders(&self.traffic, self.seconds))
+    }
+}
+
 struct Session {
     _logger: Logger,
     reader: thread::JoinHandle<()>,
     counters: Arc<Counters>,
-    since: Instant,
+    window: SampleWindow,
 }
-static LIVE: Mutex<Option<Session>> = Mutex::new(None);
 
-pub(super) fn stop() {
-    LIVE.lock().take();
+struct SampleWindow {
+    since: Instant,
+    latest: Option<Arc<Snapshot>>,
+}
+
+impl SampleWindow {
+    fn publish(&mut self, now: Instant, traffic: Traffic) {
+        let elapsed = now.duration_since(self.since);
+        self.since = now;
+        // Discard an interval spanning a sleep or prolonged scheduler stall.
+        self.latest = (elapsed < INTERVAL * 3).then(|| {
+            Arc::new(Snapshot {
+                traffic,
+                seconds: elapsed.as_secs_f64(),
+                rows: OnceLock::new(),
+            })
+        });
+    }
+
+    fn read(&self, now: Instant) -> Option<Arc<Snapshot>> {
+        if now.duration_since(self.since) >= INTERVAL * 3 {
+            return None;
+        }
+        self.latest.clone()
+    }
+}
+
+struct Monitor {
+    enabled: bool,
+    session: Option<Session>,
+}
+
+static LIVE: Mutex<Monitor> = Mutex::new(Monitor {
+    enabled: false,
+    session: None,
+});
+
+pub(super) fn configure(enabled: bool) {
+    let mut live = LIVE.lock();
+    let enabled = enabled && !crate::app::is_shutting_down();
+    if enabled == live.enabled {
+        return;
+    }
+    live.enabled = enabled;
+    live.session = if enabled {
+        // Missing ETW permissions should not prevent the application starting.
+        // A later panel request can retry and surface the error.
+        start()
+            .map_err(|e| tracing::warn!(?e, "Cannot start bandwidth monitoring"))
+            .ok()
+    } else {
+        None
+    };
 }
 
 fn start() -> Result<Session> {
@@ -137,23 +202,32 @@ fn start() -> Result<Session> {
         }
         drop((consumer, data, name));
     })?;
+    // A rapid off/on can reuse an ETW handle. Only publish to our own session.
+    let owner = Arc::downgrade(&counters);
     thread::Builder::new().spawn(move || loop {
-        thread::sleep(Duration::from_secs(1));
+        thread::sleep(INTERVAL);
         let mut live = LIVE.lock();
-        let Some(s) = live.as_ref() else { break };
-        if s._logger.0 != handle {
+        let Some(s) = live.session.as_mut() else {
+            break;
+        };
+        if owner.as_ptr() != Arc::as_ptr(&s.counters) {
             break;
         }
-        if s.since.elapsed() >= Duration::from_secs(5) || s.reader.is_finished() {
-            live.take();
+        if s.reader.is_finished() {
+            live.session = None;
             break;
         }
+        let traffic = std::mem::take(&mut *s.counters.lock());
+        s.window.publish(Instant::now(), traffic);
     })?;
     Ok(Session {
         _logger: logger,
         reader,
         counters,
-        since: Instant::now(),
+        window: SampleWindow {
+            since: Instant::now(),
+            latest: None,
+        },
     })
 }
 
@@ -181,25 +255,25 @@ fn process_name(pid: u32) -> Option<String> {
 
 pub(super) fn sample() -> Result<Option<Vec<BandwidthProcess>>> {
     let mut live = LIVE.lock();
-    if crate::app::is_shutting_down() {
-        return Err(AppError::Other("正在退出".into()));
+    // A delayed IPC call must never restart a monitor disabled in settings.
+    if !live.enabled || crate::app::is_shutting_down() {
+        return Err(AppError::Invalid("带宽排行未开启".into()));
     }
-    let Some(s) = live.as_mut() else {
-        *live = Some(start()?);
+    let Some(s) = live.session.as_ref() else {
+        live.session = Some(start()?);
         return Ok(None);
     };
     if s.reader.is_finished() {
-        live.take();
+        live.session = None;
         return Err(AppError::Other("网络事件采集已中断".into()));
     }
-    let seconds = s.since.elapsed().as_secs_f64();
-    if seconds < 1.0 {
-        return Ok(None);
-    }
-    let map = std::mem::take(&mut *s.counters.lock());
-    s.since = Instant::now();
+    let latest = s.window.read(Instant::now());
     drop(live);
-    let mut rows: Vec<_> = map.into_iter().collect();
+    Ok(latest.map(|snapshot| snapshot.rows().to_vec()))
+}
+
+fn leaders(map: &Traffic, seconds: f64) -> Vec<BandwidthProcess> {
+    let mut rows: Vec<_> = map.iter().map(|(&pid, &bytes)| (pid, bytes)).collect();
     let mut result = Vec::new();
     for direction in 0..2 {
         rows.sort_unstable_by_key(|(_, v)| std::cmp::Reverse(v[direction]));
@@ -215,7 +289,7 @@ pub(super) fn sample() -> Result<Option<Vec<BandwidthProcess>>> {
             });
         }
     }
-    Ok(Some(result))
+    result
 }
 
 #[cfg(test)]
@@ -235,8 +309,48 @@ mod tests {
         assert_eq!(map[&7], [512, 768]);
     }
     #[test]
+    fn snapshots_are_shared_and_idle_intervals_are_empty() {
+        let start = Instant::now();
+        let mut window = SampleWindow {
+            since: start,
+            latest: None,
+        };
+        assert!(window.read(start).is_none());
+        let tick = start + Duration::from_millis(1500);
+        window.publish(tick, Traffic::from([(0, [1200, 600])]));
+        let first = window.read(tick).unwrap();
+        let second = window.read(tick + Duration::from_millis(50)).unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(first.rows()[0].upload_bytes_per_sec, 800);
+        assert_eq!(second.rows()[0].download_bytes_per_sec, 400);
+        window.publish(tick + INTERVAL, Traffic::new());
+        assert!(window.read(tick + INTERVAL).unwrap().rows().is_empty());
+        assert_eq!(first.rows()[0].upload_bytes_per_sec, 800);
+    }
+
+    #[test]
+    fn sleeping_does_not_replay_stale_traffic() {
+        let start = Instant::now();
+        let mut window = SampleWindow {
+            since: start,
+            latest: None,
+        };
+        window.publish(start + INTERVAL, Traffic::from([(0, [1024, 0])]));
+        let wake = start + INTERVAL * 60;
+        assert!(window.read(wake).is_none());
+        window.publish(wake, Traffic::from([(0, [512, 0])]));
+        assert!(window.read(wake).is_none());
+        window.publish(wake + INTERVAL, Traffic::from([(0, [0, 256])]));
+        assert_eq!(
+            window.read(wake + INTERVAL).unwrap().rows()[0].download_bytes_per_sec,
+            256
+        );
+    }
+
+    #[test]
     #[ignore = "requires system logger permission"]
     fn live_traffic() {
+        configure(true);
         assert!(sample().unwrap().is_none());
         let receiver = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         let sender = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -245,10 +359,15 @@ mod tests {
                 .send_to(&[0; 512], receiver.local_addr().unwrap())
                 .unwrap();
         }
-        thread::sleep(Duration::from_secs(2));
+        // No panel reads during warmup. A settings change must not reset the interval.
+        thread::sleep(Duration::from_millis(1200));
+        configure(true);
         let rows = sample();
-        stop();
+        let again = sample();
+        configure(false);
+        assert!(sample().is_err());
         let rows = rows.unwrap().unwrap();
+        assert_eq!(rows.len(), again.unwrap().unwrap().len());
         eprintln!("traffic rows: {}", rows.len());
         assert!(rows
             .iter()

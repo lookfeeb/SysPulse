@@ -9,7 +9,7 @@ const toggles = [
   ["autoRetract", "边缘自动收纳", "闲置 4 秒缩成细条，移入恢复。"],
 ] as const;
 const tools = [
-  ["bandwidthMonitor", "进程带宽排行", "仅在「更多 → 带宽」中统计进程上传和下载，可能需要管理员权限。"],
+  ["bandwidthMonitor", "进程带宽排行", "开启后在后台每秒统计进程上传和下载，可能需要管理员权限。"],
   ["clipboardHistory", "剪贴板历史", "仅在内存中保留最近 20 条文字或图片，关闭即清空。未标记的敏感内容也可能被记录。"],
   ["hardwareAlerts", "硬件异常提醒", "CPU 温度或内存连续 3 次达到阈值时提醒，恢复后自动清除高亮。"],
 ] as const;

@@ -1,6 +1,6 @@
 [package]
 name = "syspulse"
-version = "0.1.41"
+version = "0.1.42"
 description = "Lightweight Windows network/system monitor"
 authors = ["SysPulse"]
 edition = "2021"
@@ -93,8 +93,6 @@ windows = { version = "0.58", features = [
     "Win32_Media_Audio_Endpoints",
     "Media_Control",
     "Storage_Streams",
-    "Win32_System_Ole",
-    "Win32_UI_Shell_Common",
     "Win32_System_WinRT",
     "Win32_Foundation",
     "Win32_NetworkManagement_IpHelper",

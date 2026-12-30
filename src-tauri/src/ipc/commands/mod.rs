@@ -78,7 +78,6 @@ register_commands![
     island_cmd::island_volume,
     island_cmd::island_open_coding,
     island_tools::island_media,
-    island_tools::island_files,
     island_tools::island_bandwidth,
     island_tools::island_clipboard_history,
     island_cmd::island_tray_apps,
@@ -106,7 +105,6 @@ register_commands![
     cleanup_cmd::scan_cleanup,
     cleanup_cmd::cancel_cleanup_scan,
     cleanup_cmd::cancel_cleanup,
-    cleanup_cmd::export_cleanup_scan,
     cleanup_cmd::clean_categories,
     cleanup_cmd::scan_large_files,
 ];

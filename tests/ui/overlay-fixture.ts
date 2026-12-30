@@ -10,26 +10,29 @@ export const overlayFixture = {
   clips: [1,2],
   clipPaused: false,
   clipActions: [] as string[],
-  trafficStopped: true,
+  trafficReads: 0,
+  trafficWarming: false,
   trafficDenied: false,
   reading: (temperature:number, memory:number, sampleAgeMs=0) => Promise.all([
     emit("stats:update",{cpu:{usagePercent:11},memory:{usedPercent:memory},network:{total:{bytesSentPerSec:3,bytesRecvPerSec:4}}}),
     emit("hw:update",{sampleAgeMs,cpu:{packageTempC:temperature,frequencyMhz:3300}}),
   ]),
   codingLinks: [] as string[],
-  codingNotice: () => emit("island:notice",{kind:"coding",source:"Codex",session:"task-110003",title:"完成",body:"可返回查看结果"}),
+  codingNotice: () => emit("island:notice",{kind:"coding",source:"Codex",session:"task-110003",title:"本轮回复已完成",body:"可返回查看结果"}),
   tasks: () => {
     const now = Date.now();
-    return emit("island:tasks", ["Codex","Claude Code","Codex","Gemini CLI"].map((source,i)=>({
+    return emit("island:tasks", ["Codex","Claude Code","Antigravity","Gemini CLI"].map((source,i)=>({
       source, id:"task-" + (110001+i), updated:now-10000, elapsed:85100+i*31400,
       state:["running","waiting","done","failed"][i],
       quotaAt:i===0 ? now-60000 : 0, quota:i===0 ? [{minutes:300,used:24,reset:now+7200000}] : [],
     })));
   },
   mediaActions: [] as string[],
-  playing: true,
-  drags: [] as string[][],
-  dropFiles: (paths:string[]) => emit("tauri://drag-drop", { paths }),
+  playing: false,
+  mediaAvailable: true,
+  mediaTitle: "晴空下的列车",
+  mediaCover: "",
+  canPrevious: false,
   volumeSteps: [] as number[],
   failPreference: false,
   preferences: (patch: Record<string, unknown>) => {
@@ -75,9 +78,9 @@ mockWindows(location.search === "?secondary" ? "overlay-screen-test" : "overlay"
 mockIPC((command, payload) => {
   switch (command) {
     case "island_bandwidth":
-      overlayFixture.trafficStopped = (payload as {stop:boolean}).stop;
-      if (overlayFixture.trafficDenied && !overlayFixture.trafficStopped) throw new Error("拒绝访问");
-      return overlayFixture.trafficStopped ? null : [
+      overlayFixture.trafficReads++;
+      if (overlayFixture.trafficDenied) throw new Error("拒绝访问");
+      return overlayFixture.trafficWarming ? null : [
         {pid:11,name:"上传.exe",uploadBytesPerSec:304502,downloadBytesPerSec:30},
         {pid:12,name:"下载.exe",uploadBytesPerSec:2300,downloadBytesPerSec:6321321},
         {pid:13,name:"非常长的程序名称用于验证省略显示.exe",uploadBytesPerSec:34123,downloadBytesPerSec:3121241},
@@ -99,16 +102,14 @@ mockIPC((command, payload) => {
     case "island_media": {
       const {source,action} = payload as {source:string;action:string};
       overlayFixture.mediaActions.push(action);
+      if (!overlayFixture.mediaAvailable || (action === "nowPlaying" && !source && !overlayFixture.playing)) {
+        return {sources:[], selected:"", playing:false};
+      }
       if (action === "toggle") overlayFixture.playing = !overlayFixture.playing;
       return {sources:["播放器 A","播放器 B"], selected:source || "播放器 A",
-        title:source === "播放器 B" ? "第二个音源" : "晴空下的列车", artist:"演示艺人",
+        title:source === "播放器 B" ? "第二个音源" : overlayFixture.mediaTitle, artist:"演示艺人",
         elapsed:73, duration:249, playing:overlayFixture.playing,
-        canToggle:true, canNext:true, canPrevious:false, cover:""};
-    }
-    case "island_files": {
-      const {paths, drag} = payload as {paths:string[]; drag:boolean};
-      if (drag) overlayFixture.drags.push(paths);
-      return paths.map(p => !p.includes("missing"));
+        canToggle:true, canNext:true, canPrevious:overlayFixture.canPrevious, cover:overlayFixture.mediaCover};
     }
     case "island_volume": {
       const {steps} = payload as {steps:number};

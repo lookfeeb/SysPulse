@@ -6,6 +6,7 @@ pub(super) type FileIdentity = (u64, u64);
 pub(super) struct DirectoryMeasureKey {
     pub(super) path: String,
     pub(super) min_age_days: Option<u32>,
+    pub(super) rule: FileRule,
 }
 
 #[derive(Default)]
@@ -45,7 +46,7 @@ pub(super) type DirectoryMeasureCell = Arc<DirectoryMeasureCellState>;
 pub(super) type SharedDirectoryMeasures =
     Arc<Mutex<std::collections::HashMap<DirectoryMeasureKey, DirectoryMeasureCell>>>;
 
-pub(super) static CLEANUP_STATE: AtomicU8 = AtomicU8::new(CleanupTaskKind::Idle as u8);
+static CLEANUP_STATE: Mutex<CleanupTaskKind> = Mutex::new(CleanupTaskKind::Idle);
 pub(super) static LAST_SCAN: OnceLock<Mutex<Option<CachedScan>>> = OnceLock::new();
 pub(super) static NEXT_SCAN_ID: AtomicU64 = AtomicU64::new(1);
 pub(super) static SCAN_CANCEL_REQUESTED: AtomicBool = AtomicBool::new(false);
@@ -374,37 +375,49 @@ pub(super) struct CleanupTaskGuard {
 
 impl CleanupTaskGuard {
     pub(super) fn acquire(kind: CleanupTaskKind) -> Result<Self, IpcError> {
-        CLEANUP_STATE
-            .compare_exchange(
-                CleanupTaskKind::Idle as u8,
-                kind as u8,
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            )
-            .map(|_| Self { kind })
-            .map_err(|current| {
-                crate::error::AppError::Invalid(format!(
-                    "cleanup task already in progress: {}",
-                    cleanup_state_name(current)
-                ))
-                .into()
-            })
+        let mut state = CLEANUP_STATE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *state != CleanupTaskKind::Idle {
+            return Err(crate::error::AppError::Invalid(format!(
+                "cleanup task already in progress: {:?}",
+                *state
+            ))
+            .into());
+        }
+        // Publish the task only after its cancellation flag is initialized.
+        match kind {
+            CleanupTaskKind::Scanning => SCAN_CANCEL_REQUESTED.store(false, Ordering::SeqCst),
+            CleanupTaskKind::Cleaning => CLEAN_CANCEL_REQUESTED.store(false, Ordering::SeqCst),
+            _ => {}
+        }
+        *state = kind;
+        Ok(Self { kind })
+    }
+
+    pub(super) fn cancel(kind: CleanupTaskKind) -> bool {
+        let state = CLEANUP_STATE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *state != kind {
+            return false;
+        }
+        match kind {
+            CleanupTaskKind::Scanning => SCAN_CANCEL_REQUESTED.store(true, Ordering::SeqCst),
+            CleanupTaskKind::Cleaning => CLEAN_CANCEL_REQUESTED.store(true, Ordering::SeqCst),
+            _ => return false,
+        }
+        true
     }
 }
 
 impl Drop for CleanupTaskGuard {
     fn drop(&mut self) {
-        let _ = self.kind;
-        CLEANUP_STATE.store(CleanupTaskKind::Idle as u8, Ordering::SeqCst);
-    }
-}
-
-pub(super) fn cleanup_state_name(value: u8) -> &'static str {
-    match value {
-        value if value == CleanupTaskKind::Scanning as u8 => "scanning",
-        value if value == CleanupTaskKind::Cleaning as u8 => "cleaning",
-        value if value == CleanupTaskKind::LargeScanning as u8 => "large-scanning",
-        _ => "idle",
+        let mut state = CLEANUP_STATE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        debug_assert_eq!(*state, self.kind);
+        *state = CleanupTaskKind::Idle;
     }
 }
 

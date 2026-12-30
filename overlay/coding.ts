@@ -1,6 +1,37 @@
 import { invoke } from "@tauri-apps/api/core";
 import "./coding.css";
 
+// Codex and Gemini CLI already include a background in the app icon.
+export const codingIcons = new Map([
+  ["Codex", { src: "/brands/codex.svg", fullTile: true }],
+  ["Claude Code", { src: "/brands/claude.svg", fullTile: false }],
+  ["Gemini CLI", { src: "/brands/geminicli.svg", fullTile: true }],
+  ["Antigravity", { src: "/brands/antigravity.svg", fullTile: false }],
+]);
+
+function taskTitle(task: CodingTask) {
+  const title = document.createElement("strong");
+  const icon = document.createElement("span");
+  icon.className = "coding-icon";
+  icon.setAttribute("aria-hidden", "true");
+  const brand = codingIcons.get(task.source);
+  if (brand) {
+    icon.classList.toggle("full-tile", brand.fullTile);
+    const image = document.createElement("img");
+    image.alt = "";
+    image.draggable = false;
+    image.onerror = () => image.remove();
+    image.src = brand.src;
+    icon.append(image);
+  }
+  const name = document.createElement("span");
+  name.textContent = task.source;
+  const suffix = " · " + task.id.slice(-6);
+  title.title = task.source + suffix;
+  title.append(icon, name, suffix);
+  return title;
+}
+
 const labels = {
   running:"运行中", waiting:"等待确认", done:"已完成", failed:"失败", stopped:"已中止", unknown:"未知",
 };
@@ -86,15 +117,13 @@ export function codingView(body: HTMLElement, getTasks:()=>CodingTask[], refit:(
       if (!row) {
         row = document.createElement("article");
         row.className = "coding-task";
-        const source = document.createElement("strong");
-        source.textContent = task.source + " · " + task.id.slice(-6);
         const badge = document.createElement("span");
         const clock = document.createElement("small");
         const quota = document.createElement("div");
         const open = document.createElement("button");
         open.textContent = "查看会话";
         open.onclick = () => void openCoding(open,task.source,task.id,close,refit);
-        row.append(source,badge,clock,open,quota);
+        row.append(taskTitle(task),badge,clock,open,quota);
         nodes.set(task.id,row);
       }
       row.dataset.state = state;

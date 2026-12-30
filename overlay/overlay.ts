@@ -305,6 +305,12 @@ async function createContextMenu(root: HTMLElement) {
 
 async function main() {
   const root = document.getElementById("root") as HTMLElement;
+  // Reject external drops so WebView2 never navigates away from the overlay.
+  window.addEventListener("dragover", event => {
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "none";
+  });
+  window.addEventListener("drop", event => event.preventDefault());
   root.addEventListener("pointerdown", () => {
     hoverSuppressed = true;
     syncTooltipRegions(root);

@@ -44,22 +44,90 @@
 }
 .compact #root:has([data-key=cpu-temp] .alert-value) .compact-strip [data-metric=cpu],
 .compact #root:has([data-key=mem] .alert-value) .compact-strip [data-metric=mem] { color: #fa632c; }
-body.island.compact:not(.expanded) #root.has-unread:not(.retracted) .ov-strip::after {
-  content: attr(data-unread);
-  min-width: 16px;
-  width: auto;
+/* The unread control participates in strip measurement and hit testing. */
+.compact:not(.vertical) .compact-strip:has(.unread-inbox) { padding: 0 10px 0 15px; }
+.compact.vertical .compact-strip:has(.unread-inbox) { padding: 9px 5px 6px; }
+.compact .unread-inbox {
+  --inbox-ink: #98d7ff;
+  --inbox-fill: #439aff30;
+  --inbox-hover: #439aff50;
+  --inbox-line: #ffffff30;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 36px;
+  width: 50px;
+  padding: 0 3px;
+  margin-left: 9px;
+  cursor: pointer;
+  border: none;
+  outline-offset: -3px;
+  border-radius: 15px;
+  color: var(--inbox-ink);
+  background: transparent;
+  font: 650 12px/1 "Segoe UI Variable Text", "Segoe UI", sans-serif;
+  font-variant-numeric: tabular-nums;
+  isolation: isolate;
+}
+.compact .unread-inbox::before, .compact .unread-inbox::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+}
+.compact .unread-inbox::before {
+  left: -5px;
+  width: 1px;
+  height: 14px;
+  background: var(--inbox-line);
+}
+.compact .unread-inbox::after {
+  inset: 6px 0;
+  border-radius: 16px;
+  background: var(--inbox-fill);
+}
+.compact .unread-inbox svg {
+  width: 16px;
   height: 16px;
-  padding-inline: 3px;
-  box-sizing: border-box;
-  color: white;
-  background: #d42f46;
-  box-shadow: 0 1px 3px #50152733;
-  border-radius: 10px;
-  font: 650 10px/16px "Segoe UI", sans-serif;
-  text-align: center;
-  right: 4px;
-  top: 3px;
-  pointer-events: none;
+  fill: currentColor;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  flex: none;
+}
+.compact .unread-number { font: inherit; }
+.compact.vertical .unread-inbox {
+  --inbox-ink: #075cbe;
+  --inbox-fill: #ffffffcf;
+  --inbox-hover: #fff;
+  --inbox-line: #285a9633;
+  width: 38px;
+  height: 34px;
+  padding: 0;
+  margin: 7px -1px 0;
+  gap: 2px;
+  font-size: 11px;
+}
+.compact.vertical .unread-inbox::before { left: 10px; width: 18px; top: -3px; height: 1px; }
+.compact.vertical .unread-inbox::after {
+  inset: 4px 0;
+  box-shadow: 0 1px 4px #1550881c;
+}
+.compact.vertical .unread-inbox svg { width: 14px; height: 14px; }
+.compact [data-unread="99+"] .unread-inbox { gap: 2px; font-size: 11px; }
+.compact.vertical [data-unread="99+"] .unread-inbox { gap: 1px; font-size: 10px; }
+.compact .unread-inbox:is(:hover, :focus-visible)::after { background: var(--inbox-hover); }
+.compact .unread-inbox:active::after { transform: scale(.94); }
+@media (prefers-reduced-motion: no-preference) {
+  .compact .unread-inbox::after { transition: background-color .16s, transform .14s; }
+  .compact .unread-inbox:hover svg { animation: ring-once .4s ease-out; transform-origin: 50% 20%; }
+  @keyframes ring-once {
+    25% { transform: rotate(13deg); }
+    55% { transform: rotate(-10deg); }
+    80% { transform: rotate(5deg); }
+  }
 }
 .compact .volume-feedback { z-index: 1; }
 
@@ -86,12 +154,47 @@ body.compact.vertical.expanded #root .island-panel {
   --accent: #075dbf;
 }
 body.compact.vertical.expanded #root .island-panel[data-view] { width: 304px; }
-.compact .island-panel[data-view=trends] {
+.compact .island-panel:is([data-view=trends], [data-view=inbox]) {
   border-radius: 20px;
   background: var(--glass);
   box-shadow: var(--edge);
   color: var(--ink);
 }
+.compact .island-panel[data-view=inbox] { padding: 8px; }
+.compact .inbox-heading, .compact .island-panel :is(.inbox-read, .inbox-all) {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.compact .inbox-heading { padding: 0 7px 4px 9px; }
+.compact .inbox-total {
+  color: var(--accent);
+  background: var(--chip);
+  font: 600 11px/17px "Segoe UI", sans-serif;
+  border-radius: 9px;
+  padding: 0 6px;
+}
+.compact .island-panel :is(.inbox-read, .inbox-all) {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--accent);
+  justify-content: center;
+  border-radius: 10px;
+  min-height: 28px;
+}
+.compact .island-panel .inbox-read { margin-left: auto; padding-inline: 7px; }
+.compact .island-panel .inbox-all { width: 100%; margin-top: 4px; background: var(--chip); }
+.compact .inbox-all svg { width: 12px; height: 12px; transform: rotate(180deg); }
+.compact .island-panel .inbox-entry {
+  display: block;
+  width: 100%;
+  border-radius: 12px;
+  padding: 8px 9px;
+}
+.compact .inbox-entry .notice-row { gap: 10px; }
+.compact .inbox-entry .notice-meta span { min-width: 0; }
+.compact .inbox-entry .notice-copy { line-height: 16px; }
+.compact .island-panel :is(.inbox-entry, .inbox-read, .inbox-all):hover { background: var(--hover); }
 .compact .island-panel .hover-notice {
   display: block;
   width: calc(100% - 20px);
@@ -302,23 +405,12 @@ body.compact.vertical.expanded #root .island-panel[data-view] { width: 304px; }
 .compact .island-tools button {
   display: grid;
   place-items: center;
-  position: relative;
   padding-block: 6px;
   background: transparent;
   box-shadow: none;
 }
 .compact .island-tools button:hover { background: var(--hover); color: var(--accent); }
 .compact .island-tools svg { width: 18px; height: 18px; }
-.compact .island-tools sup {
-  position: absolute;
-  top: 0;
-  right: 2px;
-  color: white;
-  background: #1266cb;
-  font-size: 10px;
-  border-radius: 7px;
-  padding: 0 4px;
-}
 @media (prefers-reduced-motion: no-preference) {
   .compact .compact-strip span, .compact #root:not(.returning) .app-pin {
     transition: transform .16s ease-out, color .16s, background-color .16s;

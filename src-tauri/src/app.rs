@@ -69,8 +69,10 @@ pub fn setup(app: &mut App) -> std::result::Result<(), Box<dyn std::error::Error
     {
         let app_handle = app.handle().clone();
         let mut cfg_rx = config.subscribe();
-        let mut prev_overlay = Some(config.snapshot().overlay);
+        let initial = config.snapshot().overlay;
         tauri::async_runtime::spawn(async move {
+            crate::ipc::commands::island_tools::configure(&initial);
+            let mut prev_overlay = Some(initial);
             while let Some(cfg) = recv_latest(&mut cfg_rx).await {
                 crate::ipc::commands::island_tools::configure(&cfg.overlay);
                 emit_config_changed(&app_handle, &cfg);

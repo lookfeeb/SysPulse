@@ -8,7 +8,6 @@ use tauri::{AppHandle, Manager};
 mod bandwidth;
 mod clipboard;
 mod media;
-mod shell;
 
 #[derive(Debug, Clone, serde::Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -40,21 +39,12 @@ pub(crate) fn configure(cfg: &OverlayConfig) {
     if !cfg.desktop || !cfg.clipboard_history {
         clipboard::reset();
     }
-    if !cfg.desktop || !cfg.bandwidth_monitor {
-        bandwidth::stop();
-    }
+    bandwidth::configure(cfg.desktop && cfg.bandwidth_monitor);
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn island_bandwidth(
-    app: AppHandle,
-    stop: bool,
-) -> Result<Option<Vec<BandwidthProcess>>, IpcError> {
-    if stop {
-        bandwidth::stop();
-        return Ok(None);
-    }
+pub async fn island_bandwidth(app: AppHandle) -> Result<Option<Vec<BandwidthProcess>>, IpcError> {
     if !desktop(&app)?.bandwidth_monitor {
         return Err(AppError::Invalid("带宽排行未开启".into()).into());
     }
@@ -108,37 +98,4 @@ pub async fn island_media(
             .await
             .map_err(AppError::Tauri)??,
     )
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn island_files(
-    app: AppHandle,
-    paths: Vec<String>,
-    drag: bool,
-) -> Result<Vec<bool>, IpcError> {
-    desktop(&app)?;
-    if paths.is_empty() || paths.len() > 32 {
-        return Err(AppError::Invalid("文件数超出范围".into()).into());
-    }
-    let (paths, status) = tauri::async_runtime::spawn_blocking(move || {
-        let status: Vec<_> = paths.iter().map(|p| shell::available(p)).collect();
-        (paths, status)
-    })
-    .await
-    .map_err(AppError::Tauri)?;
-    if drag && status.iter().all(|ok| *ok) {
-        let window = app
-            .get_webview_window(&super::window_cmd::active_overlay_label())
-            .ok_or_else(|| AppError::NotFound("灵动岛".into()))?;
-        let handle = window.hwnd().map_err(AppError::Tauri)?.0 as isize;
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        window
-            .run_on_main_thread(move || {
-                let _ = tx.send(shell::drag(handle, paths));
-            })
-            .map_err(AppError::Tauri)?;
-        rx.await.map_err(|_| AppError::Other("拖放中断".into()))??;
-    }
-    Ok(status)
 }

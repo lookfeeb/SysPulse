@@ -11,7 +11,7 @@ import {
   replaceProjectRoot,
   restoreSelectedCategories,
   scanButtonState,
-  selectedCleanupPaths,
+  cleanablePaths,
   setCategoriesCheckedState,
   togglePathState,
   validExcludedPaths,
@@ -53,6 +53,13 @@ describe("cleanup selection", () => {
     expect(normalizePathKey('"\\\\?\\C:\\Temp\\"')).toBe("c:\\temp");
     expect(normalizePathKey("\\\\?\\UNC\\server\\share\\Cache")).toBe("\\\\server\\share\\cache");
     expect(normalizePathKey("C:/Temp/cache/")).toBe("c:\\temp\\cache");
+  });
+
+  it("rejects drive and share roots without converting them to relative paths", () => {
+    const valid = ["C:/work", "//server/share/work"];
+    expect(normalizeProjectRoots(["C:/", "D:", "D:work", "../tmp", "//server/share/", ...valid])).toEqual(valid);
+    expect(replaceProjectRoot(valid, 0, "C:\\")).toEqual(valid);
+    expect(addProjectRoot(valid, "\\\\?\\D:\\")).toEqual(valid);
   });
 
   it("selecting one path does not select sibling paths", () => {
@@ -149,26 +156,25 @@ describe("cleanup selection", () => {
   });
 
   it("drives the merged scan and stop button state machine", () => {
-    expect(scanButtonState({ scanning: false, cancelRequested: false, cleaning: false, exporting: false }))
+    expect(scanButtonState({ scanning: false, cancelRequested: false, cleaning: false }))
       .toEqual({ action: "start", label: "开始扫描", danger: false, disabled: false });
-    expect(scanButtonState({ scanning: true, cancelRequested: false, cleaning: false, exporting: false }))
+    expect(scanButtonState({ scanning: true, cancelRequested: false, cleaning: false }))
       .toEqual({ action: "stop", label: "停止扫描", danger: true, disabled: false });
-    expect(scanButtonState({ scanning: true, cancelRequested: true, cleaning: false, exporting: false }))
+    expect(scanButtonState({ scanning: true, cancelRequested: true, cleaning: false }))
       .toEqual({ action: "wait", label: "正在停止", danger: true, disabled: true });
-    expect(scanButtonState({ scanning: false, cancelRequested: false, cleaning: true, exporting: false }).disabled)
+    expect(scanButtonState({ scanning: false, cancelRequested: false, cleaning: true }).disabled)
       .toBe(true);
   });
 
-  it("exports only checked category paths", () => {
+  it("includes only checked paths in the cleanup selection", () => {
     const first = path("C:\\cache\\one");
     const second = path("C:\\cache\\two");
     const selectedCategory = category("node-cache", "advanced", false, [first, second]);
     const unselectedCategory = category("rust-target", "advanced", false, [path("C:\\work\\target")]);
 
-    expect(selectedCleanupPaths(
-      [selectedCategory, unselectedCategory],
-      new Set([selectedCategory.id]),
-      new Set([normalizePathKey(second.path)]),
-    )).toEqual([{ categoryId: selectedCategory.id, path: first.path }]);
+    const selected = new Set([selectedCategory.id]);
+    const excluded = new Set([normalizePathKey(second.path)]);
+    expect(cleanablePaths(selectedCategory, selected, excluded)).toEqual([first]);
+    expect(cleanablePaths(unselectedCategory, selected, excluded)).toEqual([]);
   });
 });

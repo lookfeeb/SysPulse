@@ -2,6 +2,13 @@ import type { Notice } from "./noticePreferences";
 
 export const HISTORY_LIMIT = 100;
 export const UNDO_MS = 5000;
+const COMPLETION_WINDOW_MS = 5000;
+
+function completionKind(n: Notice) {
+  if (n.paired) return;
+  if (n.kind === "coding" && n.source === "Codex" && n.title === "本轮回复已完成") return "coding";
+  if (n.kind === "windows" && /^(ChatGPT|Codex)$/i.test(n.source) && n.title.trim() && n.body.trim()) return "windows";
+}
 export type Feed = "all" | "windows" | "coding";
 
 export function matchesFeed(n: Notice, feed: Feed, group?: Notice) {
@@ -15,6 +22,34 @@ export class NoticeHistory {
   items: Notice[] = [];
   private before?: Notice[];
   private deadline = 0;
+
+  isDuplicate(n: Notice) {
+    return n.kind === "windows" && this.items.some(item => {
+      const toast = item.paired?.windows ?? item;
+      return toast.kind === "windows" && n.at - toast.at < 2000 &&
+        toast.source === n.source && toast.title === n.title && toast.body === n.body;
+    });
+  }
+
+  // Windows normally supplies no session ID. Only pair a unique counterpart
+  // and keep its object identity for unread, active, queued and undo references.
+  mergeCompletion(n: Notice, canPair: (item: Notice) => boolean = () => true) {
+    const kind = completionKind(n);
+    if (!kind || !canPair(n)) return;
+    const candidates = this.items.filter(item =>
+      Math.abs(n.at - item.at) <= COMPLETION_WINDOW_MS &&
+      completionKind(item) === (kind === "coding" ? "windows" : "coding") &&
+      (!n.session || !item.session || n.session === item.session) && canPair(item));
+    if (candidates.length !== 1) return;
+    const item = candidates[0];
+    const coding = kind === "coding" ? n : { ...item };
+    const windows = kind === "windows" ? n : { ...item };
+    Object.assign(item, coding, {
+      at: item.at, title: windows.title, body: windows.body,
+      session: coding.session, paired: { coding, windows },
+    });
+    return item;
+  }
 
   push(n: Notice) {
     this.items.unshift(n);
@@ -51,9 +86,19 @@ export class NoticeHistory {
   }
 
   retain(allowed: (n: Notice) => boolean) {
-    this.items = this.items.filter(allowed);
+    const keep = (n: Notice) => {
+      if (n.paired) {
+        const { coding, windows } = n.paired;
+        if (!allowed(coding) || !allowed(windows)) {
+          const remaining = allowed(coding) ? coding : windows;
+          Object.assign(n, remaining, { session: remaining.session, paired: undefined });
+        }
+      }
+      return allowed(n);
+    };
+    this.items = this.items.filter(keep);
     if (!this.before) return;
-    this.before = this.before.filter(allowed);
+    this.before = this.before.filter(keep);
     if (!this.before.some(n => !this.items.includes(n))) this.forget();
   }
 }

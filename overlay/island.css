@@ -365,7 +365,7 @@ body.expanded .island-panel {
 [data-edge=right] .notice-surface { transform-origin: right; }
 .notice-surface.stacked { margin-bottom: 6px; }
 .notice-surface.stacked:has(.deep) { margin-bottom: 11px; }
-body.island:not(.expanded) #root.has-unread .ov-strip::after {
+body.island:not(.compact):not(.expanded) #root.has-unread .ov-strip::after {
   content: "";
   position: absolute;
   width: 6px;
@@ -376,7 +376,7 @@ body.island:not(.expanded) #root.has-unread .ov-strip::after {
   background: #77dfff;
   box-shadow: 0 0 7px #56c9ffb3;
 }
-body.island.vertical:not(.expanded) #root.has-unread .ov-strip::after {
+body.island.vertical:not(.compact):not(.expanded) #root.has-unread .ov-strip::after {
   right: calc(50% - 3px);
   bottom: 5px;
 }

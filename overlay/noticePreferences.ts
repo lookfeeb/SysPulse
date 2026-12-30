@@ -3,6 +3,7 @@ import type { OverlayConfig } from "@/bindings";
 
 export interface Notice {
   session?: string;
+  paired?: { coding: Notice; windows: Notice };
   kind: "windows" | "coding" | "preview" | "local";
   source: string;
   title: string;
@@ -19,7 +20,8 @@ export function sourceKey(n: Notice) {
 }
 
 export function showBanner(n: Notice, cfg: OverlayConfig) {
-  return n.kind === "preview" || !(isQuiet(cfg) || cfg.mutedSources?.includes(sourceKey(n)));
+  return n.kind === "preview" || !(isQuiet(cfg) || cfg.mutedSources?.includes(sourceKey(n))
+    || (n.paired && cfg.mutedSources?.includes(sourceKey(n.paired.windows))));
 }
 
 // Only offer a shortcut to a unique, already pinned application. Never

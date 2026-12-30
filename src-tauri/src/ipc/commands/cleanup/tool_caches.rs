@@ -13,8 +13,10 @@ pub(super) fn scan_rust_targets(discovered_targets: &[PathBuf]) -> Option<Cleanu
     }
     if let Ok(target_dir) = std::env::var("CARGO_TARGET_DIR") {
         let target_dir = PathBuf::from(target_dir);
-        if is_rust_target_artifact_dir(&target_dir) {
-            push_cache_dir(&mut targets, target_dir);
+        if let Some(target) =
+            safe_cleanup_root(&target_dir).filter(|target| is_rust_target_artifact_dir(target))
+        {
+            push_cache_dir(&mut targets, target);
         }
     }
     if let Some(home) = dirs::home_dir() {
@@ -77,7 +79,14 @@ pub(super) fn cargo_target_dir_from_config(config_path: &Path) -> Option<PathBuf
     } else {
         base_dir.join(path)
     };
-    let resolved = safe_cleanup_root(&resolved).unwrap_or(resolved);
+    let resolved = safe_cleanup_root(&resolved)?;
+    let base = std::fs::canonicalize(base_dir).ok()?;
+    if path_is_within_key(
+        &normalize_path_key(&base.to_string_lossy()),
+        &normalize_path_key(&resolved.to_string_lossy()),
+    ) {
+        return None;
+    }
     is_rust_target_artifact_dir(&resolved).then_some(resolved)
 }
 
@@ -131,44 +140,12 @@ pub(super) fn scan_node_cache() -> Option<CleanupCategory> {
     // 注意：pnpm-store 是内容寻址存储，所有项目硬链接于此，不是缓存垃圾，不清理
     deduplicate_paths(&mut dirs_to_scan);
 
-    if dirs_to_scan.is_empty() {
-        return None;
-    }
-
-    let mut size = 0u64;
-    let mut count = 0u64;
-    let mut paths = Vec::new();
-    for d in &dirs_to_scan {
-        let (s, c) = dir_size(d);
-        if s > 0 {
-            size += s;
-            count += c;
-            paths.push(PathDetail {
-                path: d.to_string_lossy().to_string(),
-                size_bytes: s,
-                file_count: c,
-                matched_rule: programming_matched_rule("node-cache", d).to_string(),
-                source: programming_path_source("node-cache", d).to_string(),
-                ..path_detail_identity(d)
-            });
-        }
-    }
-
-    if size == 0 {
-        return None;
-    }
-
-    Some(CleanupCategory {
-        id: "node-cache".to_string(),
-        name: "Node.js 缓存".to_string(),
-        description: "npm / Yarn / Bun 下载缓存（保留 pnpm 内容寻址存储）".to_string(),
-        size_bytes: size,
-        file_count: count,
-        paths,
-        risk_level: cleanup_policy("node-cache").risk,
-        default_selected: cleanup_policy("node-cache").default_selected,
-        min_age_days: cleanup_policy("node-cache").min_age_days,
-    })
+    scan_existing_dirs_category(
+        "node-cache",
+        "Node.js 缓存",
+        "npm 内容缓存、索引与日志，Yarn / Bun 下载缓存（保留 pnpm 内容寻址存储）",
+        dirs_to_scan,
+    )
 }
 
 pub(super) fn scan_python_cache(project_cache_dirs: &[PathBuf]) -> Option<CleanupCategory> {
@@ -300,42 +277,13 @@ pub(super) fn scan_go_cache() -> Option<CleanupCategory> {
     let go_cache = command_output_path("go", &["env", "GOCACHE"])
         .or_else(|| dirs::data_local_dir().map(|p| p.join("go-build")));
 
-    let mut size = 0u64;
-    let mut count = 0u64;
-    let mut paths = Vec::new();
-    if let Some(d) = &go_cache {
-        if d.exists() {
-            let (s, c) = dir_size(d);
-            if s > 0 {
-                size += s;
-                count += c;
-                paths.push(PathDetail {
-                    path: d.to_string_lossy().to_string(),
-                    size_bytes: s,
-                    file_count: c,
-                    matched_rule: programming_matched_rule("go-cache", d).to_string(),
-                    source: programming_path_source("go-cache", d).to_string(),
-                    ..path_detail_identity(d)
-                });
-            }
-        }
-    }
-
-    if size == 0 {
-        return None;
-    }
-
-    Some(CleanupCategory {
-        id: "go-cache".to_string(),
-        name: "Go 缓存".to_string(),
-        description: "Go 编译缓存（go-build）".to_string(),
-        size_bytes: size,
-        file_count: count,
-        paths,
-        risk_level: cleanup_policy("go-cache").risk,
-        default_selected: cleanup_policy("go-cache").default_selected,
-        min_age_days: cleanup_policy("go-cache").min_age_days,
-    })
+    let root = go_cache.filter(|root| root.is_absolute() && !is_volume_root(root))?;
+    scan_existing_dirs_category(
+        "go-cache",
+        "Go 缓存",
+        "Go 编译缓存（仅匹配哈希分桶下的编译记录和数据文件）",
+        vec![root],
+    )
 }
 
 pub(super) fn command_output_path(command: &str, args: &[&str]) -> Option<PathBuf> {

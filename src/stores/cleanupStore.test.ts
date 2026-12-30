@@ -29,6 +29,41 @@ describe("cleanup application task lifetime", () => {
     useCleanupStore.setState(useCleanupStore.getInitialState());
   });
 
+  it("stops during event setup without submitting either native task", async () => {
+    const scanning = useCleanupStore.getState().startScan([]);
+    await useCleanupStore.getState().cancelScan();
+    await scanning;
+    expect(api.scanCleanup).not.toHaveBeenCalled();
+    expect(api.cancelCleanupScan).not.toHaveBeenCalled();
+    useCleanupStore.setState({ scan: scan() });
+    const cleaning = useCleanupStore.getState().clean(args);
+    await useCleanupStore.getState().cancelScan();
+    await cleaning;
+    expect(api.cleanCategories).not.toHaveBeenCalled();
+    expect(api.cancelCleanup).not.toHaveBeenCalled();
+    expect(useCleanupStore.getState()).toMatchObject({ phase: "idle", consumed: false, cleanProgress: null });
+  });
+
+  it("retries when the worker has not yet received the start command", async () => {
+    const request = deferred<ScanResult>();
+    api.scanCleanup.mockReturnValueOnce(request.promise);
+    api.cancelCleanupScan.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const running = useCleanupStore.getState().startScan([]);
+    await vi.waitFor(() => expect(api.scanCleanup).toHaveBeenCalledOnce());
+    await useCleanupStore.getState().cancelScan();
+    expect(api.cancelCleanupScan).toHaveBeenCalledTimes(2);
+    request.resolve({ ...scan(), cancelled: true });
+    await running;
+  });
+
+  it("warns about skipped paths and scan errors even when traversal finished", async () => {
+    for (const patch of [{ skippedPaths: 1 }, { warnings: ["拒绝访问"] }]) {
+      api.scanCleanup.mockResolvedValueOnce({ ...scan(), ...patch });
+      await useCleanupStore.getState().startScan([]);
+      expect(useCleanupStore.getState().notice?.type).toBe("warning");
+    }
+  });
+
   it("continues scanning without page subscribers and exposes progress/results on return", async () => {
     const request = deferred<ScanResult>();
     api.scanCleanup.mockReturnValue(request.promise);
@@ -115,7 +150,7 @@ describe("cleanup application task lifetime", () => {
     api.cleanCategories.mockRejectedValue(new Error("cleanup failed"));
     useCleanupStore.setState({ scan: scan() });
     await useCleanupStore.getState().clean(args);
-    expect(useCleanupStore.getState()).toMatchObject({ phase: "idle", consumed: true, cleanProgress: null });
+    expect(useCleanupStore.getState()).toMatchObject({ phase: "idle", consumed: true, cleanProgress: null, cleanError: "cleanup failed" });
     await useCleanupStore.getState().clean(args);
     expect(api.cleanCategories).toHaveBeenCalledOnce();
   });

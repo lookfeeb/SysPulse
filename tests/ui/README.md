@@ -100,7 +100,9 @@ CPU 温度应为 62°C，缺失占用显示未知；等待 6 秒后读数标记�
 
 在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkCodingTasks()`，用模拟事件验证三边编程面板、同工具多会话、跳转标识、额度和关闭清理。主窗口隔离页的 `sessionFixture.jump(source, sessionId)` 可验证资料库精确匹配和回退。
 
-在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkIslandTools()`，检查三边媒体图标、切换会话、停止轮询、文件去重和路径方向、批量拖出及工具栏入口。使用模拟接口，不运行程序或改动文件。
+在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkMiniPlayer()`，模拟三边应用面板播放、暂停恢复、切歌、长标题、通知刷新、打开完整播放器、结束收起和停止轮询。
+
+在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkIslandTools()`，检查三边媒体图标、切换会话、停止轮询、外部文件拖入不影响当前面板及工具栏入口。使用模拟接口，不运行程序或改动文件。
 
 在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkIslandControls()`，检查三边悬停曲线、跨面板间隙、通知抢占、滚轮和中键。测试通过模拟接口记录音量操作，不改变系统音量。
 
@@ -126,7 +128,7 @@ CPU 温度应为 62°C，缺失占用显示未知；等待 6 秒后读数标记�
 
 微信已启动且图标在任务栏可见时，可单独运行 `cargo test --manifest-path src-tauri/Cargo.toml --locked --lib live_weixin_visible_icon -- --ignored --test-threads=1 --nocapture`。它会读取高清图标、检查拖动起点、请求右键菜单并打开微信检查窗口响应，不修改固定列表。托盘的隐藏和恢复另用 `live_tray_hide_and_restore` 测试临时的 GUID 和 UID 图标。
 
-在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkEfficiency()`，用模拟数据检查三边告警与恢复、带宽权限失败和重试、长名称和收发顺序、剪贴板授权、暂停和清理、收起后的倒计时以及模拟系统唤醒。测试不访问系统剪贴板。进程流量实机探针可在有 ETW 系统跟踪权限的终端运行 `cargo test --manifest-path src-tauri/Cargo.toml --locked --lib island_tools::bandwidth::tests::live_traffic -- --ignored --nocapture --test-threads=1`，只发送本机 UDP 测试数据。
+在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkEfficiency()`，用模拟数据检查三边告警与恢复、带宽权限失败和重试、首次采样、每秒刷新、切换后立即回显、关闭开关、长名称和收发顺序、剪贴板授权、暂停和清理、收起后的倒计时以及模拟系统唤醒。测试不访问系统剪贴板。进程流量实机探针可在有 ETW 系统跟踪权限的终端运行 `cargo test --manifest-path src-tauri/Cargo.toml --locked --lib island_tools::bandwidth::tests::live_traffic -- --ignored --nocapture --test-threads=1`，只发送本机 UDP 测试数据。
 
 ### 交互与场景
 

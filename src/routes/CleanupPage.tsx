@@ -9,13 +9,22 @@ import ProjectRootsModal from "./cleanup/ProjectRootsModal";
 import { useCleanupModel } from "./cleanup/useCleanupModel";
 export default function CleanupPage() {
     const model = useCleanupModel();
-    const { lastCleanResult } = model;
+    const { lastCleanResult, cleanError } = model;
     const { Text, canClean, categories, categoryColumns, categoryRows, cleanProgress, cleaning, cleanupCache, compactNumber, heroScanDetail, heroScanState, onClean, onScanButton, openDetail, progressMeta, projectRoots, scanButton, scanIncomplete, scanProgress, scanning, selectedAdvanced, selectedCaution, selectedFiles, selectedPathCount, setProjectManagerOpen, totalPathCount, totalSelected } = model;
     const totalSize = cleanupCache?.totalSizeBytes ?? 0;
     const selectedPercent = totalSize > 0 ? Math.min(100, totalSelected / totalSize * 100) : 0;
     return (<div className="cleanup-page">
+      {cleanError && <Alert type="error" showIcon title="清理失败，请重新扫描" description={cleanError} />}
       {scanIncomplete && (<Alert type="warning" showIcon title="扫描结果不完整" description="请重新完成扫描后再清理。" />)}
 
+      {cleanupCache && (cleanupCache.skippedPaths > 0 || cleanupCache.warnings.length > 0) && (
+        <Alert type="warning" showIcon title={cleanupCache.skippedPaths
+          ? "扫描跳过 " + compactNumber(cleanupCache.skippedPaths) + " 项" : "扫描提示"}
+          description={cleanupCache.warnings.length > 0 && <details className="cleanup-warnings">
+            <summary>查看原因（{cleanupCache.warnings.length} 条）</summary>
+            <ul>{cleanupCache.warnings.map((warning, i) => <li key={i}>{warning}</li>)}</ul>
+          </details>} />
+      )}
       <section className="cleanup-overview" aria-label="磁盘清理概览">
         <header className="cleanup-overview-header">
           <div className="cleanup-overview-title"><span><DatabaseOutlined /></span><div><h1>磁盘清理</h1><p>检查缓存与临时文件，释放磁盘空间</p></div></div>
@@ -39,7 +48,7 @@ export default function CleanupPage() {
             <div className="cleanup-scan-state" aria-live="polite"><span className={`cleanup-state-dot${scanning || cleaning ? " is-busy" : scanIncomplete ? " is-warning" : ""}`} /><strong>{cleaning ? "清理进行中" : scanning ? "扫描进行中" : cleanupCache ? "扫描快照" : lastCleanResult ? "清理已结束" : "准备就绪"}</strong><span>{scanning || cleaning ? "后台运行中" : cleanupCache ? heroScanState : lastCleanResult ? "可重新扫描" : "等待首次扫描"}</span></div>
             <p className="cleanup-scan-description" title={heroScanDetail}>{scanning || cleaning ? heroScanDetail : "扫描与清理可在后台继续，切换页面不会中断。"}</p>
             <div className="cleanup-scan-metrics"><span><b>{compactNumber(scanning ? scanProgress?.scannedPaths ?? 0 : cleanupCache?.scannedPaths ?? 0)}</b> 已检查项</span><span><b>{cleanupCache ? `${(cleanupCache.durationMs / 1000).toFixed(1)} s` : "—"}</b> 扫描用时</span></div>
-            <Button className="cleanup-scan-button" type="primary" danger={scanButton.danger} icon={scanning || cleaning ? <StopOutlined /> : <ScanOutlined />} disabled={scanButton.disabled} onClick={onScanButton}>{scanButton.label}</Button>
+            <Button className="cleanup-scan-button" type="primary" danger={scanButton.danger} icon={scanning || cleaning ? <StopOutlined /> : <ScanOutlined />} disabled={scanButton.disabled} onClick={onScanButton}>{cleanError ? "重新扫描" : scanButton.label}</Button>
           </div>
         </div>
       </section>

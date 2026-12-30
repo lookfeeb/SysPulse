@@ -54,6 +54,21 @@ fn progress(position: f64, duration: f64, since: f64, rate: f64) -> f64 {
     (position + since.max(0.) * rate).clamp(0., duration.max(0.))
 }
 
+// A paused browser tab must not displace the player that is actually playing.
+// Keep a paused session only if the island previously showed it playing.
+fn preview_index(
+    states: &[Option<Status>],
+    preferred: Option<usize>,
+    current: Option<usize>,
+) -> Option<usize> {
+    let playing = |i: &usize| states[*i] == Some(Status::Playing);
+    preferred
+        .filter(playing)
+        .or_else(|| current.filter(playing))
+        .or_else(|| states.iter().position(|s| *s == Some(Status::Playing)))
+        .or_else(|| preferred.filter(|&i| states[i] == Some(Status::Paused)))
+}
+
 pub(super) fn read(source: String, action: String, previous: Vec<String>) -> Result<IslandMedia> {
     struct Apartment;
     impl Drop for Apartment {
@@ -82,18 +97,35 @@ pub(super) fn read(source: String, action: String, previous: Vec<String>) -> Res
         list.push(session);
     }
     let found = result.sources.iter().position(|s| s == &source);
-    if action != "read" && found.is_none() {
+    let preview = action == "nowPlaying";
+    let control = action != "read" && !preview;
+    if control && found.is_none() {
         return Err(AppError::NotFound("媒体会话已结束".into()));
     }
     if list.is_empty() {
         return Ok(result);
     }
-    let index = found
-        .or_else(|| {
-            let current = manager.GetCurrentSession().ok()?;
-            list.iter().position(|s| *s == current)
-        })
-        .unwrap_or(0);
+    let current = || {
+        let current = manager.GetCurrentSession().ok()?;
+        list.iter().position(|s| *s == current)
+    };
+    let index = if preview {
+        let states: Vec<_> = list
+            .iter()
+            .map(|session| {
+                session
+                    .GetPlaybackInfo()
+                    .and_then(|info| info.PlaybackStatus())
+                    .ok()
+            })
+            .collect();
+        let Some(index) = preview_index(&states, found, current()) else {
+            return Ok(result);
+        };
+        index
+    } else {
+        found.or_else(current).unwrap_or(0)
+    };
     result.selected = result.sources[index].clone();
     let session = &list[index];
     let info = session.GetPlaybackInfo()?;
@@ -108,7 +140,7 @@ pub(super) fn read(source: String, action: String, previous: Vec<String>) -> Res
         } else {
             controls.IsPlayEnabled()?
         };
-    if action != "read" {
+    if control {
         let accepted = match action.as_str() {
             "next" if result.can_next => session.TrySkipNextAsync()?.get()?,
             "previous" if result.can_previous => session.TrySkipPreviousAsync()?.get()?,
@@ -135,6 +167,9 @@ pub(super) fn read(source: String, action: String, previous: Vec<String>) -> Res
             result.cover = Some(artwork(&props).unwrap_or_default());
         }
     }
+    if preview {
+        return Ok(result);
+    }
     if let Ok(t) = session.GetTimelineProperties() {
         let start = t.StartTime()?.Duration as f64;
         result.duration = ((t.EndTime()?.Duration as f64 - start) / 1e7).max(0.);
@@ -155,6 +190,22 @@ pub(super) fn read(source: String, action: String, previous: Vec<String>) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preview_follows_playback_and_allows_resume_only_for_known_sessions() {
+        let playing = Some(Status::Playing);
+        let paused = Some(Status::Paused);
+        let stopped = Some(Status::Stopped);
+        assert_eq!(preview_index(&[paused], None, Some(0)), None);
+        assert_eq!(preview_index(&[paused], Some(0), None), Some(0));
+        assert_eq!(preview_index(&[stopped, None], Some(0), Some(1)), None);
+        assert_eq!(preview_index(&[paused, playing], Some(0), Some(0)), Some(1));
+        assert_eq!(preview_index(&[playing, playing], None, Some(1)), Some(1));
+        assert_eq!(
+            preview_index(&[playing, playing], Some(0), Some(1)),
+            Some(0)
+        );
+    }
+
     #[test]
     fn timeline_bounds_and_rates() {
         assert_eq!(progress(2., 10., 3., 1.5), 6.5);

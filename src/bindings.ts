@@ -119,11 +119,8 @@ async islandOpenCoding(source: string, id: string, onlyTool: boolean) : Promise<
 async islandMedia(source: string, action: string, previous: string[]) : Promise<IslandMedia> {
     return await TAURI_INVOKE("island_media", { source, action, previous });
 },
-async islandFiles(paths: string[], drag: boolean) : Promise<boolean[]> {
-    return await TAURI_INVOKE("island_files", { paths, drag });
-},
-async islandBandwidth(stop: boolean) : Promise<BandwidthProcess[] | null> {
-    return await TAURI_INVOKE("island_bandwidth", { stop });
+async islandBandwidth() : Promise<BandwidthProcess[] | null> {
+    return await TAURI_INVOKE("island_bandwidth");
 },
 async islandClipboardHistory(action: string, id: number | null) : Promise<ClipboardPage> {
     return await TAURI_INVOKE("island_clipboard_history", { action, id });
@@ -203,9 +200,6 @@ async cancelCleanupScan() : Promise<boolean> {
 async cancelCleanup() : Promise<boolean> {
     return await TAURI_INVOKE("cancel_cleanup");
 },
-async exportCleanupScan(args: ExportCleanupArgs) : Promise<ExportCleanupResult> {
-    return await TAURI_INVOKE("export_cleanup_scan", { args });
-},
 async cleanCategories(args: CleanArgs) : Promise<CleanResult> {
     return await TAURI_INVOKE("clean_categories", { args });
 },
@@ -258,8 +252,6 @@ export type CpuSnapshot = { usagePercent: number; perCore: number[] | null; mode
 export type DailyTraffic = { date: string; iface: string | null; bytesRecv: number; bytesSent: number }
 export type DiskHw = { index: number; model: string; bus: string; tempC: number | null; health: string; readBytesPerSec: number | null; writeBytesPerSec: number | null; totalBytes: number; usedBytes: number | null; identifier: string }
 export type ExportArgs = { query: HistoryQuery; path: string }
-export type ExportCleanupArgs = { scanId: string; path: string; selectedCategoryIds: string[]; excludedPaths: string[] }
-export type ExportCleanupResult = { savedTo: string; records: number }
 export type ExportResult = { savedTo: string; rows: number }
 export type FanControlEntry = { fanId: string; mode: FanControlMode; manualPwm: number; curve: FanCurvePoint[]; lastWrittenPwm: number | null; writeFailures: number }
 export type FanControlMode = "bios" | "manual" | "curve"

@@ -203,7 +203,7 @@ export async function checkEfficiency() {
       if (document.querySelector(".alert-value")) throw new Error("Alert recovery failed");
       await fixture.island(false);
       await fixture.island(true,edge);
-      fixture.clips = [1,2];
+      fixture.clips = Array.from({length:15},(_,i) => i + 1);
       fixture.clipActions.length = 0;
       await fixture.input("toggle");
       click(".tool-efficiency");
@@ -211,21 +211,33 @@ export async function checkEfficiency() {
       if (fixture.clipActions.length || !find(".efficiency-content").textContent?.includes("设置")) throw new Error("Opt-in violated");
       await fixture.preferences({clipboardHistory:true,bandwidthMonitor:true});
       await wait();
+      const clips = find(".clip-list");
+      const width = clips.clientWidth;
+      clips.scrollTop = 48;
+      await wait(100);
+      if (!clips.scrollTop || !clips.classList.contains("scrolling") || clips.clientWidth !== width) {
+        throw new Error("Clipboard scrollbar did not track scrolling");
+      }
+      fixture.clips = [1,2];
       click(".clip-copy");
       await wait();
-      click(".clipboard-pane .file-bar button");
+      if (clips.scrollHeight > clips.clientHeight || clips.offsetWidth !== clips.clientWidth) {
+        throw new Error("Short clipboard list retained scrollbar");
+      }
+      click(".clipboard-pane .clip-bar button");
       await wait();
       if (!fixture.clipPaused || !fixture.clipActions.includes("copy")) throw new Error("Clipboard actions failed");
       const count = fixture.clipActions.length;
       await wait(810);
       if (fixture.clipActions.length !== count) throw new Error("Polling while paused");
+      if (clips.classList.contains("scrolling")) throw new Error("Clipboard thumb did not auto-hide");
       click(".clip-list .island-control");
       await wait();
       if (document.querySelectorAll(".clip-copy").length !== 1) throw new Error("Delete failed");
-      click(".clipboard-pane .file-bar button:last-child");
+      click(".clipboard-pane .clip-bar button:last-child");
       await wait();
       if (document.querySelector(".clip-copy")) throw new Error("Clear failed");
-      click(".clipboard-pane .file-bar button");
+      click(".clipboard-pane .clip-bar button");
       await wait();
       fixture.trafficDenied = true;
       click("[data-tab=bandwidth]");
@@ -238,9 +250,34 @@ export async function checkEfficiency() {
       click(".traffic-switch button:last-child");
       if (!find(".bandwidth-row").textContent?.includes("上传.exe")) throw new Error("Upload order");
       if (find(".tools-card").scrollWidth > find(".tools-card").clientWidth) throw new Error("Overflow " + edge);
+      const reads = fixture.trafficReads;
+      await fixture.preferences({wheelVolume:true});
+      click("[data-tab=bandwidth]");
+      if (fixture.trafficReads !== reads || !find(".bandwidth-row").textContent?.includes("上传.exe")) {
+        throw new Error("Unrelated settings reset the bandwidth tab");
+      }
+      await wait(1100);
+      if (fixture.trafficReads !== reads + 1 || !find(".bandwidth-row").textContent?.includes("上传.exe")) {
+        throw new Error("Expected one-second refresh with upload selected");
+      }
       click("[data-tab=timer]");
+      const hiddenReads = fixture.trafficReads;
+      await wait(1100);
+      if (fixture.trafficReads !== hiddenReads) throw new Error("Traffic polling while hidden");
+      click("[data-tab=bandwidth]");
       await wait();
-      if (!fixture.trafficStopped) throw new Error("Traffic collector still active");
+      if (!find(".bandwidth-row").textContent?.includes("下载.exe")) throw new Error("Snapshot not shown on reopen");
+      await fixture.preferences({bandwidthMonitor:false});
+      await wait();
+      if (document.querySelector(".bandwidth-row")) throw new Error("Traffic visible after disable");
+      fixture.trafficWarming = true;
+      await fixture.preferences({bandwidthMonitor:true});
+      await wait();
+      if (!find(".efficiency-content").textContent?.includes("首秒")) throw new Error("Missing cold start");
+      fixture.trafficWarming = false;
+      await wait(260);
+      find(".bandwidth-row");
+      click("[data-tab=timer]");
       const preset = find(".timer-preset") as HTMLSelectElement;
       preset.value = "1";
       preset.dispatchEvent(new Event("change"));
@@ -264,6 +301,7 @@ export async function checkEfficiency() {
     }
   } finally {
     fixture.trafficDenied = false;
+    fixture.trafficWarming = false;
     Date.now = now;
     await fixture.island(false);
   }
@@ -287,14 +325,36 @@ export async function checkCodingTasks() {
         !cards[1].textContent?.includes("等待确认") || cards[0].scrollWidth > cards[0].clientWidth) {
         throw new Error("Coding state or layout " + edge);
       }
+      const brands = ["codex", "claude", "antigravity", "geminicli"];
+      for (const [index, card] of cards.entries()) {
+        const img = card.querySelector<HTMLImageElement>(".coding-icon img");
+        if (!img || img.getAttribute("src") !== "/brands/" + brands[index] + ".svg" || img.draggable) {
+          throw new Error("Wrong task icon " + brands[index]);
+        }
+        await img.decode();
+        if (img.width < 16 || card.scrollWidth > card.clientWidth) throw new Error("Task layout " + edge);
+      }
+      const icon = cards[0].querySelector(".coding-icon")!;
+      icon.querySelector("img")!.dispatchEvent(new Event("error"));
+      if (icon.children.length || getComputedStyle(icon, "::before").content === "none") {
+        throw new Error("Missing task icon fallback");
+      }
       click(".coding-task button");
       await wait(70);
       if (fixture.codingLinks.at(-1) !== "task-110001" || document.querySelector(".tools-card")) {
         throw new Error("Session link failed");
       }
       await fixture.input("toggle");
+      const toast = () => fixture.notify("会话标题", "windows", "ChatGPT", "测试回复正文");
+      if (edge === "left") await toast();
       await fixture.codingNotice();
+      if (edge !== "left") await toast();
+      await toast();
       click(".open-history");
+      const notices = document.querySelectorAll(".recent-list .notice-row");
+      if (notices.length !== 1 || !notices[0].querySelector(".notice-done") ||
+          !notices[0].querySelector('.notice-mark img[src="/brands/codex.svg"]') ||
+          !notices[0].textContent?.includes("测试回复正文")) throw new Error("Completion merge failed " + edge);
       click(".notice-details");
       click(".notice-launch");
       await wait(70);
@@ -314,7 +374,87 @@ export async function checkCodingTasks() {
   return result;
 }
 
-/** Simulated sessions and files, never launches local programs. */
+/** Exercise the app-card player with simulated Windows media sessions. */
+export async function checkMiniPlayer() {
+  const wait = (ms:number) => new Promise(resolve => setTimeout(resolve,ms));
+  const click = (selector:string) => document.querySelector<HTMLButtonElement>(selector)!.click();
+  const visible = () => document.querySelector<HTMLElement>(".mini-player:not([hidden])");
+  const results = [];
+  const title = fixture.mediaTitle;
+  const cover = fixture.mediaCover;
+  try {
+    for (const edge of ["top","left","right"]) {
+      fixture.playing = false;
+      fixture.mediaAvailable = true;
+      fixture.canPrevious = false;
+      fixture.mediaTitle = title.repeat(10);
+      fixture.mediaCover = "/brands/codex.svg";
+      await fixture.island(true, edge);
+      await fixture.preferences({islandStyle:"adaptive"});
+      await fixture.input("toggle");
+      await wait(80);
+      const initial = document.querySelector<HTMLElement>(".app-card")!.offsetHeight;
+      if (visible() || document.querySelector<HTMLElement>(".apps-music")!.offsetHeight) {
+        throw new Error("Unplayed session occupied app space");
+      }
+      fixture.playing = true;
+      await wait(1650);
+      const mini = visible();
+      if (!mini || mini.scrollWidth > mini.clientWidth || !mini.querySelector(".player-track") ||
+          !mini.querySelector("button[data-icon=previous]:disabled") ||
+          !mini.querySelector("button[data-icon=pause]") || mini.querySelector(".player-source")) {
+        throw new Error("Mini player layout or capabilities " + edge);
+      }
+      if (!mini.querySelector(".player-cover img")) throw new Error("Missing track cover");
+      await fixture.notify("播放中收到通知");
+      if (mini !== visible()) throw new Error("Notification restarted player");
+      click(".mini-player .player-toggle"); // A second click during the request should be ignored.
+      click(".mini-player .player-toggle");
+      await wait(350);
+      if (!visible()?.querySelector("button[data-icon=play]")) throw new Error("Cannot resume paused session");
+      fixture.canPrevious = true;
+      click(".mini-player .player-toggle");
+      await wait(350);
+      if (!fixture.playing) throw new Error("Resume failed");
+      fixture.mediaCover = "";
+      fixture.mediaTitle = "下一首";
+      for (const icon of ["next","previous"]) {
+        click(".mini-player [data-icon=" + icon + "]");
+        if (fixture.mediaActions.at(-1) !== icon) throw new Error("Transport action " + icon);
+        await wait(340);
+      }
+      if (mini.querySelector(".player-cover img") || mini.querySelector("strong")?.textContent !== "下一首") {
+        throw new Error("Stale track metadata");
+      }
+      click(".mini-player .player-track");
+      await wait(70);
+      if (visible() || !document.querySelector(".tools-card .player-time")) throw new Error("Full player link");
+      click(".tools-card header button");
+      await wait(70);
+      if (!visible()) throw new Error("No controls after returning");
+      fixture.mediaAvailable = false;
+      await wait(1230);
+      if (visible() || document.querySelector<HTMLElement>(".app-card")!.offsetHeight !== initial) {
+        throw new Error("Player did not collapse on session end");
+      }
+      click(".open-history");
+      const calls = fixture.mediaActions.length;
+      await wait(1600);
+      if (fixture.mediaActions.length !== calls) throw new Error("Media polling in history");
+      await fixture.island(false);
+      results.push(edge);
+    }
+  } finally {
+    fixture.playing = fixture.canPrevious = false;
+    fixture.mediaAvailable = true;
+    fixture.mediaTitle = title;
+    fixture.mediaCover = cover;
+    await fixture.island(false);
+  }
+  return results;
+}
+
+/** Simulated sessions, never launches local programs. */
 export async function checkIslandTools() {
   const wait = (ms: number) => new Promise(resolve => setTimeout(resolve,ms));
   const find = (selector: string) => {
@@ -326,7 +466,7 @@ export async function checkIslandTools() {
   const results = [];
   try {
     for (const edge of ["top","left","right"]) {
-      fixture.mediaActions.length = fixture.drags.length = 0;
+      fixture.mediaActions.length = 0;
       fixture.playing = true;
       await fixture.island(true,edge);
       await fixture.input("toggle");
@@ -348,23 +488,19 @@ export async function checkIslandTools() {
       if (find(".player-text strong").innerText !== "第二个音源") throw new Error("Wrong source");
       await fixture.notify("读入通知");
       find(".player-toggle");
-      await fixture.dropFiles(["C:\\a\\x","C:\\b\\x","C:\\A\\x","C:\\missing"]);
-      await wait(80);
-      if (document.querySelectorAll(".file-row").length !== 3) throw new Error("File deduplication failed");
-      click(".missing button");
-      if (find(".file-name small").textContent !== "C:\\a" || getComputedStyle(find(".file-name small")).direction !== "ltr") {
-        throw new Error("Directory rendered in reverse order");
+      const transfer = new DataTransfer();
+      transfer.items.add(new File(["sample"], "sample.txt"));
+      transfer.dropEffect = "copy";
+      for (const type of ["dragover", "drop"]) {
+        const event = new DragEvent(type, { bubbles:true, cancelable:true, dataTransfer:transfer });
+        if (find(".ov-strip").dispatchEvent(event) || event.dataTransfer?.dropEffect !== "none") {
+          throw new Error("External drop was not rejected on " + edge);
+        }
       }
-      const grip = find(".drag-all");
-      grip.dispatchEvent(new PointerEvent("pointerdown",{button:0,buttons:1}));
-      grip.dispatchEvent(new PointerEvent("pointermove",{clientX:16,buttons:1}));
-      await wait(80);
-      if (fixture.drags[0]?.length !== 2) throw new Error("Missing multi-file drag");
-      click(".file-bar button:last-child");
-      find(".file-empty");
+      find(".player-toggle");
       click(".tools-card header button");
       const tools = [...find(".island-tools").querySelectorAll("button")].map(b => b.title);
-      if (tools.join() !== "音乐,文件中转,编程任务,监控与效率") throw new Error("Unexpected tools " + tools);
+      if (tools.join() !== "音乐,编程任务,监控与效率") throw new Error("Unexpected tools " + tools);
       await fixture.island(false);
       const calls = fixture.mediaActions.length;
       await wait(1150);
@@ -1191,6 +1327,70 @@ export async function checkStripDrag() {
   return "top/left/right, hover, apps, notice, early release, click, cancel";
 }
 
+async function checkUnreadInbox(edge: string) {
+  const strip = document.querySelector<HTMLElement>(".ov-strip")!;
+  const panel = document.querySelector<HTMLElement>(".island-panel")!;
+  const bell = () => strip.querySelector<HTMLButtonElement>(".unread-inbox")!;
+  const check = (ok: unknown, why: string) => { if (!ok) throw new Error(edge + " inbox " + why); };
+  const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+  const pointer = (target: HTMLElement, type: string, x = 50) =>
+    target.dispatchEvent(new PointerEvent("pointer" + type, { bubbles: type !== "enter", screenX: x, button: 0 }));
+  const dismiss = () => panel.querySelector<HTMLButtonElement>(".island-dismiss")!.click();
+  await fixture.island(true, edge);
+  await fixture.preferences({islandStyle:"adaptive", privatePreviews:true});
+  const empty = strip.querySelector<HTMLElement>(".compact-strip")!;
+  const original = [empty.offsetWidth, empty.offsetHeight].join();
+  await fixture.notify("机密标题", "windows", "测试", "机密正文");
+  dismiss();
+  const size = [empty.offsetWidth, empty.offsetHeight].join();
+  check(bell().innerText === "1" && size !== original, "first badge");
+  pointer(bell(), "enter");
+  await wait(230);
+  check(panel.dataset.view === "inbox" && !panel.innerText.includes("机密") &&
+    !panel.querySelector(".trend-card"), "private preview");
+  const total = edge === "top" ? 5 : 100;
+  for (let i = 1; i < total; i++) await fixture.notify("第" + i + "条", "windows", "测试", "内容");
+  check(bell().innerText === (total === 100 ? "99+" : "5") &&
+    [empty.offsetWidth, empty.offsetHeight].join() === size && bell().scrollWidth <= bell().clientWidth &&
+    empty.offsetWidth === strip.offsetWidth && empty.offsetHeight === strip.offsetHeight, "growing or clipped badge");
+  check(panel.querySelectorAll(".inbox-entry").length === 3 && !panel.innerText.includes("内容") &&
+    panel.querySelector(".inbox-total")?.textContent === String(total), "preview marked read");
+  await fixture.preferences({privatePreviews:false});
+  const rows = panel.querySelectorAll<HTMLButtonElement>(".inbox-entry");
+  const title = "第" + (total - 2) + "条";
+  check(rows[1].innerText.includes(title), "latest order");
+  rows[1].click();
+  check(panel.querySelector(".detailed")?.textContent?.includes(title) && !bell(), "open specific message");
+  await fixture.input("dismiss");
+  for (const early of [true, false]) {
+    await fixture.notify("点击" + early);
+    dismiss();
+    pointer(bell(), "down");
+    pointer(strip, "up");
+    if (early) await fixture.input("toggle");
+    strip.click();
+    if (!early) await fixture.input("toggle");
+    check(panel.dataset.view === "history" && !bell(), "native click opened apps");
+    await fixture.input("dismiss");
+  }
+  await fixture.notify("保留这条历史记录");
+  dismiss();
+  pointer(bell(), "down");
+  pointer(strip, "move", 80);
+  pointer(strip, "up", 80);
+  strip.click();
+  await fixture.input("drag");
+  check(!panel.childElementCount && bell(), "drag opened history");
+  pointer(bell(), "enter");
+  await wait(230);
+  panel.querySelector<HTMLButtonElement>(".inbox-read")!.click();
+  check(!panel.childElementCount && !bell() && [empty.offsetWidth, empty.offsetHeight].join() === original,
+    "mark read failed to restore size");
+  await fixture.input("toggle");
+  check(panel.innerText.includes("保留这条历史记录"), "mark read cleared history");
+  await fixture.island(false);
+}
+
 /** The same adaptive preference follows the anchor across all three edges. */
 export async function checkCompactStyles() {
   const root = document.querySelector<HTMLElement>("#root")!;
@@ -1203,6 +1403,7 @@ export async function checkCompactStyles() {
   try {
     for (const edge of ["top","left","right"]) {
       const top = edge === "top";
+      await checkUnreadInbox(edge);
       await fixture.island(true, edge, 5000, ["dark.exe","light.exe"]);
       await fixture.preferences({islandStyle:"adaptive", hoverApps:true, privatePreviews:true});
       await fixture.publish(51000, 1048576, 27);
@@ -1270,7 +1471,7 @@ export async function checkCompactStyles() {
       await fixture.input("toggle");
       await wait(120);
       check(!panel.textContent?.includes("隐藏正文") && panel.querySelectorAll(".app-pin").length === 2, "Recent privacy or pins");
-      check(panel.querySelectorAll(".island-tools button[aria-label][title] svg").length === 4 &&
+      check(panel.querySelectorAll(".island-tools button[aria-label][title] svg").length === 3 &&
         !panel.querySelector(".island-tools")?.textContent, "Tool icons or labels missing");
       const pin = panel.querySelector<HTMLElement>(".app-pin")!;
       if (!top) check([...panel.querySelectorAll(".app-pin")].every(el =>

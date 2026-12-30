@@ -37,12 +37,10 @@ export function scanButtonState({
   scanning,
   cancelRequested,
   cleaning,
-  exporting,
 }: {
   scanning: boolean;
   cancelRequested: boolean;
   cleaning: boolean;
-  exporting: boolean;
 }): ScanButtonState {
   if (cancelRequested) {
     return { action: "wait", label: "正在停止", danger: true, disabled: true };
@@ -54,7 +52,7 @@ export function scanButtonState({
     action: "start",
     label: "开始扫描",
     danger: false,
-    disabled: cleaning || exporting,
+    disabled: cleaning,
   };
 }
 
@@ -86,7 +84,12 @@ export function normalizeProjectRoots(roots: Iterable<string>): string[] {
   for (const value of roots) {
     const path = value.trim().replace(/^"|"$/g, "").replace(/[\\/]+$/, "");
     const key = normalizePathKey(path);
-    if (!key || seen.has(key)) continue;
+    // Reject drive-relative paths, volume roots and bare UNC shares.
+    const parts = key.split("\\");
+    const local = /^[a-z]:\\./.test(key);
+    const network = key.startsWith("\\\\") && parts.length >= 5 && parts[2] !== "." && parts[2] !== "?";
+    if ((!local && !network) || parts.slice(local ? 1 : 2).some(p => !p || p === "." || p === "..")
+        || seen.has(key)) continue;
     seen.add(key);
     result.push(path);
     if (result.length >= MAX_PROJECT_ROOTS) break;
@@ -101,6 +104,7 @@ export function addProjectRoot(roots: Iterable<string>, root: string): string[] 
 export function replaceProjectRoot(roots: Iterable<string>, index: number, root: string): string[] {
   const current = normalizeProjectRoots(roots);
   if (index < 0 || index >= current.length) return current;
+  if (!normalizeProjectRoots([root]).length) return current;
   current[index] = root;
   return normalizeProjectRoots(current);
 }
@@ -156,19 +160,6 @@ export function sumPathFiles(paths: PathDetail[]): number {
 export function cleanablePaths(category: CleanupCategory, selected: Set<string>, excludedPaths: Set<string>): PathDetail[] {
   if (!selected.has(category.id)) return [];
   return checkedPaths(category.paths, excludedPaths);
-}
-
-export function selectedCleanupPaths(
-  categories: CleanupCategory[],
-  selected: Set<string>,
-  excludedPaths: Set<string>,
-): Array<{ categoryId: string; path: string }> {
-  return categories.flatMap((category) =>
-    cleanablePaths(category, selected, excludedPaths).map((detail) => ({
-      categoryId: category.id,
-      path: detail.path,
-    })),
-  );
 }
 
 export function cleanupCategorySelection(

@@ -100,6 +100,7 @@ pub fn run() {
                     ipc::commands::island_cmd::takeover::stop(_app);
                     windows_api::taskbar::stop_overlay_watchers();
                 }
+                ipc::commands::island_tools::configure(&Default::default());
                 tracing::info!("SysPulse runtime exited");
             }
             _ => {}

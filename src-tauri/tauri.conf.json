@@ -32,6 +32,7 @@
       },
       {
         "label": "overlay",
+        "dragDropEnabled": false,
         "title": "SysPulse",
         "width": 240,
         "height": 48,

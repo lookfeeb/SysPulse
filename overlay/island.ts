@@ -12,7 +12,7 @@ import "./compact.css";
 import { islandStyle } from "@/utils/islandAppearance";
 import { createMetricStrip, createTrends, type Reading } from "./trends";
 import { installTools } from "./tools";
-import { openCoding } from "./coding";
+import { codingIcons, openCoding } from "./coding";
 
 const noticeTime = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
 
@@ -102,7 +102,12 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
   const strip = root.querySelector<HTMLElement>(".ov-strip")!;
   const trends = createTrends();
   const compact = () => islandStyle(config) !== "classic";
-  strip.append(createMetricStrip(trends.card));
+  const metrics = createMetricStrip(trends.card);
+  strip.append(metrics);
+  const inbox = element("button", "unread-inbox");
+  inbox.type = "button";
+  const countLabel = element("b", "unread-number");
+  inbox.append(symbol("bell"), countLabel);
   const secondary = getCurrentWindow().label.startsWith("overlay-screen-");
   let transientApps = false;
   const hoverEnabled = () => compact() || !!(config?.desktop && (config.hoverTrends || config.hoverApps));
@@ -116,33 +121,44 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     window.clearInterval(staleTimer);
     transientApps = false;
   }
-  strip.addEventListener("pointerenter", e => {
+  function requestHover(e: PointerEvent, messages = false) {
     window.clearTimeout(leaveTimer);
-    if (e.buttons || !hoverEnabled() || mode !== "closed") return;
+    if (e.buttons || !hoverEnabled() || (mode !== "closed" && mode !== "trends")) return;
     window.clearTimeout(hoverTimer);
+    if (mode === "trends" && messages === (panel.dataset.view === "inbox")) return;
     hoverTimer = window.setTimeout(() => {
-      if (!hoverEnabled() || mode !== "closed" || pressing || root.matches(".tray-hover, .files-over, .menu-open")) return;
+      if (!hoverEnabled() || (mode !== "closed" && mode !== "trends") || pressing ||
+          root.matches(".tray-hover, .menu-open")) return;
+      if (messages && (!compact() || !unread.size)) return;
       if (!compact() && config?.hoverApps) {
         showApps();
         transientApps = true;
         return;
       }
       mode = "trends";
-      panel.dataset.view = mode;
-      panel.replaceChildren(trends.card);
+      panel.dataset.view = messages ? "inbox" : "trends";
+      window.clearInterval(staleTimer);
+      if (!messages) {
+        panel.replaceChildren(trends.card);
+        trends.paint();
+        staleTimer = window.setInterval(trends.paint, 1000);
+      }
       updateHoverNotice();
       document.body.classList.add("expanded");
-      trends.paint();
-      staleTimer = window.setInterval(trends.paint, 1000);
       refit();
-    }, compact() ? 260 : 450);
+    }, messages ? 160 : compact() ? 260 : 450);
+  }
+  strip.addEventListener("pointerenter", e => requestHover(e, inbox.matches(":hover")));
+  inbox.addEventListener("pointerenter", e => requestHover(e, true));
+  metrics.addEventListener("pointerover", e => {
+    if ((e.target as Element).matches("[data-metric]")) requestHover(e);
   });
   function leaveHover() {
     window.clearTimeout(hoverTimer);
     if (mode !== "trends" && !transientApps) return;
     window.clearTimeout(leaveTimer);
     leaveTimer = window.setTimeout(() => {
-      if ((mode === "trends" || transientApps) && !root.matches(".menu-open, .files-over, .tray-hover")) collapse();
+      if ((mode === "trends" || transientApps) && !root.matches(".menu-open, .tray-hover")) collapse();
     }, 350);
   }
   strip.addEventListener("pointerleave", leaveHover);
@@ -164,12 +180,17 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
   let opening: string | undefined;
   let pressing = false;
   const retraction = installRetraction(root, refit, () => pressing || mode !== "closed");
-  let pressedOpenStrip: { x: number; y: number } | undefined;
+  let pressedOpenStrip: { x: number; y: number; inbox: boolean } | undefined;
   const history = new NoticeHistory();
   const unread = new Set<Notice>();
   function updateUnread() {
     root.classList.toggle("has-unread", unread.size > 0);
     strip.dataset.unread = unread.size > 99 ? "99+" : String(unread.size);
+    if (compact() && unread.size) {
+      countLabel.textContent = strip.dataset.unread;
+      inbox.setAttribute("aria-label", "打开通知中心，" + unread.size + " 条未读");
+      if (!inbox.isConnected) metrics.append(inbox);
+    } else inbox.remove();
   }
   function markRead() {
     unread.clear();
@@ -195,7 +216,7 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
   let trayRequest = 0;
   let feedbackTimer = 0;
   let pressReleaseTimer = 0;
-  const tools = await installTools(root, panel, refit, {
+  const tools = await installTools(panel, refit, {
     desktop: () => !!config?.desktop,
     config: () => config,
     notify,
@@ -305,8 +326,31 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     void iconQuery.then(data => paint(data.find(app => app.id === id))).catch(() => {});
   }
 
+  function renderInbox() {
+    if (!unread.size) {
+      collapse();
+      return;
+    }
+    const head = element("header", "inbox-heading");
+    const read = button("inbox-read", "全部标为已读", () => {
+      markRead();
+      collapse();
+    });
+    read.prepend(symbol("check"));
+    head.append(element("strong", "", "未读消息"), element("span", "inbox-total", String(unread.size)), read);
+    const entries = history.items.filter(n => unread.has(n)).slice(0, 3).map(n => {
+      const entry = button("inbox-entry", "", () => showHistory(undefined, "all", n));
+      entry.append(row(n));
+      return entry;
+    });
+    const all = button("inbox-all", "查看全部通知", () => showHistory());
+    all.append(symbol("back"));
+    panel.replaceChildren(head, ...entries, all);
+  }
+
   function updateHoverNotice() {
     if (!compact()) return;
+    if (panel.dataset.view === "inbox") return renderInbox();
     let preview = panel.querySelector<HTMLButtonElement>(".hover-notice");
     const latest = history.items.find(n => unread.has(n));
     if (!latest) {
@@ -339,14 +383,17 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     } else {
       const done = element("span", "notice-done");
       done.append(symbol("check"));
-      const brand = n.kind === "preview" ? "/app-icon.png"
-        : n.source === "Codex" ? "/brands/openai.svg"
-        : n.source === "Claude Code" ? "/brands/claude.svg" : undefined;
+      const brand = n.kind === "preview" ? { src: "/app-icon.png", fullTile: false } : codingIcons.get(n.source);
       if (brand) {
         const img = element("img", "");
         img.alt = "";
-        img.src = brand;
-        badge.classList.add("branded");
+        img.draggable = false;
+        img.onerror = () => {
+          badge.classList.remove("branded", "full-tile");
+          img.replaceWith(symbol("terminal"));
+        };
+        img.src = brand.src;
+        badge.classList.add(brand.fullTile ? "full-tile" : "branded");
         badge.append(img);
       } else {
         badge.append(symbol("terminal"));
@@ -365,10 +412,10 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
       node.append(badge, copy);
       return node;
     }
-    if (mode === "trends") meta.append(element("span", "notice-count", count + " 条未读"));
+    if (mode === "trends" && panel.dataset.view !== "inbox") meta.append(element("span", "notice-count", count + " 条未读"));
     else if (count > 1) meta.append(element("span", "notice-count", count + " 条"));
     meta.append(time);
-    const hidden = config?.privatePreviews && n.kind === "windows" && mode !== "history";
+    const hidden = config?.privatePreviews && (n.kind === "windows" || n.paired) && mode !== "history";
     copy.append(meta, element("strong", "", hidden ? "收到新通知" : n.title));
     if (!hidden && n.body && (n.kind !== "coding" || n.body !== "可返回查看结果")) {
       copy.append(element("small", "", n.body));
@@ -580,7 +627,8 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     }
   }
 
-  function showHistory(source?: Notice, category: Feed = "all") {
+  function showHistory(source?: Notice, category: Feed = "all", focus?: Notice) {
+    if (mode === "tools" || mode === "apps") tools.reset();
     cancelHover();
     // Switching from a group to all notifications stays in the same view.
     if (mode === "apps") {
@@ -634,6 +682,10 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     panel.append(list);
     updateUndo();
     refit();
+    if (focus) {
+      const index = history.items.filter(inView).indexOf(focus);
+      list.children[index]?.querySelector<HTMLButtonElement>(".notice-details")?.click();
+    }
   }
 
   async function activate(id: string, node: HTMLButtonElement, menu = false) {
@@ -859,7 +911,7 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
       renderPins(grid, pins);
       card.append(grid, element("div", "return-hint", "拖动排序或拖回托盘"));
     }
-    card.append(tools.nav());
+    card.append(tools.musicPreview(), tools.nav());
     if (history.items.length) {
       const header = element("header", "recent-heading");
       const center = button("open-history", "最近通知 ›", () => showHistory());
@@ -1007,7 +1059,10 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
   strip.addEventListener("pointermove", checkStripMotion);
   root.addEventListener("click", e => {
     // Native release can open the panel before Chromium dispatches this click.
-    if (pressedOpenStrip && mode !== "closed" && (e.target as Element).closest(".ov-strip")) {
+    if ((pressedOpenStrip?.inbox && strip.contains(e.target as Node)) ||
+        (e.detail === 0 && inbox.contains(e.target as Node))) {
+      if (compact() && unread.size) showHistory();
+    } else if (pressedOpenStrip && mode !== "closed" && (e.target as Element).closest(".ov-strip")) {
       if (mode === "trends") showApps();
       else if (transientApps) pinPanel();
       else close();
@@ -1018,7 +1073,8 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
   });
   strip.addEventListener("pointerdown", e => {
     if (!config?.desktop || e.button !== 0) return;
-    pressedOpenStrip = mode === "closed" ? undefined : { x: e.screenX, y: e.screenY };
+    const onInbox = inbox.contains(e.target as Node);
+    pressedOpenStrip = mode === "closed" && !onInbox ? undefined : { x: e.screenX, y: e.screenY, inbox: onInbox };
     pressing = true;
     if (!secondary && e.isTrusted) strip.setPointerCapture(e.pointerId);
   });
@@ -1065,7 +1121,8 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
       return;
     }
     pressing = false;
-    if (payload === "toggle") showApps();
+    // The native click can arrive on either side of the WebView click.
+    if (payload === "toggle" && !pressedOpenStrip?.inbox && mode !== "history") showApps();
     if (payload === "dismiss" && (mode === "apps" || mode === "history" || mode === "trends" || mode === "tools")) collapse();
   });
   function notify(source: string, title: string, body: string) {
@@ -1074,9 +1131,28 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
   await listen<Notice>("island:notice", ({ payload }) => receive(payload));
   function receive(payload: Notice) {
     const n = { ...payload, at: Date.now() };
-    if (!allowed(n)) return;
-    if (n.kind === "windows" && history.items.some(r => n.at - r.at < 2000 && r.kind === n.kind &&
-      r.source === n.source && r.title === n.title && r.body === n.body)) return;
+    if (!allowed(n) || history.isDuplicate(n)) return;
+    const cfg = config;
+    const merged = cfg && history.mergeCompletion(n, item => showBanner(item, cfg));
+    if (merged) {
+      if (mode === "notice" && current === merged) refreshBanner(merged);
+      else if (mode === "trends") {
+        updateHoverNotice();
+        refit();
+      } else if (mode === "history" || mode === "apps") {
+        const list = panel.querySelector<HTMLElement>(".recent-list");
+        const offset = list?.scrollTop ?? 0;
+        if (mode === "history") showHistory(group, feed);
+        else if (list) {
+          const index = history.items.indexOf(merged);
+          list.children[index]?.replaceWith(recentItem(merged));
+        }
+        const updated = panel.querySelector<HTMLElement>(".recent-list");
+        if (updated) updated.scrollTop = offset;
+        refit();
+      }
+      return;
+    }
     const hadUndo = history.canUndo;
     const evicted = history.push(n);
     if (evicted && unread.delete(evicted)) updateUnread();
@@ -1118,7 +1194,10 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     if (!config || !showBanner(n, config)) return;
     unread.add(n);
     updateUnread();
-    if (mode === "tools") return;
+    if (mode === "tools") {
+      if (compact()) refit();
+      return;
+    }
     if (mode === "trends" && compact() && !pressing) {
       updateHoverNotice();
       refit();
@@ -1200,11 +1279,16 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
         }
       } else collapse();
     } else if (mode === "notice" && current) {
-      // Apply privacy changes immediately without resetting the timeout or entrance.
-      const card = panel.querySelector(".notice-open");
-      card?.replaceChildren(row(current, bannerCount(current)));
-      refit();
+      refreshBanner(current);
     }
+  }
+
+  // Update content without restarting the entrance or the dismissal timer.
+  function refreshBanner(n: Notice) {
+    const surface = panel.querySelector<HTMLElement>(".notice-surface");
+    if (surface) surface.dataset.kind = n.kind;
+    panel.querySelector(".notice-open")?.replaceChildren(row(n, bannerCount(n)));
+    refit();
   }
   return { configure, notify, sample(reading: Reading) { if (enabled()) trends.push(reading); } };
 }

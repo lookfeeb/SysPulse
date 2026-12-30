@@ -136,7 +136,7 @@ fn bounded_directory_workers_preserve_hardlinks_and_age_filter() {
     }
     fs::write(root.join("recent.tmp"), [2u8; 64]).unwrap();
     let _guard = install_test_scan_diagnostics(Arc::new(ScanDiagnostics::default()));
-    let expected = dir_size_with_min_age_inline(&root, Some(7));
+    let expected = dir_size_with_min_age_inline(&root, Some(7), FileRule::All);
     assert_eq!(expected.1, branches as u64 + 1);
     for workers in [1, 4] {
         let queue = Arc::new(FileScanQueue::start(workers));
@@ -184,6 +184,7 @@ fn project_queue_overflow_scans_inline_without_losing_candidates() {
         assert!(queue.push(ProjectScoutTask {
             root: root.clone(),
             dir: root.join(format!("pending-{index}")),
+            max_depth: 24,
             depth: 1,
             mode: ProjectScoutMode::Deep,
         }));
@@ -196,6 +197,7 @@ fn project_queue_overflow_scans_inline_without_losing_candidates() {
         ProjectScoutTask {
             root: root.clone(),
             dir: root.clone(),
+            max_depth: 24,
             depth: 0,
             mode: ProjectScoutMode::Deep,
         },
@@ -537,6 +539,7 @@ fn scan_result_contains_only_supplied_categories() {
             engineer_workers: 2,
         },
         &std::collections::HashSet::new(),
+        chrono::Local::now().timestamp_millis(),
     );
     assert_eq!(result.categories.len(), 1);
     assert_eq!(result.categories[0].id, "win-temp");
@@ -590,117 +593,7 @@ fn hotspot_paths_prioritize_recent_entries_and_prune_missing_paths() {
 }
 
 #[test]
-fn export_document_records_category_and_path_selection() {
-    let selected_path = PathDetail {
-        path: r"C:\cache\selected".into(),
-        size_bytes: 10,
-        file_count: 1,
-        matched_rule: "rule".into(),
-        source: "tool-global-cache".into(),
-        volume_serial: Some(1),
-        file_id: Some(1),
-    };
-    let excluded_path = PathDetail {
-        path: r"C:\cache\excluded".into(),
-        size_bytes: 20,
-        file_count: 2,
-        matched_rule: "rule".into(),
-        source: "tool-global-cache".into(),
-        volume_serial: Some(1),
-        file_id: Some(2),
-    };
-    let scan = ScanResult {
-        plan: Arc::default(),
-        scan_id: "scan-export".into(),
-        categories: vec![CleanupCategory {
-            id: "node-cache".into(),
-            name: "Node.js 缓存".into(),
-            description: "test".into(),
-            size_bytes: 30,
-            file_count: 3,
-            paths: vec![selected_path.clone(), excluded_path.clone()],
-            risk_level: CleanupRisk::Advanced,
-            default_selected: false,
-            min_age_days: None,
-        }],
-        total_size_bytes: 30,
-        total_file_count: 3,
-        scanned_at_ms: 100,
-        duration_ms: 5,
-        scanned_paths: 2,
-        skipped_paths: 0,
-        ignored_paths: 0,
-        hotspot_count: 1,
-        scout_workers: 1,
-        engineer_workers: 2,
-        scout_tasks: 2,
-        engineer_tasks: 2,
-        project_roots: vec![r"C:\work".into()],
-        warnings: Vec::new(),
-        complete: true,
-        cancelled: false,
-    };
-    let document =
-        build_cleanup_export_document(scan, vec!["node-cache".into()], vec![excluded_path.path]);
-    assert_eq!(document.groups.len(), 1);
-    assert_eq!(document.groups[0].paths.len(), 1);
-    assert_eq!(document.groups[0].paths[0].path, selected_path.path);
-    assert_eq!(document.project_roots, vec![r"C:\work"]);
-    assert_eq!(document.schema_version, 3);
-    assert_eq!(document.selected_total_size_bytes, 10);
-    assert_eq!(document.selected_total_file_count, 1);
-    assert_eq!(document.groups[0].paths[0].volume_serial, Some(1));
-    assert_eq!(document.groups[0].paths[0].file_id, Some(1));
-}
-
-#[test]
-fn export_document_omits_unselected_categories() {
-    let scan = ScanResult {
-        plan: Arc::default(),
-        scan_id: "scan-export-filter".into(),
-        categories: vec![CleanupCategory {
-            id: "rust-target".into(),
-            name: "Rust 编译缓存".into(),
-            description: "test".into(),
-            size_bytes: 42,
-            file_count: 2,
-            paths: vec![PathDetail {
-                path: r"C:\work\target".into(),
-                size_bytes: 42,
-                file_count: 2,
-                matched_rule: "Cargo target".into(),
-                source: "project-discovery".into(),
-                volume_serial: Some(1),
-                file_id: Some(2),
-            }],
-            risk_level: CleanupRisk::Advanced,
-            default_selected: false,
-            min_age_days: None,
-        }],
-        total_size_bytes: 42,
-        total_file_count: 2,
-        scanned_at_ms: 100,
-        duration_ms: 5,
-        scanned_paths: 2,
-        skipped_paths: 0,
-        ignored_paths: 0,
-        hotspot_count: 0,
-        scout_workers: 2,
-        engineer_workers: 2,
-        scout_tasks: 12,
-        engineer_tasks: 1,
-        project_roots: Vec::new(),
-        warnings: Vec::new(),
-        complete: true,
-        cancelled: false,
-    };
-    let document = build_cleanup_export_document(scan, Vec::new(), Vec::new());
-    assert!(document.groups.is_empty());
-    assert_eq!(document.selected_total_size_bytes, 0);
-}
-
-#[test]
-fn duplicate_paths_are_owned_by_the_first_category_once() {
+fn duplicate_paths_belong_to_the_higher_risk_category_regardless_of_order() {
     let shared = PathDetail {
         path: r"C:\cache\shared".into(),
         size_bytes: 10,
@@ -738,6 +631,11 @@ fn duplicate_paths_are_owned_by_the_first_category_once() {
         },
     ];
 
+    let mut reversed = categories.clone();
+    reversed.reverse();
+    deduplicate_category_paths(&mut reversed);
+    assert!(reversed[0].paths.is_empty());
+    assert_eq!(reversed[1].paths.len(), 1);
     deduplicate_category_paths(&mut categories);
 
     assert_eq!(categories[0].paths.len(), 1);
@@ -797,6 +695,7 @@ fn ordinary_access_warning_does_not_make_scan_incomplete() {
             engineer_workers: 2,
         },
         &std::collections::HashSet::new(),
+        chrono::Local::now().timestamp_millis(),
     );
     assert!(result.complete);
     assert_eq!(result.skipped_paths, 1);
@@ -815,6 +714,7 @@ fn budget_truncation_makes_scan_incomplete() {
             engineer_workers: 2,
         },
         &std::collections::HashSet::new(),
+        chrono::Local::now().timestamp_millis(),
     );
     assert!(!result.complete);
 }
@@ -982,8 +882,8 @@ fn project_discovery_skips_dangerous_and_duplicate_roots() {
     let code = root.join("Code");
     fs::create_dir_all(&appdata).unwrap();
     fs::create_dir_all(&code).unwrap();
-    assert!(should_skip_project_path(&root, &appdata, "appdata", 0));
-    assert!(!should_skip_project_path(&root, &code, "code", 0));
+    assert!(should_skip_project_path(&root, "appdata", 0));
+    assert!(!should_skip_project_path(&root, "code", 0));
 
     let mut paths = vec![
         code.clone(),
@@ -1076,7 +976,7 @@ fn fixed_volume_probe_promotes_marked_project_to_deep_scan() {
     let volume = temp_root("fixed-probe");
     let project = volume.join("misc").join("sample");
     let target = project.join("target");
-    fs::create_dir_all(target.join("debug")).unwrap();
+    fs::create_dir_all(target.join("debug/.fingerprint")).unwrap();
     fs::write(
         project.join("Cargo.toml"),
         b"[package]\nname='sample'\nversion='0.1.0'\n",
@@ -1147,6 +1047,7 @@ fn scout_queue_does_not_finish_while_a_worker_can_enqueue_children() {
     let child = ProjectScoutTask {
         root: root.clone(),
         dir: root.join("child"),
+        max_depth: 24,
         depth: 1,
         mode: ProjectScoutMode::Deep,
     };
@@ -1202,7 +1103,7 @@ fn cargo_config_target_dir_is_discovered() {
     let root = temp_root("cargo-config");
     let cargo_dir = root.join(".cargo");
     let target = root.join("shared-target");
-    fs::create_dir_all(target.join("debug")).unwrap();
+    fs::create_dir_all(target.join("debug/.fingerprint")).unwrap();
     fs::create_dir_all(&cargo_dir).unwrap();
     fs::write(
         cargo_dir.join("config.toml"),
@@ -1219,7 +1120,7 @@ fn cargo_config_absolute_target_dir_is_preserved() {
     let root = temp_root("cargo-config-absolute");
     let cargo_dir = root.join(".cargo");
     let target = temp_root("cargo-config-external-target");
-    fs::create_dir_all(target.join("release")).unwrap();
+    fs::create_dir_all(target.join("release/.fingerprint")).unwrap();
     fs::create_dir_all(&cargo_dir).unwrap();
     fs::write(
         cargo_dir.join("config.toml"),
@@ -1241,7 +1142,7 @@ fn project_level_cargo_target_dir_is_discovered_without_parent_manifest() {
     let cargo_dir = root.join(".cargo");
     let crate_dir = root.join("src-tauri");
     let target = root.join("target");
-    fs::create_dir_all(target.join("debug")).unwrap();
+    fs::create_dir_all(target.join("debug/.fingerprint")).unwrap();
     fs::create_dir_all(&crate_dir).unwrap();
     fs::create_dir_all(&cargo_dir).unwrap();
     fs::write(
@@ -1287,7 +1188,7 @@ fn scan_depth_limit_is_reported() {
     fs::write(child.join("file.tmp"), b"data").unwrap();
     let mut result = DirectoryMeasure::default();
     let visited = Mutex::new(std::collections::HashSet::new());
-    dir_size_recursive(&root, &mut result, &visited, 0, 0, None);
+    dir_size_recursive(&root, &mut result, &visited, 0, 0, None, FileRule::All);
     assert!(result
         .warnings
         .iter()
@@ -1331,7 +1232,7 @@ fn generic_node_process_does_not_block_npm_or_bun_cache() {
 fn active_project_build_only_blocks_its_own_verified_target() {
     let root = temp_root("project-process");
     let target = root.join("target");
-    fs::create_dir_all(target.join("debug")).unwrap();
+    fs::create_dir_all(target.join("debug/.fingerprint")).unwrap();
     fs::write(root.join("Cargo.toml"), "[package]").unwrap();
     let process = vec![RunningProcessInfo {
         name: "cargo.exe".into(),
@@ -1475,4 +1376,359 @@ fn old_scan_remains_available_until_replaced_or_consumed() {
     store_scan(&latest);
     assert!(cached_scan(&old.scan_id).is_none());
     assert!(take_cached_scan(&latest.scan_id).is_some());
+}
+
+#[cfg(windows)]
+#[test]
+fn nested_cache_uses_most_specific_owner_for_totals_and_deletion() {
+    let diagnostics = Arc::new(ScanDiagnostics::default());
+    let _guard = install_test_scan_diagnostics(diagnostics.clone());
+    let root = temp_root("nested-ownership");
+    let parent = root.join("Temp");
+    let child = parent.join("demo/.turbo");
+    fs::create_dir_all(&child).unwrap();
+    fs::write(parent.join("demo/package.json"), b"{}").unwrap();
+    for file in [parent.join("old.tmp"), child.join("cache.bin")] {
+        fs::write(&file, vec![1u8; 8192]).unwrap();
+        File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_times(
+                FileTimes::new().set_modified(SystemTime::now() - Duration::from_secs(9 * 86400)),
+            )
+            .unwrap();
+    }
+    let safe =
+        scan_existing_dirs_category("win-temp", "temp", "test", vec![parent.clone()]).unwrap();
+    let advanced =
+        scan_existing_dirs_category("node-cache", "advanced", "test", vec![child.clone()]).unwrap();
+    let scan = finalize_scan_result(
+        vec![safe, advanced],
+        &diagnostics,
+        ColonyConfig {
+            scout_workers: 1,
+            engineer_workers: 1,
+        },
+        &std::collections::HashSet::new(),
+        chrono::Local::now().timestamp_millis(),
+    );
+    assert_eq!(scan.total_file_count, 2);
+    assert_eq!(scan.categories[0].file_count, 1);
+    assert_eq!(scan.categories[1].file_count, 1);
+    assert_eq!(
+        scan.total_size_bytes,
+        diagnostics
+            .plan
+            .lock()
+            .unwrap()
+            .files
+            .values()
+            .map(|f| f.allocated)
+            .sum::<u64>()
+    );
+    let result = do_clean(None, scan.clone(), &["win-temp".into()], &[]);
+    assert_eq!(result.deleted_files, 1);
+    assert!(!parent.join("old.tmp").exists());
+    assert!(child.join("cache.bin").exists());
+    let result = do_clean(None, scan, &["node-cache".into()], &[]);
+    assert_eq!(result.deleted_files, 1);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn cargo_configuration_rejects_project_and_ancestor_and_weak_markers() {
+    let root = temp_root("cargo-mixed");
+    let project = root.join("project");
+    let config = project.join(".cargo/config.toml");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::create_dir_all(root.join("debug/.fingerprint")).unwrap();
+    fs::create_dir_all(project.join("debug/.fingerprint")).unwrap();
+    for dir in [".", ".."] {
+        fs::write(&config, format!("[build]\ntarget-dir = '{dir}'")).unwrap();
+        assert!(cargo_target_dir_from_config(&config).is_none());
+    }
+    let target = project.join("target");
+    fs::create_dir_all(target.join("debug")).unwrap();
+    assert!(!is_rust_target_artifact_dir(&target));
+    fs::create_dir_all(target.join("debug/.fingerprint")).unwrap();
+    assert!(is_rust_target_artifact_dir(&target));
+    fs::write(target.join("Cargo.toml"), b"[package]").unwrap();
+    assert!(!is_rust_target_artifact_dir(&target));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn cargo_plan_preserves_unrelated_files_and_rechecks_mixed_targets() {
+    let diagnostics = Arc::new(ScanDiagnostics::default());
+    let _guard = install_test_scan_diagnostics(diagnostics.clone());
+    let root = temp_root("cargo-scope");
+    fs::create_dir_all(root.join("debug/.fingerprint")).unwrap();
+    fs::create_dir_all(root.join("debug/deps/src")).unwrap();
+    for file in [
+        "debug/deps/output.rlib",
+        "debug/deps/main.rs",
+        "debug/deps/design.md",
+        "debug/deps/main.cpp",
+        "debug/deps/src/library.rlib",
+        "notes.md",
+        "debug/save.txt",
+    ] {
+        fs::write(root.join(file), vec![1u8; 8192]).unwrap();
+    }
+    let cat =
+        scan_existing_dirs_category("rust-target", "test", "test", vec![root.clone()]).unwrap();
+    let scan = finalize_scan_result(
+        vec![cat],
+        &diagnostics,
+        ColonyConfig {
+            scout_workers: 1,
+            engineer_workers: 1,
+        },
+        &std::collections::HashSet::new(),
+        chrono::Local::now().timestamp_millis(),
+    );
+    assert_eq!(scan.total_file_count, 1);
+    assert!(diagnostics
+        .plan
+        .lock()
+        .unwrap()
+        .files
+        .values()
+        .next()
+        .unwrap()
+        .path
+        .ends_with("output.rlib"));
+    fs::write(root.join("Cargo.toml"), b"[package]").unwrap();
+    let report = do_clean(None, scan, &["rust-target".into()], &[]);
+    assert_eq!(report.deleted_files, 0);
+    assert_eq!(report.paths[0].changed_files, 1);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn custom_roots_reject_bare_drive_and_relative_paths_before_canonicalization() {
+    assert!(normalize_custom_project_roots(vec![
+        "C:".into(),
+        "C:\\".into(),
+        ".".into(),
+        "C:.".into()
+    ])
+    .is_empty());
+}
+
+#[test]
+fn stop_is_preserved_until_guard_release_and_reset_with_next_task() {
+    let _guard = install_test_scan_diagnostics(Arc::new(ScanDiagnostics::default()));
+    let first = CleanupTaskGuard::acquire(CleanupTaskKind::Scanning).unwrap();
+    assert!(!cancel_cleanup());
+    assert!(cancel_cleanup_scan());
+    assert!(SCAN_CANCEL_REQUESTED.load(Ordering::SeqCst));
+    drop(first);
+    assert!(!cancel_cleanup_scan());
+    let _next = CleanupTaskGuard::acquire(CleanupTaskKind::Scanning).unwrap();
+    assert!(!SCAN_CANCEL_REQUESTED.load(Ordering::SeqCst));
+}
+
+#[test]
+fn marked_workspaces_extend_depth_without_following_dependencies_or_unbounded_markers() {
+    let root = temp_root("adaptive-depth");
+    fs::create_dir_all(root.join("node_modules/pkg/.turbo")).unwrap();
+    fs::write(root.join("node_modules/pkg/package.json"), b"{}").unwrap();
+    fs::create_dir_all(root.join(".next/cache")).unwrap();
+    fs::write(root.join("package.json"), b"{}").unwrap();
+    let mut level = root.clone();
+    for depth in 1..=38 {
+        level = level.join("p");
+        fs::create_dir(&level).unwrap();
+        if depth == 26 || depth == 35 || depth == 38 {
+            fs::write(level.join("package.json"), b"{}").unwrap();
+            fs::create_dir(level.join(".turbo")).unwrap();
+        }
+    }
+    let diagnostics = Arc::new(ScanDiagnostics::default());
+    let _guard = install_test_scan_diagnostics(diagnostics.clone());
+    let queue = ProjectScoutQueue::new(std::slice::from_ref(&root));
+    let found = AtomicUsize::new(0);
+    let probes = AtomicUsize::new(0);
+    let reported = AtomicBool::new(false);
+    let mut discovery = ProjectCacheDiscovery::default();
+    while let Some(task) = queue.pop() {
+        scan_project_cache_task(task, &queue, &found, &probes, &reported, &mut discovery);
+        queue.complete();
+    }
+    assert_eq!(discovery.node.len(), 3, "{:?}", discovery.node);
+    assert_eq!(diagnostics.scout_tasks.load(Ordering::Relaxed), 37);
+    assert!(diagnostics
+        .snapshot()
+        .3
+        .iter()
+        .any(|line| line.contains("深度边界")));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn weak_build_names_and_fake_project_markers_are_not_evidence() {
+    let root = temp_root("weak-build");
+    let build = root.join("build");
+    fs::create_dir_all(&build).unwrap();
+    fs::create_dir(root.join("package.json")).unwrap();
+    assert!(!directory_has_project_marker(&root));
+    fs::write(build.join("build.ninja"), b"rules").unwrap();
+    assert!(!is_verified_cpp_build_dir(&build, "build"));
+    fs::write(build.join(".ninja_log"), b"log").unwrap();
+    assert!(is_verified_cpp_build_dir(&build, "build"));
+    fs::write(build.join("CMakeLists.txt"), b"project").unwrap();
+    assert!(!is_verified_cpp_build_dir(&build, "build"));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn mixed_cache_file_rules_agree_across_parallel_scan_preview_and_clean() {
+    let root = temp_root("scoped-rules");
+    let diagnostics = Arc::new(ScanDiagnostics::default());
+    let _guard = install_test_scan_diagnostics(diagnostics.clone());
+    let queue = Arc::new(FileScanQueue::start(3));
+    let _workers = ActiveScanFileQueue::install(queue);
+    let cache = Arc::new(Mutex::new(std::collections::HashMap::new()));
+    let _measures = ActiveScanDirectoryMeasures::install(cache);
+    let old = SystemTime::now() - Duration::from_secs(20 * 86400);
+    let mut categories = Vec::new();
+    let mut keep = Vec::new();
+    let mut remove = Vec::new();
+    for (id, dir, hit, miss) in [
+        ("win-temp", "Temp", "old.TMP", "draft.docx"),
+        (
+            "installer-cache",
+            "SquirrelTemp",
+            "update.NUPKG",
+            "licence.pdf",
+        ),
+        (
+            "python-cache",
+            "__pycache__",
+            "module.cpython-311.pyc",
+            "module.py",
+        ),
+        ("cpp-cache", "build", "compiler/unit.obj", "unit.cpp"),
+        ("dotnet-cache", "obj", "project.assets.json", "notes.json"),
+        (
+            "java-cache",
+            "target",
+            "classes/Sample.class",
+            "Sample.java",
+        ),
+        ("wer-cache", "CrashDumps", "process.DMP", "report.txt"),
+    ] {
+        let path = root.join(dir);
+        let protected = format!("src/{hit}");
+        for file in [hit, miss, &protected] {
+            let file = path.join(file);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, [7u8; 8192]).unwrap();
+            File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_times(FileTimes::new().set_modified(old))
+                .unwrap();
+        }
+        if id == "win-temp" {
+            let recent = path.join("new.tmp");
+            fs::write(&recent, [1u8; 8192]).unwrap();
+            keep.push(recent);
+            // A cached, unrestricted measurement must not bypass the scoped rule.
+            assert_eq!(dir_size_with_min_age(&path, Some(7)).1, 3);
+        }
+        remove.push(path.join(hit));
+        keep.extend([path.join(miss), path.join(protected)]);
+        let cat = scan_existing_dirs_category(id, id, id, vec![path]).unwrap();
+        assert_eq!(cat.file_count, 1, "{id}");
+        categories.push(cat);
+    }
+    let scan = finalize_scan_result(
+        categories,
+        &diagnostics,
+        ColonyConfig {
+            scout_workers: 1,
+            engineer_workers: 3,
+        },
+        &std::collections::HashSet::new(),
+        chrono::Local::now().timestamp_millis(),
+    );
+    assert!(scan.complete);
+    assert_eq!(scan.total_file_count, remove.len() as u64);
+    let ids: Vec<_> = scan
+        .categories
+        .iter()
+        .map(|category| category.id.clone())
+        .collect();
+    let report = do_clean(None, scan, &ids, &[]);
+    assert_eq!(report.deleted_files, remove.len() as u64, "{report:?}");
+    assert!(keep.iter().all(|file| file.is_file()));
+    assert!(remove.iter().all(|file| !file.exists()));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn package_and_go_caches_require_matching_bucket_layouts() {
+    let root = temp_root("hash-buckets");
+    fs::create_dir(&root).unwrap();
+    // TEMP can use an 8.3 alias. Compare with the same resolved root as the scanner.
+    let root = fs::canonicalize(root).unwrap();
+    let diagnostics = Arc::new(ScanDiagnostics::default());
+    let _guard = install_test_scan_diagnostics(diagnostics.clone());
+    let npm = root.join("npm-cache");
+    let go = root.join("custom-go-cache");
+    let data = "a".repeat(124);
+    let index = "c".repeat(60);
+    let action = "d".repeat(64);
+    let hits = [
+        npm.join(format!("_cacache/content-v2/sha512/aa/bb/{data}")),
+        npm.join(format!("_cacache/index-v5/00/af/{index}")),
+        npm.join("_logs/2026-debug-0.log"),
+        go.join(format!("dd/{action}-a")),
+        go.join(format!("dd/{action}-d")),
+    ];
+    let misses = [
+        npm.join("private.log"),
+        npm.join("_npx/01/project/index.js"),
+        npm.join("_logs/personal.txt"),
+        npm.join(format!("_cacache/index-v5/zz/zz/{index}")),
+        npm.join(format!("_cacache/content-v2/sha512/aa/bb/{index}")),
+        go.join(format!("de/{action}-d")),
+        go.join(format!("dd/{action}-x")),
+        go.join("dd/main.go"),
+        go.join("go.mod"),
+    ];
+    for file in hits.iter().chain(&misses) {
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, [2u8; 8192]).unwrap();
+    }
+    let categories = vec![
+        scan_existing_dirs_category("go-cache", "go", "test", vec![go]).unwrap(),
+        scan_existing_dirs_category("node-cache", "node", "test", vec![npm]).unwrap(),
+    ];
+    let scan = finalize_scan_result(
+        categories,
+        &diagnostics,
+        ColonyConfig {
+            scout_workers: 1,
+            engineer_workers: 1,
+        },
+        &std::collections::HashSet::new(),
+        chrono::Local::now().timestamp_millis(),
+    );
+    assert_eq!(scan.total_file_count, hits.len() as u64);
+    let plan = scan.plan.lock().unwrap();
+    assert!(hits.iter().all(|hit| plan
+        .files
+        .contains_key(&normalize_path_key(&hit.to_string_lossy()))));
+    assert!(misses.iter().all(|miss| !plan
+        .files
+        .contains_key(&normalize_path_key(&miss.to_string_lossy()))));
+    fs::remove_dir_all(root).unwrap();
 }
