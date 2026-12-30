@@ -58,6 +58,16 @@ struct Notice {
 }
 
 impl Notice {
+    #[cfg(windows)]
+    fn coding(name: &str) -> Self {
+        Self {
+            source: name.into(),
+            title: "本轮回复已完成".into(),
+            body: "可返回查看结果".into(),
+            kind: "coding",
+        }
+    }
+
     fn send(&self, app: &AppHandle) -> Result<(), AppError> {
         let cfg = app.state::<AppState>().config.snapshot().overlay;
         if cfg.desktop
@@ -71,6 +81,11 @@ impl Notice {
         }
         Ok(())
     }
+}
+
+#[cfg(all(test, windows, feature = "desktop-tests"))]
+pub(super) fn coding_fixture(name: &str) -> impl serde::Serialize + Clone {
+    Notice::coding(name)
 }
 
 #[cfg(windows)]
@@ -146,7 +161,11 @@ impl TrayGesture {
                                 {
                                     return;
                                 }
-                                result.unwrap_or("已固定，无法确认托盘状态")
+                                if cfg.keep_tray_icons.contains(&id) {
+                                    "已固定，按设置保留原托盘图标"
+                                } else {
+                                    result.unwrap_or("已固定，无法确认托盘状态")
+                                }
                             }
                             Err(AppError::Invalid(_)) => "最多固定 12 个应用",
                             Err(_) => "保存固定应用失败",
@@ -160,6 +179,51 @@ impl TrayGesture {
             }
             Click(_) => {}
         }
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn island_move_pin(app: AppHandle, id: String, target: String) -> Result<bool, IpcError> {
+    #[cfg(windows)]
+    return app
+        .state::<AppState>()
+        .config
+        .move_tray_pin(&id, &target)
+        .map_err(Into::into);
+    #[cfg(not(windows))]
+    {
+        let _ = (app, id, target);
+        Ok(false)
+    }
+}
+
+#[derive(serde::Serialize, specta::Type)]
+pub struct TrayState {
+    id: String,
+    snapshot: String,
+    unread: Option<u32>,
+    syncing: bool,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn island_tray_state(app: AppHandle) -> Result<Vec<TrayState>, IpcError> {
+    #[cfg(windows)]
+    {
+        let cfg = app.state::<AppState>().config.snapshot().overlay;
+        if !cfg.desktop || cfg.tray_pins.is_empty() {
+            return Ok(vec![]);
+        }
+        tauri::async_runtime::spawn_blocking(move || tray_apps::status::read(&cfg.tray_pins))
+            .await
+            .map_err(AppError::Tauri)?
+            .map_err(Into::into)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        Ok(vec![])
     }
 }
 

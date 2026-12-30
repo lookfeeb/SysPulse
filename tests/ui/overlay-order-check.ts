@@ -1,4 +1,4 @@
-import { overlayOrderFixture as fixture } from "./fixtures";
+import { overlayOrderFixture as fixture, pinsFixture } from "./fixtures";
 import { useConfigStore } from "../../src/stores/configStore";
 
 /** Run on the General page of ?overlay-order. Events only touch the mock IPC. */
@@ -106,4 +106,94 @@ export async function checkOverlayOrder() {
   results.push("外部配置变化取消旧拖动，不覆盖新配置");
   await reset();
   return results;
+}
+
+/** Run on the General page of ?island-pins with simulated tray data. */
+export async function checkIslandPins() {
+  const wait = (ms = 170) => new Promise(resolve => setTimeout(resolve, ms));
+  const check = (ok: unknown, reason: string) => { if (!ok) throw new Error(reason); };
+  const order = () => [...document.querySelectorAll<HTMLElement>("[data-pin-id]")].map(e => e.dataset.pinId);
+  const click = (selector: string) => document.querySelector<HTMLElement>(selector)!.click();
+  const original = ["syspulse.exe", "example.exe", "music.exe", "offline.exe"];
+  await pinsFixture.replace(original);
+  await wait();
+  const scans = pinsFixture.scans;
+  click(".island-pins summary");
+  await wait();
+  check(pinsFixture.scans > scans && order().join() === original.join(), "Missing pin scan");
+  const text = document.querySelector(".island-pin-list")!.textContent!;
+  for (const state of ["自身图标", "已隐藏", "仅折叠到 ∧", "未确认隐藏", "未检测到应用"]) {
+    check(text.includes(state), "Missing " + state);
+  }
+  check(document.querySelector('[aria-label="上移 SysPulse"]')!.hasAttribute("disabled"), "Up boundary");
+  check(document.querySelector('[aria-label="下移 offline"]')!.hasAttribute("disabled"), "Down boundary");
+  const keep = (id: string) => document.querySelector<HTMLInputElement>(
+    '[data-pin-id="' + id + '.exe"] input[type=checkbox]');
+  const state = (id: string) => document.querySelector<HTMLElement>(
+    '[data-pin-id="' + id + '.exe"] .island-pin-status')?.dataset.state;
+  check(!keep("syspulse"), "Own icon must not offer exceptions");
+  fixture.failNext = true;
+  keep("example")!.click();
+  await wait(290);
+  check(!keep("example")!.checked && state("example") === "hidden", "Save failure rollback");
+  keep("example")!.click();
+  await wait(290);
+  check(keep("example")!.checked && state("example") === "kept" && state("music") === "folded",
+    "Only the selected app should be restored");
+  check(!document.querySelector(".island-symbol.apps + .island-row .island-result"), "Stale hidden count");
+  click(".island-footer button");
+  await wait(290);
+  check(keep("example")!.checked && state("music") === "normal", "Global pause lost exception");
+  const resume = [...document.querySelectorAll("button")].find(b => b.textContent === "恢复隐藏");
+  check(resume, "Missing resume control");
+  resume!.click();
+  await wait(290);
+  check(keep("example")!.checked && state("music") === "folded", "Resume ignored exception");
+  keep("example")!.click();
+  await wait(290);
+  check(state("example") === "hidden", "Hide after removing exception");
+  keep("offline")!.click();
+  await wait(290);
+  check(state("offline") === "kept", "Offline preference");
+  const before = pinsFixture.edits;
+  click('[aria-label="下移 SysPulse"]');
+  await wait(25);
+  click('[aria-label="取消固定 offline"]');
+  await wait();
+  check(pinsFixture.edits === before + 1 && order()[1] === "syspulse.exe", "Concurrent edits");
+  click('[aria-label="上移 SysPulse"]');
+  await wait();
+  check(order().join() === original.join(), "Wrong order");
+  pinsFixture.failEdit = true;
+  click('[aria-label="取消固定 offline"]');
+  await wait();
+  check(order().includes("offline.exe"), "Removed on error");
+  pinsFixture.failEdit = false;
+  click('[aria-label="取消固定 offline"]');
+  await wait();
+  check(!order().includes("offline.exe"), "Did not remove offline pin");
+  check(!useConfigStore.getState().config!.overlay.keepTrayIcons.length, "Unpin left a stale preference");
+  pinsFixture.failScan = true;
+  click(".island-pins .island-row button");
+  await wait();
+  check(!!document.querySelector(".island-pins .island-warning") && order().length === 3, "Scan failure");
+  pinsFixture.failScan = false;
+  click(".island-pins .island-row button");
+  await wait();
+  check(!document.querySelector(".island-pins .island-warning"), "Scan retry");
+  await pinsFixture.replace([...original, ...Array.from({length:8}, (_,i) => "LongName".repeat(20) + i + ".exe")]);
+  await wait();
+  const list = document.querySelector<HTMLElement>(".island-pin-list")!;
+  check(order().length === 12 && list.clientWidth === list.scrollWidth &&
+    list.clientHeight <= 272 && list.scrollHeight > list.clientHeight, "Pin list overflow");
+  await pinsFixture.replace(["offline.exe"]);
+  await wait();
+  click('[aria-label="取消固定 offline"]');
+  await wait();
+  check(!document.querySelector(".island-pins"), "Empty list");
+  const closed = pinsFixture.scans;
+  await pinsFixture.replace(original);
+  await wait();
+  check(pinsFixture.scans === closed && !document.querySelector(".island-pin-list"), "Unexpected background scan");
+  return "individual tray preference, pause, resume, order, boundaries, duplicate guard, retry, offline, long names, 12 pins, empty";
 }

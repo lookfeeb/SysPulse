@@ -1,19 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { IslandApp, OverlayConfig } from "@/bindings";
+import type { IslandApp, OverlayConfig, TrayState } from "@/bindings";
+import { noticePin, showBanner, sourceKey, type Notice } from "./noticePreferences";
+import { isQuiet, quietEnd, quietOptions, timedQuiet, watchQuietEnd } from "../src/utils/islandTiming";
+import { HISTORY_LIMIT, UNDO_MS, NoticeHistory, matchesFeed, type Feed } from "./noticeHistory";
 import "./island.css";
 
-const HISTORY_LIMIT = 100;
-const NOTICE_MS = 4800;
 const noticeTime = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
-
-interface Notice {
-  kind: "windows" | "coding" | "preview";
-  source: string;
-  title: string;
-  body: string;
-  at: number;
-}
 
 function sameSource(a: Notice, b: Notice) {
   return a.kind === b.kind && a.source === b.source;
@@ -34,6 +27,7 @@ function button(cls: string, text: string, action: () => void) {
 }
 
 const paths = {
+  moon: "M20.5 14A9 9 0 0 1 10 3.5 9 9 0 1 0 20.5 14Z",
   back: "M15 4.5 7.5 12l7.5 7.5",
   close: "M6 6l12 12M18 6 6 18",
   settings: "M9.5 4 10 2h4l.5 2 2 1.2 2.1-.6 2 3.5-1.6 1.5v4.8l1.6 1.5-2 3.5-2.1-.6-2 1.2-.5 2h-4l-.5-2-2-1.2-2.1.6-2-3.5L5 14.4V9.6L3.4 8.1l2-3.5 2.1.6Z M15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0Z",
@@ -52,20 +46,21 @@ function symbol(name: keyof typeof paths) {
   return svg;
 }
 
-function iconButton(cls: string, label: string, icon: "back" | "close" | "settings", action: () => void) {
+function iconButton(cls: string, label: string, icon: "back" | "close" | "settings" | "moon", action: () => void) {
   const node = button(cls + " island-control", "", action);
   node.setAttribute("aria-label", label);
+  node.title = label;
   node.append(symbol(icon));
   return node;
 }
 
-// Explorer snapshots can be monochrome in either Windows theme. Ignore
-// transparent padding and pick a contrasting tile without tinting the logo.
-function needsLightTile(img: HTMLImageElement) {
+// A full-size icon with its own background needs no second tile behind it.
+// Transparent logos and small tray snapshots still need a contrasting surface.
+function pinTile(img: HTMLImageElement, fitsTile: boolean) {
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = 20;
   const ctx = canvas.getContext("2d");
-  if (!ctx) return true;
+  if (!ctx) return "light-tile";
   ctx.drawImage(img, 0, 0, 20, 20);
   const pixels = ctx.getImageData(0, 0, 20, 20).data;
   let weight = 0;
@@ -75,7 +70,19 @@ function needsLightTile(img: HTMLImageElement) {
     weight += alpha;
     brightness += alpha * (pixels[i] * .213 + pixels[i + 1] * .715 + pixels[i + 2] * .072);
   }
-  return brightness < 145 * weight;
+  // Ignore rounded corners but require opaque pixels along all four sides.
+  const opaque = (x: number, y: number) => pixels[(y * 20 + x) * 4 + 3] >= 240;
+  if (fitsTile && weight >= 20 * 20 * 255 * .88) {
+    let covered = true;
+    for (let i = 6; i < 14; i++) {
+      if (!(opaque(i, 0) && opaque(i, 19) && opaque(0, i) && opaque(19, i))) {
+        covered = false;
+        break;
+      }
+    }
+    if (covered) return "full-tile";
+  }
+  return brightness < 145 * weight ? "light-tile" : "dark-tile";
 }
 
 export async function installIsland(root: HTMLElement, refit: () => void) {
@@ -87,14 +94,23 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
   let group: Notice | undefined;
   let appScroll = { pins: 0, notices: 0 };
   let timer = 0;
+  let stopQuietWatch: (() => void) | undefined;
   let opening: string | undefined;
   let pressing = false;
   let pressedOpenStrip = false;
-  let recent: Notice[] = [];
+  const history = new NoticeHistory();
+  let feed: Feed = "all";
+  let undoTimer = 0;
   let queue: Notice[] = [];
   let current: Notice | undefined;
   let apps: IslandApp[] | undefined;
-  let pinPress: { id: string; x: number; y: number; moved: boolean } | undefined;
+  let pinPress: { id: string; x: number; y: number; moved: boolean; pointer: number;
+    ended: boolean; returning: boolean; origin: DOMRect } | undefined;
+  let scrollTimer = 0;
+  let trayTimer = 0;
+  let moving = false;
+  const snapshots = new Map<string, string>();
+  let states = new Map<string, TrayState>();
   let appsDirty = false;
   let trayRequest = 0;
   let feedbackTimer = 0;
@@ -116,12 +132,13 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
 
   function collapse() {
     window.clearTimeout(timer);
+    stopTray();
     mode = "closed";
+    // A pinned process may exit while the panel is closed and polling is paused.
+    apps = undefined;
     group = undefined;
     current = undefined;
-    pinPress = undefined;
     window.clearTimeout(pressReleaseTimer);
-    root.classList.remove("returning");
     panel.replaceChildren();
     document.body.classList.remove("expanded");
     refit();
@@ -135,12 +152,68 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
 
   const dismiss = () => iconButton("island-dismiss", "收起", "close", close);
 
+  let writing = false;
+  async function savePreference(patch: Partial<OverlayConfig>, control: HTMLButtonElement) {
+    if (writing) return;
+    writing = control.disabled = true;
+    try {
+      // The config event updates both the settings window and this panel.
+      await invoke("set_config", { args: { patch: { overlay: patch } } });
+    } catch {
+      if (control.isConnected) {
+        if (mode === "apps") {
+          if (control.closest(".quiet-picker")) renderApps();
+          feedback("设置保存失败，请重试");
+        }
+        else actionError(control, "保存失败，请重试");
+      }
+    } finally {
+      writing = control.disabled = false;
+    }
+  }
+
+  function actionError(control: HTMLButtonElement, text: string) {
+    const bar = control.parentElement!;
+    bar.querySelector(".action-error")?.remove();
+    const error = element("span", "action-error", text);
+    error.setAttribute("role", "status");
+    bar.append(error);
+    refit();
+  }
+
+  // Reuse the same in-flight icon query for a burst of notifications.
+  let iconQuery: Promise<IslandApp[]> | undefined;
+  function noticeIcon(badge: HTMLElement, id: string) {
+    const paint = (app?: IslandApp) => {
+      if (!app?.icon) return;
+      const img = element("img", "");
+      img.alt = "";
+      img.draggable = false;
+      img.onload = () => {
+        if (!badge.isConnected || !config?.trayPins.includes(id)) return;
+        const side = Math.min(img.naturalWidth, img.naturalHeight) / devicePixelRatio;
+        img.style.maxWidth = img.style.maxHeight = side + "px";
+        badge.classList.add(pinTile(img, side >= badge.clientWidth && img.naturalWidth === img.naturalHeight));
+        badge.replaceChildren(img);
+      };
+      img.src = app.icon;
+    };
+    const cached = apps?.find(app => app.id === id);
+    if (cached?.icon) { paint(cached); return; }
+    iconQuery ??= invoke<IslandApp[]>("island_tray_apps").finally(() => { iconQuery = undefined; });
+    void iconQuery.then(data => paint(data.find(app => app.id === id))).catch(() => {});
+  }
+
   function row(n: Notice, count = 1) {
     const node = element("div", "notice-row");
     node.dataset.kind = n.kind;
     const badge = element("span", "notice-mark");
     if (n.kind === "windows") {
-      if (/^(calendar|日历)$/i.test(n.source)) {
+      const pin = noticePin(n, config?.trayPins ?? []);
+      if (pin) {
+        badge.append(symbol("bell"));
+        noticeIcon(badge, pin);
+      } else if (/^(calendar|日历)$/i.test(n.source)) {
         const date = new Date(n.at);
         badge.classList.add("calendar");
         badge.append(element("small", "", date.toLocaleDateString("zh-CN", { weekday: "short" })), String(date.getDate()));
@@ -172,8 +245,9 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     meta.append(element("span", "", n.source));
     if (count > 1) meta.append(element("span", "notice-count", count + " 条"));
     meta.append(time);
-    copy.append(meta, element("strong", "", n.title));
-    if (n.body && (n.kind !== "coding" || n.body !== "可返回查看结果")) {
+    const hidden = config?.privatePreviews && n.kind === "windows" && mode !== "history";
+    copy.append(meta, element("strong", "", hidden ? "收到新通知" : n.title));
+    if (!hidden && n.body && (n.kind !== "coding" || n.body !== "可返回查看结果")) {
       copy.append(element("small", "", n.body));
     }
     node.append(badge, copy);
@@ -186,14 +260,15 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     current = n;
     document.body.classList.add("expanded");
     panel.dataset.view = mode;
-    const count = recent.filter(item => sameSource(item, n)).length;
+    const count = history.items.filter(item => sameSource(item, n)).length;
     const card = row(n, count);
     const open = button("notice-open", "", () => showHistory(count > 1 ? n : undefined));
     open.append(card);
     // A new surface restarts the entrance even for consecutive notices of the same kind.
     const surface = element("div", "notice-surface");
     surface.dataset.kind = n.kind;
-    surface.style.setProperty("--notice-duration", NOTICE_MS + "ms");
+    const duration = config?.noticeDurationMs || 4800;
+    surface.style.setProperty("--notice-duration", duration + "ms");
     if (count > 1) {
       surface.classList.add("stacked");
       if (count > 2) surface.append(element("div", "notice-sheet deep"));
@@ -209,17 +284,47 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
         { boxShadow: "inset 0 0 0 1px #ffffff20" },
       ], 820);
     }
-    timer = window.setTimeout(close, NOTICE_MS);
+    // Pause only the exit animation. The entrance should always finish.
+    let remaining = duration;
+    let started = performance.now();
+    let hovering = false;
+    let focused = false;
+    const updatePause = () => {
+      if (!surface.isConnected || current !== n) return;
+      const paused = hovering || focused;
+      if (paused === surface.classList.contains("reading")) return;
+      if (paused) {
+        const left = remaining - (performance.now() - started);
+        if (left <= 220) return; // Already fading out.
+        remaining = left;
+        window.clearTimeout(timer);
+      } else {
+        started = performance.now();
+        timer = window.setTimeout(close, remaining);
+      }
+      surface.classList.toggle("reading", paused);
+    };
+    // A banner appearing under a stationary cursor must still time out.
+    surface.addEventListener("pointermove", e => {
+      if (e.pointerType === "touch" || hovering) return;
+      hovering = true;
+      updatePause();
+    });
+    const leave = () => { hovering = false; updatePause(); };
+    surface.addEventListener("pointerleave", leave);
+    surface.addEventListener("pointercancel", leave);
+    surface.addEventListener("focusin", e => {
+      focused = (e.target as Element).matches(":focus-visible");
+      updatePause();
+    });
+    surface.addEventListener("focusout", () => { focused = false; updatePause(); });
+    timer = window.setTimeout(close, duration);
   }
 
   function historyItem(n: Notice) {
     const item = row(n);
     const remove = iconButton("notice-remove", "清除该通知", "close", () => {
-      recent = recent.filter(entry => entry !== n);
-      item.remove();
-      if (!recent.length) collapse();
-      else if (!panel.querySelector(".notice-row")) showHistory();
-      else refit();
+      clearHistory(entry => entry === n, item);
     });
     const copy = item.querySelector<HTMLElement>(".notice-copy")!;
     const details = button("notice-details", "", () => {
@@ -230,7 +335,43 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     });
     details.setAttribute("aria-expanded", "false");
     details.append(copy);
-    item.append(details, remove);
+    const content = element("div", "notice-content");
+    content.append(details);
+    if (n.kind !== "preview") {
+      const actions = element("div", "notice-actions");
+      const pin = noticePin(n, config?.trayPins ?? []);
+      if (pin) {
+        const launch = button("notice-launch", "打开应用", async () => {
+          if (opening || !config?.trayPins.includes(pin)) return;
+          opening = pin;
+          launch.disabled = true;
+          try {
+            await invoke("island_open_app", { id: pin });
+            if (launch.isConnected) collapse();
+          } catch {
+            if (launch.isConnected) actionError(launch, "无法打开，请确认应用正在运行");
+          } finally {
+            opening = undefined;
+            launch.disabled = false;
+          }
+        });
+        actions.append(launch);
+      }
+      const key = sourceKey(n);
+      const muted = config?.mutedSources ?? [];
+      const silent = muted.includes(key);
+      const mute = button("notice-mute", silent ? "取消静音" : "静音此来源", () => {
+        if (!silent && muted.length >= 100) {
+          actionError(mute, "已静音 100 个来源，请先在设置中移除");
+          return;
+        }
+        void savePreference({ mutedSources: silent ? muted.filter(s => s !== key) : [...muted, key] }, mute);
+      });
+      actions.append(mute);
+      if (!group) actions.append(button("notice-source", "同来源", () => showHistory(n, feed)));
+      content.append(actions);
+    }
+    item.append(content, remove);
     return item;
   }
 
@@ -242,7 +383,66 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     if (notices) notices.scrollTop = appScroll.notices;
   }
 
-  function showHistory(source?: Notice) {
+  function inView(n: Notice) {
+    return matchesFeed(n, feed, group);
+  }
+
+  function updateUndo() {
+    panel.querySelector(".undo-clear")?.remove();
+    panel.querySelector(".undo-bar")?.remove();
+    if (!history.canUndo || (mode !== "apps" && mode !== "history")) return;
+    const undo = button("undo-clear", "撤销", () => {
+      window.clearTimeout(undoTimer);
+      history.undo();
+      if (mode === "apps") renderApps();
+      else showHistory(group, feed);
+    });
+    undo.title = "撤销上次清除";
+    undo.setAttribute("aria-label", undo.title);
+    if (mode === "apps" && !history.items.length) {
+      const bar = element("div", "recent-heading undo-bar");
+      bar.append(element("span", "", "通知已清空"), undo);
+      panel.append(bar);
+    } else {
+      panel.querySelector(".recent-heading .island-manage")?.before(undo);
+    }
+  }
+
+  function clearHistory(matches: (n: Notice) => boolean, item?: HTMLElement) {
+    history.clear(matches);
+    window.clearTimeout(undoTimer);
+    undoTimer = window.setTimeout(() => {
+      history.forget();
+      updateUndo();
+      if (mode === "apps" || mode === "history") refit();
+    }, UNDO_MS);
+    if (mode === "apps") {
+      const grid = panel.querySelector<HTMLElement>(".app-grid");
+      const offset = grid?.scrollTop ?? 0;
+      renderApps();
+      const next = panel.querySelector<HTMLElement>(".app-grid");
+      if (next) next.scrollTop = offset;
+    } else if (!history.items.length) backToApps();
+    else if (item && history.items.some(inView)) {
+      item.remove();
+      updateCounts();
+      updateUndo();
+      refit();
+    } else showHistory(undefined, feed);
+  }
+
+  const feeds = { all: "全部", windows: "系统", coding: "编程" } as const;
+
+  function updateCounts() {
+    for (const control of panel.querySelectorAll<HTMLButtonElement>(".feed-choice")) {
+      const key = control.dataset.feed as Feed;
+      const count = history.items.filter(n => matchesFeed(n, key)).length;
+      control.textContent = feeds[key] + " " + count;
+      control.disabled = !count;
+    }
+  }
+
+  function showHistory(source?: Notice, category: Feed = "all") {
     // Switching from a group to all notifications stays in the same view.
     if (mode === "apps") {
       appScroll = {
@@ -253,9 +453,11 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
       appScroll = { pins: 0, notices: 0 };
     }
     window.clearTimeout(timer);
+    stopTray();
     mode = "history";
     root.classList.remove("has-unread");
-    group = source && recent.some(n => sameSource(n, source)) ? source : undefined;
+    group = source && history.items.some(n => sameSource(n, source)) ? source : undefined;
+    feed = history.items.some(n => matchesFeed(n, category)) ? category : "all";
     current = undefined;
     queue = [];
     document.body.classList.add("expanded");
@@ -265,24 +467,37 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
       iconButton("history-back", "返回应用面板", "back", backToApps),
       element("strong", "", group?.source ?? "通知中心"),
     );
-    if (group) header.append(button("history-action", "全部", () => showHistory()));
-    header.append(button("island-manage history-action", group ? "清除本组" : "清空", () => {
-      const selected = group;
-      recent = selected ? recent.filter(n => !sameSource(n, selected)) : [];
-      if (recent.length) showHistory();
-      else collapse();
-    }), dismiss());
+    if (group) header.append(button("history-action", feeds[feed], () => showHistory(undefined, feed)));
+    const clearLabel = group ? "清除本组" : feed === "all" ? "清空" : "清除此类";
+    header.append(button("island-manage history-action", clearLabel, () => clearHistory(inView)), dismiss());
     const list = element("div", "recent-list");
     list.tabIndex = 0;
     list.setAttribute("role", "region");
     list.setAttribute("aria-label", "最近通知");
-    list.append(...recent.filter(n => !group || sameSource(n, group)).map(historyItem));
-    panel.replaceChildren(header, list);
+    list.append(...history.items.filter(inView).map(historyItem));
+    panel.replaceChildren(header);
+    if (!group) {
+      const tabs = element("div", "history-feeds");
+      tabs.setAttribute("role", "group");
+      tabs.setAttribute("aria-label", "按通知类型筛选");
+      for (const key of Object.keys(feeds) as Feed[]) {
+        const choice = button("feed-choice", "", () => {
+          if (key !== feed) showHistory(undefined, key);
+        });
+        choice.dataset.feed = key;
+        choice.setAttribute("aria-pressed", String(feed === key));
+        tabs.append(choice);
+      }
+      panel.append(tabs);
+      updateCounts();
+    }
+    panel.append(list);
+    updateUndo();
     refit();
   }
 
   async function activate(id: string, node: HTMLButtonElement, menu = false) {
-    if (opening) return;
+    if (opening || moving) return;
     const session = trayRequest;
     opening = id;
     node.disabled = true;
@@ -292,6 +507,12 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     } catch (error) {
       if (mode !== "apps" || session !== trayRequest) return;
       const code = (error as {code?: string} | null)?.code;
+      if (code === "NOT_FOUND") {
+        apps = apps?.filter(app => app.id !== id);
+        states.delete(id);
+        snapshots.delete(id);
+        refreshApps();
+      }
       feedback(code === "NOT_FOUND" ? "应用已退出，请先启动"
         : menu ? "无法调出该应用的托盘菜单" : "暂时无法打开，点击重试");
     } finally {
@@ -302,46 +523,122 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
 
   function renderPins(grid: HTMLElement, pins: string[]) {
     grid.replaceChildren();
+    // Pins persist across restarts. Only running applications belong in the grid.
     for (const id of pins) {
       const app = apps?.find(a => a.id === id);
-      const name = app?.name ?? id.replace(/\.exe$/i, "");
+      if (!app) continue;
       const node = button("app-pin", "", () => {
         if (pinPress?.moved) return;
-        if (apps && !app) feedback("应用未运行，请先启动");
-        else void activate(id, node);
+        void activate(id, node);
       });
       node.dataset.pin = id;
       node.addEventListener("contextmenu", e => {
-        // Consume even unavailable pins so the overlay menu never takes over.
         e.preventDefault();
         e.stopPropagation();
-        if (apps && !app) feedback("应用未运行，请先启动");
-        else void activate(id, node, true);
+        void activate(id, node, true);
       });
       node.addEventListener("pointerdown", e => {
-        if (e.button !== 0) return;
-        pinPress = { id, x: e.screenX, y: e.screenY, moved: false };
+        if (e.button !== 0 || moving || opening || (pinPress && !pinPress.ended)) return;
+        window.clearTimeout(pressReleaseTimer);
+        pinPress = { id, x: e.screenX, y: e.screenY, moved: false, pointer: e.pointerId,
+          ended: false, returning: false, origin: node.getBoundingClientRect() };
         if (e.isTrusted) node.setPointerCapture(e.pointerId);
       });
-      node.setAttribute("aria-label", app || !apps ? name : name + " · 未运行或不可用");
-      // Offline pins must still be draggable back to the notification area.
-      node.setAttribute("aria-disabled", String(!!apps && !app));
-      const fallback = () => node.replaceChildren(element("span", "pin-letter", name.slice(0, 1).toUpperCase()));
-      if (app?.icon) {
+      const fallback = () => node.prepend(element("span", "pin-letter", app.name.slice(0, 1).toUpperCase()));
+      if (app.icon) {
         const img = element("img", "");
         img.alt = "";
         img.draggable = false;
         img.onload = () => {
-          node.classList.toggle("light-tile", needsLightTile(img));
           // A small tray bitmap should stay at native resolution on high-DPI displays.
           const side = Math.min(img.naturalWidth, img.naturalHeight) / window.devicePixelRatio;
           img.style.maxWidth = img.style.maxHeight = side + "px";
+          node.classList.add(pinTile(img, side >= node.clientWidth && img.naturalWidth === img.naturalHeight));
         };
-        img.onerror = fallback;
+        img.onerror = () => { img.remove(); fallback(); };
         img.src = app.icon;
         node.append(img);
       } else fallback();
       grid.append(node);
+      updatePin(node, app, states.get(id));
+    }
+    if (!grid.childElementCount) {
+      grid.append(element("span", "pins-empty", apps ? "暂无运行中的固定应用" : ""));
+    }
+  }
+
+  function updatePin(node: HTMLElement, app: IslandApp, state?: TrayState) {
+    const count = state?.unread;
+    const badge = count ? (count > 99 ? "99+" : String(count)) : "";
+    const label = app.name + (badge ? " · " + badge + " 条未读" : "") + (state?.syncing ? " · 正在同步" : "");
+    if (node.getAttribute("aria-label") !== label) node.setAttribute("aria-label", label);
+    node.dataset.unread = badge;
+    node.classList.toggle("syncing", !!state?.syncing);
+
+    // Keep the high-resolution artwork. Explorer snapshots are often 16–25 px;
+    // show a changed snapshot as a small live inset, without stretching it.
+    const snapshot = state?.snapshot;
+    if (snapshot && !snapshots.has(app.id)) snapshots.set(app.id, snapshot);
+    const changed = snapshot && snapshot !== snapshots.get(app.id) && snapshot !== app.icon;
+    const old = node.querySelector<HTMLImageElement>(".pin-live");
+    if (!changed) { old?.remove(); return; }
+    if (old?.getAttribute("src") === snapshot) return;
+    const live = element("img", "pin-live");
+    live.alt = "";
+    live.draggable = false;
+    live.onload = () => {
+      live.style.maxWidth = live.style.maxHeight =
+        Math.min(live.naturalWidth, live.naturalHeight) / devicePixelRatio + "px";
+    };
+    live.onerror = () => live.remove();
+    live.src = snapshot;
+    old?.remove();
+    node.append(live);
+  }
+
+  function stopTray() {
+    ++trayRequest;
+    window.clearTimeout(trayTimer);
+    clearDropTarget();
+    pinPress = undefined;
+    root.classList.remove("returning");
+  }
+
+  async function refreshTray(request: number) {
+    const active = () => request === trayRequest && mode === "apps";
+    if (!active()) return;
+    try {
+      if (pinPress || opening || moving) return;
+      const data = await invoke<TrayState[]>("island_tray_state");
+      if (!active() || pinPress || opening || moving) return;
+      const next = new Map(data.map(state => [state.id, state]));
+      const pins = config?.trayPins ?? [];
+      const changed = pins.some(id => id !== "syspulse.exe" &&
+        next.has(id) !== !!apps?.some(a => a.id === id));
+      if (changed) {
+        const fresh = await invoke<IslandApp[]>("island_tray_apps");
+        if (!active() || pinPress || moving || opening) return;
+        apps = fresh;
+      }
+      states = next;
+      for (const id of snapshots.keys()) if (!states.has(id)) snapshots.delete(id);
+      const grid = panel.querySelector<HTMLElement>(".app-grid");
+      if (!grid) return;
+      if (changed) {
+        const offset = grid.scrollTop;
+        renderPins(grid, pins);
+        grid.scrollTop = offset;
+        refit();
+      } else {
+        for (const node of grid.querySelectorAll<HTMLElement>(".app-pin")) {
+          const app = apps?.find(a => a.id === node.dataset.pin);
+          if (app) updatePin(node, app, states.get(app.id));
+        }
+      }
+    } catch {
+      // A transient Explorer failure must not remove pins or interrupt a drag.
+    } finally {
+      if (active()) trayTimer = window.setTimeout(() => void refreshTray(request), 3000);
     }
   }
 
@@ -353,6 +650,41 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     return item;
   }
 
+  function updateMoon() {
+    const moon = panel.querySelector<HTMLButtonElement>(".island-quiet");
+    if (!moon || !config) return;
+    const quiet = isQuiet(config);
+    const state = !quiet ? "开启勿扰" : config.quietIsland ? "关闭勿扰"
+      : "关闭勿扰（" + quietEnd(config.quietUntil) + " 自动恢复）";
+    moon.title = state + " · 右键选择时长";
+    moon.setAttribute("aria-pressed", String(quiet));
+    moon.setAttribute("aria-description", moon.title);
+  }
+
+  function quietPicker(heading: HTMLElement) {
+    const picker = element("div", "quiet-picker");
+    picker.setAttribute("role", "group");
+    picker.setAttribute("aria-label", "勿扰时长");
+    const restore = () => {
+      picker.replaceWith(heading);
+      updateMoon();
+    };
+    picker.append(iconButton("quiet-back", "返回应用", "back", restore));
+    for (const {minutes, label} of quietOptions) {
+      const choice = button("quiet-choice", label.replace(" ", ""), () => {
+        void savePreference(timedQuiet(minutes), choice);
+      });
+      choice.title = "勿扰 " + label;
+      picker.append(choice);
+    }
+    picker.addEventListener("contextmenu", e => {
+      e.stopPropagation();
+      e.preventDefault();
+      restore();
+    });
+    heading.replaceWith(picker);
+  }
+
   function renderApps() {
     appsDirty = false;
     const heading = element("header", "island-heading");
@@ -360,11 +692,20 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
       collapse();
       void invoke("show_config_window");
     });
-    heading.append(element("strong", "", "应用"), manage, dismiss());
+    const moon = iconButton("island-quiet", "灵动岛勿扰", "moon", () => {
+      if (config) void savePreference({ quietIsland: !isQuiet(config), quietUntil: 0 }, moon);
+    });
+    moon.addEventListener("contextmenu", e => {
+      e.stopPropagation();
+      e.preventDefault();
+      quietPicker(heading);
+    });
+    heading.append(element("strong", "", "应用"), moon, manage, dismiss());
     const result = panel.querySelector(".drop-result");
     const card = element("div", "app-card");
     card.append(heading);
     panel.replaceChildren(card);
+    updateMoon();
     if (result) panel.prepend(result);
     const pins = config?.trayPins ?? [];
     if (pins.length === 0) {
@@ -374,23 +715,24 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     } else {
       const grid = element("div", "app-grid");
       grid.setAttribute("role", "group");
-      grid.setAttribute("aria-label", "固定应用，拖回托盘即可移除");
+      grid.setAttribute("aria-label", "固定应用，拖到其他图标上排序，拖回托盘移除");
       renderPins(grid, pins);
-      card.append(grid, element("div", "return-hint", "拖回托盘即可移除"));
+      card.append(grid, element("div", "return-hint", "拖动排序或拖回托盘"));
     }
-    if (recent.length) {
+    if (history.items.length) {
       const header = element("header", "recent-heading");
       const center = button("open-history", "最近通知 ›", () => showHistory());
       center.setAttribute("aria-label", "打开通知中心");
       header.append(center);
-      header.append(button("island-manage", "清空", () => { recent = []; renderApps(); }));
+      header.append(button("island-manage", "清空", () => clearHistory(() => true)));
       const list = element("div", "recent-list");
       list.tabIndex = 0;
       list.setAttribute("role", "region");
       list.setAttribute("aria-label", "最近通知");
-      list.append(...recent.map(recentItem));
+      list.append(...history.items.map(recentItem));
       panel.append(header, list);
     }
+    updateUndo();
     refit();
   }
 
@@ -402,6 +744,7 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
   }
 
   function showApps() {
+    stopTray();
     window.clearTimeout(timer);
     mode = "apps";
     root.classList.remove("has-unread");
@@ -411,7 +754,7 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     document.body.classList.add("expanded");
     panel.dataset.view = mode;
     renderApps();
-    const request = ++trayRequest;
+    const request = trayRequest;
     const pins = config?.trayPins;
     if (!pins?.length) return;
     void invoke<IslandApp[]>("island_tray_apps").then(data => {
@@ -420,15 +763,22 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
       if (!grid) return;
       apps = data;
       if (pinPress) appsDirty = true;
-      else renderPins(grid, pins);
+      else {
+        const offset = grid.scrollTop;
+        renderPins(grid, pins);
+        grid.scrollTop = offset;
+        refit();
+      }
     }).catch(() => {
       if (request !== trayRequest || mode !== "apps") return;
       feedback("无法读取托盘应用");
+    }).finally(() => {
+      if (pins.some(id => id !== "syspulse.exe")) void refreshTray(request);
     });
   }
 
   function allowed(n: Notice) {
-    return config?.desktop && (n.kind === "preview" || (n.kind === "coding" ? config.codingNotifications : config.windowsNotifications));
+    return !!config?.desktop && (n.kind === "preview" || (n.kind === "coding" ? config.codingNotifications : config.windowsNotifications));
   }
 
   function drain() {
@@ -442,23 +792,64 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
   // Hit-test the original press in CSS pixels, not the final pointer position.
   await listen<[number, number]>("island:return", async ({payload: [x, y]}) => {
     if (!config?.desktop || mode !== "apps") return;
-    const target = document.elementFromPoint(x, y)?.closest<HTMLElement>(".app-pin");
-    const id = target?.dataset.pin;
-    if (!id || !config.trayPins.includes(id) || pinPress?.id !== id) return;
-    pinPress.moved = true;
+    if (!pinPress || pinPress.returning) return;
+    const { id, origin } = pinPress;
+    if (!config.trayPins.includes(id) || x < origin.left || x >= origin.right ||
+        y < origin.top || y >= origin.bottom) return;
+    pinPress.moved = pinPress.returning = true;
+    clearDropTarget();
     root.classList.remove("returning");
     try {
       if (await invoke<boolean>("island_unpin_app", { id })) feedback("已取消固定");
     } catch { feedback("移除失败，请重试"); }
   });
   await listen<string>("island:drop", ({payload}) => feedback(payload));
+
+  function clearDropTarget() {
+    window.clearTimeout(scrollTimer);
+    panel.querySelector(".pin-target")?.classList.remove("pin-target");
+  }
+
+  function targetAt(x: number, y: number) {
+    const target = document.elementFromPoint(x, y)?.closest<HTMLElement>(".app-pin");
+    return target && panel.contains(target) && target.dataset.pin !== pinPress?.id ? target : undefined;
+  }
+
+  function highlightTarget(x: number, y: number) {
+    clearDropTarget();
+    targetAt(x, y)?.classList.add("pin-target");
+    const grid = panel.querySelector<HTMLElement>(".app-grid");
+    if (!grid || grid.scrollHeight <= grid.clientHeight) return;
+    const r = grid.getBoundingClientRect();
+    if (x < r.left || x > r.right || y < r.top || y > r.bottom) return;
+    const step = y < r.top + 10 ? -1 : y > r.bottom - 10 ? 1 : 0;
+    if (step) scrollTimer = window.setTimeout(() => {
+      const old = grid.scrollTop;
+      grid.scrollTop += step * (grid.firstElementChild!.clientHeight + 6);
+      if (grid.scrollTop !== old) highlightTarget(x, y);
+    }, 320);
+  }
+
   root.addEventListener("pointermove", e => {
-    if (!pinPress || !(e.buttons & 1)) return;
-    if (Math.hypot(e.screenX - pinPress.x, e.screenY - pinPress.y) >= 4) {
+    if (!pinPress || pinPress.ended || pinPress.returning || e.pointerId !== pinPress.pointer || !(e.buttons & 1)) return;
+    if (pinPress.moved || Math.hypot(e.screenX - pinPress.x, e.screenY - pinPress.y) >= 4) {
       pinPress.moved = true;
       root.classList.add("returning");
+      highlightTarget(e.clientX, e.clientY);
     }
   });
+
+  async function movePin(id: string, target: string) {
+    const request = trayRequest;
+    moving = true;
+    try {
+      if (!await invoke<boolean>("island_move_pin", { id, target })) throw new Error();
+      // The config event carries the authoritative order, including concurrent edits.
+    } catch {
+      if (request === trayRequest && mode === "apps") feedback("排序未保存，请重试");
+    } finally { moving = false; }
+  }
+
   root.addEventListener("click", e => {
     // Native release can open the panel before Chromium dispatches this click.
     if (pressedOpenStrip && mode !== "closed" && (e.target as Element).closest(".ov-strip")) close();
@@ -471,9 +862,19 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
       if (e.isTrusted) root.setPointerCapture(e.pointerId);
     }
   });
-  const release = () => {
-    if (pinPress) {
+  const release = (e: PointerEvent) => {
+    if (pinPress && !pinPress.ended && pinPress.pointer === e.pointerId && e.button !== 2) {
       const ended = pinPress;
+      ended.ended = true;
+      clearDropTarget();
+      if (e.type === "pointercancel") pinPress = undefined;
+      if (e.type === "pointerup" && ended.moved && !ended.returning) {
+        const target = targetAt(e.clientX, e.clientY)?.dataset.pin;
+        if (target) {
+          ended.returning = true;
+          void movePin(ended.id, target);
+        }
+      }
       root.classList.remove("returning");
       // Native mouse-up and WebView pointer-up can arrive in either order.
       window.clearTimeout(pressReleaseTimer);
@@ -491,7 +892,7 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
   window.addEventListener("pointerup", release);
   window.addEventListener("pointercancel", release);
   root.addEventListener("lostpointercapture", release);
-  root.addEventListener("pointerleave", e => { if (!e.buttons) release(); });
+  root.addEventListener("pointerleave", e => { if (!e.buttons) release(e); });
   window.addEventListener("keydown", e => { if (e.key === "Escape" && mode !== "closed") close(); });
   await listen<string>("island:input", ({ payload }) => {
     if (!config?.desktop) return;
@@ -502,22 +903,26 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
   await listen<Notice>("island:notice", ({ payload }) => {
     const n = { ...payload, at: Date.now() };
     if (!allowed(n)) return;
-    if (n.kind === "windows" && recent.some(r => n.at - r.at < 2000 && r.kind === n.kind &&
+    if (n.kind === "windows" && history.items.some(r => n.at - r.at < 2000 && r.kind === n.kind &&
       r.source === n.source && r.title === n.title && r.body === n.body)) return;
-    recent.unshift(n);
-    const evicted = recent.length > HISTORY_LIMIT ? recent.pop() : undefined;
+    const hadUndo = history.canUndo;
+    const evicted = history.push(n);
+    if (hadUndo && !history.canUndo) updateUndo();
     if (mode === "history") {
       const list = panel.querySelector<HTMLElement>(".recent-list")!;
       const offset = list.scrollTop;
-      if (!group || sameSource(group, n)) {
+      if (inView(n)) {
         const newest = historyItem(n);
         list.prepend(newest);
         if (offset > 0) list.scrollTop = offset + (newest.nextElementSibling instanceof HTMLElement
           ? newest.nextElementSibling.offsetTop - newest.offsetTop : newest.offsetHeight);
       }
-      if (evicted && (!group || sameSource(group, evicted))) list.lastElementChild?.remove();
-      if (!list.childElementCount) showHistory();
-      else refit();
+      if (evicted && inView(evicted)) list.lastElementChild?.remove();
+      if (!list.childElementCount) showHistory(undefined, feed);
+      else {
+        updateCounts();
+        refit();
+      }
       return;
     }
     if (mode === "apps") {
@@ -537,10 +942,11 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
       refit();
       return;
     }
+    if (!config || !showBanner(n, config)) return;
     root.classList.add("has-unread");
     // Keep one pending banner per source. An active burst stacks in place
     // without resetting the deadline for other apps waiting their turn.
-    if (current && sameSource(current, n) && !queue.length) {
+    if (current && sameSource(current, n) && !queue.length && !panel.querySelector(".notice-surface.reading")) {
       display(n);
       return;
     }
@@ -551,22 +957,55 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
   });
 
   return (cfg: OverlayConfig) => {
+    const previous = config;
     config = cfg;
-    if (pinPress && !cfg.trayPins?.includes(pinPress.id)) pinPress = undefined;
-    recent = recent.filter(allowed);
-    if (!recent.length) root.classList.remove("has-unread");
-    queue = queue.filter(allowed);
+    stopQuietWatch?.();
+    stopQuietWatch = cfg.desktop ? watchQuietEnd(cfg.quietUntil, updateMoon) : undefined;
+    for (const id of snapshots.keys()) if (!cfg.trayPins?.includes(id)) snapshots.delete(id);
+    for (const id of states.keys()) if (!cfg.trayPins?.includes(id)) states.delete(id);
+    history.retain(allowed);
+    if (!history.canUndo) window.clearTimeout(undoTimer);
+    queue = queue.filter(n => allowed(n) && showBanner(n, cfg));
+    if (!history.items.some(n => showBanner(n, cfg))) root.classList.remove("has-unread");
     if (!cfg.desktop) {
       pressing = false;
       root.classList.remove("tray-hover");
     }
-    if (!cfg.desktop || (current && !allowed(current))) {
+    if (!cfg.desktop || (current && (!allowed(current) || !showBanner(current, cfg)))) {
       if (mode !== "closed") collapse();
       drain();
-    } else if (mode === "apps") showApps();
-    else if (mode === "history") {
-      if (recent.length) showHistory(group);
-      else collapse();
-    } else if (mode === "notice") refit();
+    } else if (mode === "apps") {
+      if (previous?.anchor?.edge === cfg.anchor?.edge) {
+        appScroll = {
+          pins: panel.querySelector<HTMLElement>(".app-grid")?.scrollTop ?? 0,
+          notices: panel.querySelector<HTMLElement>(".recent-list")?.scrollTop ?? 0,
+        };
+        backToApps();
+      } else showApps();
+    } else if (mode === "history") {
+      if (history.items.length) {
+        const oldList = panel.querySelector<HTMLElement>(".recent-list")!;
+        const offset = oldList.scrollTop;
+        const expanded = [...oldList.children].map(node => node.classList.contains("detailed"));
+        const sameList = previous?.windowsNotifications === cfg.windowsNotifications &&
+          previous?.codingNotifications === cfg.codingNotifications;
+        showHistory(group, feed);
+        if (sameList) {
+          const list = panel.querySelector<HTMLElement>(".recent-list")!;
+          [...list.children].forEach((node, i) => {
+            if (!expanded[i]) return;
+            node.classList.add("detailed");
+            node.querySelector(".notice-details")?.setAttribute("aria-expanded", "true");
+          });
+          list.scrollTop = offset;
+          refit();
+        }
+      } else collapse();
+    } else if (mode === "notice" && current) {
+      // Apply privacy changes immediately without resetting the timeout or entrance.
+      const card = panel.querySelector(".notice-open");
+      card?.replaceChildren(row(current, history.items.filter(n => sameSource(n, current!)).length));
+      refit();
+    }
   };
 }

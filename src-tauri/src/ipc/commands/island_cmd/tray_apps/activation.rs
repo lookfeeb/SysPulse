@@ -3,15 +3,13 @@ use std::{thread::sleep, time::Duration};
 use windows::core::Interface;
 use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::{
-    Foundation::{BOOL, HWND, LPARAM, RECT},
+    Foundation::{BOOL, HWND, LPARAM},
     UI::Shell::{FOLDERID_OneDrive, SHGetKnownFolderPath, KF_FLAG_DEFAULT},
 };
 
 struct WindowSearch<'a> {
     pids: &'a [u32],
     visible: Option<HWND>,
-    hidden: Option<HWND>,
-    ambiguous: bool,
 }
 
 unsafe extern "system" fn find_window(hwnd: HWND, data: LPARAM) -> BOOL {
@@ -26,68 +24,48 @@ unsafe extern "system" fn find_window(hwnd: HWND, data: LPARAM) -> BOOL {
     {
         return BOOL(1);
     }
-    if IsWindowVisible(hwnd).as_bool() {
-        search.visible = Some(hwnd);
-        return BOOL(0);
+    // Only the application can reliably revive a window it hid itself.
+    if !IsWindowVisible(hwnd).as_bool() {
+        return BOOL(1);
     }
-    // Electron hides its main window on close. Never expose a message host,
-    // splash screen, owned dialog or one of several ambiguous hidden windows.
-    let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
-    let mut rect = RECT::default();
-    let mut class = [0u16; 64];
-    let len = GetClassNameW(hwnd, &mut class) as usize;
-    let electron = class[..len]
-        .iter()
-        .copied()
-        .eq("Chrome_WidgetWin_1".encode_utf16());
-    if (style & WS_SYSMENU.0 != 0 || electron)
-        && style & (WS_THICKFRAME | WS_MINIMIZEBOX).0 != 0
-        && style & (WS_CHILD | WS_POPUP).0 == 0
-        && GetWindow(hwnd, GW_OWNER).is_err()
-        && GetWindowRect(hwnd, &mut rect).is_ok()
-        && rect.right - rect.left >= 200
-        && rect.bottom - rect.top >= 100
-    {
-        search.ambiguous |= search.hidden.replace(hwnd).is_some();
-    }
-    BOOL(1)
+    search.visible = Some(hwnd);
+    BOOL(0)
 }
 
 unsafe fn restore_window(entry: &Entry) -> bool {
     let mut search = WindowSearch {
         pids: &entry.pids,
         visible: None,
-        hidden: None,
-        ambiguous: false,
     };
     let _ = EnumWindows(Some(find_window), LPARAM(&mut search as *mut _ as isize));
-    let Some(hwnd) = search
-        .visible
-        .or(search.hidden.filter(|_| !search.ambiguous))
-    else {
+    let Some(hwnd) = search.visible else {
         return false;
     };
     let mut pid = 0;
     GetWindowThreadProcessId(hwnd, Some(&mut pid));
-    if !entry.pids.contains(&pid) {
+    if !entry.pids.contains(&pid)
+        || !IsWindowVisible(hwnd).as_bool()
+        || !IsWindowEnabled(hwnd).as_bool()
+    {
         return false;
     }
-    let iconic = IsIconic(hwnd).as_bool();
-    let hidden = !IsWindowVisible(hwnd).as_bool();
-    if hidden || iconic {
-        let _ = ShowWindowAsync(hwnd, if iconic { SW_RESTORE } else { SW_SHOW });
+    if IsIconic(hwnd).as_bool() {
+        if !ShowWindowAsync(hwnd, SW_RESTORE).as_bool() {
+            return false;
+        }
         for _ in 0..15 {
-            if IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() {
+            if !IsIconic(hwnd).as_bool() {
                 break;
             }
             sleep(Duration::from_millis(12));
         }
-        if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
-            return false;
-        }
     }
-    // A successful restore is still useful when Windows denies a focus steal.
-    SetForegroundWindow(hwnd).as_bool() || GetForegroundWindow() == hwnd || hidden || iconic
+    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    entry.pids.contains(&pid)
+        && IsWindowVisible(hwnd).as_bool()
+        && !IsIconic(hwnd).as_bool()
+        && IsWindowEnabled(hwnd).as_bool()
+        && (GetForegroundWindow() == hwnd || SetForegroundWindow(hwnd).as_bool())
 }
 
 unsafe fn invoke_button(button: &IUIAutomationElement) -> bool {
@@ -146,6 +124,20 @@ unsafe fn open_sync_folder() -> bool {
     folder.is_ok_and(|s| Path::new(&s).is_dir() && open::that(s).is_ok())
 }
 
+// Always let Explorer deliver the app's own click first, including hidden pins.
+fn open_app(
+    id: &str,
+    visible_icon: impl FnOnce() -> bool,
+    restore: impl FnOnce() -> bool,
+    tray: impl FnOnce() -> bool,
+    sync_folder: impl FnOnce() -> bool,
+) -> bool {
+    visible_icon()
+        || tray()
+        || (!matches!(id, "notion.exe" | "onedrive.exe") && restore())
+        || (id == "onedrive.exe" && sync_folder())
+}
+
 pub(super) fn activate(app: &AppHandle, id: &str, menu: bool) -> Result<(), AppError> {
     let apps = entries()?;
     let entry = apps
@@ -162,13 +154,17 @@ pub(super) fn activate(app: &AppHandle, id: &str, menu: bool) -> Result<(), AppE
             com && (invoke_icon(&apps, id, Action::Menu)
                 || takeover::invoke_tray(app, id, || invoke_tray_button(&apps, id, Action::Menu)))
         } else {
-            (com && invoke_icon(&apps, id, Action::Open))
-                || (id != "onedrive.exe" && restore_window(entry))
-                || (com
-                    && takeover::invoke_tray(app, id, || {
+            open_app(
+                id,
+                || com && invoke_icon(&apps, id, Action::Open),
+                || restore_window(entry),
+                || {
+                    com && takeover::invoke_tray(app, id, || {
                         invoke_tray_button(&apps, id, Action::Open)
-                    }))
-                || (id == "onedrive.exe" && open_sync_folder())
+                    })
+                },
+                || open_sync_folder(),
+            )
         };
         if com {
             CoUninitialize();
@@ -190,6 +186,180 @@ pub(super) fn activate(app: &AppHandle, id: &str, menu: bool) -> Result<(), AppE
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notion_only_uses_the_tray_even_if_unavailable() {
+        let unexpected = || -> bool { panic!("unexpected activation path") };
+        assert!(open_app(
+            "notion.exe",
+            || true,
+            unexpected,
+            unexpected,
+            unexpected
+        ));
+        for delivered in [true, false] {
+            assert_eq!(
+                open_app("notion.exe", || false, unexpected, || delivered, unexpected),
+                delivered
+            );
+        }
+    }
+
+    #[test]
+    fn native_click_precedes_visible_window_and_folder_fallbacks() {
+        let unexpected = || -> bool { panic!("unexpected activation path") };
+        assert!(open_app(
+            "other.exe",
+            || true,
+            unexpected,
+            unexpected,
+            unexpected
+        ));
+        assert!(open_app(
+            "other.exe",
+            || false,
+            unexpected,
+            || true,
+            unexpected
+        ));
+        assert!(open_app(
+            "other.exe",
+            || false,
+            || true,
+            || false,
+            unexpected
+        ));
+        assert!(!open_app(
+            "other.exe",
+            || false,
+            || false,
+            || false,
+            unexpected
+        ));
+        assert!(open_app(
+            "onedrive.exe",
+            || false,
+            unexpected,
+            || false,
+            || true
+        ));
+    }
+    #[test]
+    fn hidden_main_window_is_not_a_restore_candidate() {
+        unsafe {
+            let hwnd = CreateWindowExW(
+                Default::default(),
+                w!("STATIC"),
+                w!("Test app"),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                400,
+                300,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let mut search = WindowSearch {
+                pids: &[std::process::id()],
+                visible: None,
+            };
+            let _ = find_window(hwnd, LPARAM(&mut search as *mut _ as isize));
+            DestroyWindow(hwnd).unwrap();
+            assert!(search.visible.is_none());
+        }
+    }
+    #[test]
+    #[ignore = "interactive desktop: checks the visible Weixin icon, menu and activation without pinning"]
+    fn live_weixin_visible_icon() {
+        let id = "weixin.exe";
+        let apps = entries().unwrap();
+        let entry = apps.get(id).expect("Weixin must be running");
+        let icon = list(&[id.into()])
+            .unwrap()
+            .into_iter()
+            .find(|app| app.id == id)
+            .unwrap()
+            .icon;
+        let bytes = STANDARD.decode(icon.split_once(',').unwrap().1).unwrap();
+        let width = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
+        println!("Weixin icon width: {width}");
+        assert!(width >= 48);
+        unsafe {
+            CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap();
+            let mut center = None;
+            visit_buttons(false, |button, name| {
+                if unique_id(&apps, name).as_deref() == Some(id)
+                    && !button.CurrentIsOffscreen()?.as_bool()
+                {
+                    let r = button.CurrentBoundingRectangle()?;
+                    center = Some(windows::Win32::Foundation::POINT {
+                        x: (r.left + r.right) / 2,
+                        y: (r.top + r.bottom) / 2,
+                    });
+                    return Ok(true);
+                }
+                Ok(false)
+            })
+            .unwrap();
+            assert_eq!(
+                pressed_icon(center.expect("Weixin must be visible")).as_deref(),
+                Some(id)
+            );
+            for action in [Action::Menu, Action::Open] {
+                assert!(invoke_icon(&apps, id, action));
+                let mut activated = false;
+                for _ in 0..25 {
+                    sleep(Duration::from_millis(100));
+                    let hwnd = GetForegroundWindow();
+                    let mut pid = 0;
+                    let thread = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                    if !entry.pids.contains(&pid) || !IsWindowVisible(hwnd).as_bool() {
+                        continue;
+                    }
+                    let mut info = GUITHREADINFO {
+                        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+                        ..Default::default()
+                    };
+                    let menu = GetGUIThreadInfo(thread, &mut info).is_ok()
+                        && !info.hwndMenuOwner.is_invalid();
+                    if action == Action::Open
+                        && (menu || IsIconic(hwnd).as_bool() || !IsWindowEnabled(hwnd).as_bool())
+                    {
+                        continue;
+                    }
+                    assert_ne!(
+                        SendMessageTimeoutW(
+                            hwnd,
+                            WM_NULL,
+                            None,
+                            None,
+                            SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                            1000,
+                            None
+                        )
+                        .0,
+                        0
+                    );
+                    if action == Action::Menu && menu {
+                        let _ = PostMessageW(info.hwndMenuOwner, WM_CANCELMODE, None, None);
+                    }
+                    activated = true;
+                    break;
+                }
+                assert!(
+                    activated,
+                    "Weixin did not respond, menu={}",
+                    action == Action::Menu
+                );
+                sleep(Duration::from_millis(300));
+            }
+            CoUninitialize();
+        }
+    }
+
     #[test]
     #[ignore = "interactive desktop: requests pinned Notion and OneDrive menus without selecting items"]
     fn live_tray_context_menu() {
@@ -231,18 +401,62 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "interactive desktop: opens a pinned Notion window and OneDrive flyout"]
-    fn live_tray_activation() {
+    #[ignore = "interactive desktop: invokes the pinned Notion icon and checks its window"]
+    fn live_notion_activation() {
         let apps = entries().unwrap();
         let notion = apps.get("notion.exe").expect("Notion must be running");
+        unsafe {
+            CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap();
+            assert!(open_app(
+                "notion.exe",
+                || invoke_icon(&apps, "notion.exe", Action::Open),
+                || panic!("must not show Notion directly"),
+                || takeover::test_invoke_hidden("notion.exe", || {
+                    invoke_tray_button(&apps, "notion.exe", Action::Open)
+                }),
+                || panic!("must not open a folder"),
+            ));
+            CoUninitialize();
+            for _ in 0..30 {
+                sleep(Duration::from_millis(100));
+                let hwnd = GetForegroundWindow();
+                let mut pid = 0;
+                GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                if notion.pids.contains(&pid)
+                    && IsWindowVisible(hwnd).as_bool()
+                    && !IsIconic(hwnd).as_bool()
+                    && IsWindowEnabled(hwnd).as_bool()
+                    && GetWindowTextLengthW(hwnd) > 0
+                {
+                    assert_ne!(
+                        SendMessageTimeoutW(
+                            hwnd,
+                            WM_NULL,
+                            None,
+                            None,
+                            SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                            1000,
+                            None
+                        )
+                        .0,
+                        0,
+                        "Notion did not process window messages"
+                    );
+                    return;
+                }
+            }
+            panic!("Notion did not activate an enabled window");
+        }
+    }
+
+    #[test]
+    #[ignore = "interactive desktop: opens a pinned OneDrive flyout"]
+    fn live_tray_activation() {
+        let apps = entries().unwrap();
         let drive = apps.get("onedrive.exe").expect("OneDrive must be running");
         unsafe {
             CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap();
-            assert!(restore_window(notion), "Notion did not restore");
-            sleep(Duration::from_millis(250));
             let mut pid = 0;
-            GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
-            println!("Notion foreground: {}", notion.pids.contains(&pid));
             assert!(takeover::test_invoke_hidden("onedrive.exe", || {
                 invoke_tray_button(&apps, "onedrive.exe", Action::Open)
             }));

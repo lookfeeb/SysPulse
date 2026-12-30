@@ -61,6 +61,7 @@ impl Tool {
                 kind == "assistant"
                     && v["message"]["stop_reason"] == "end_turn"
                     && v["isSidechain"] != true
+                    && v["isApiErrorMessage"] != true
             }
             Self::Gemini => {
                 kind == "gemini"
@@ -68,9 +69,10 @@ impl Tool {
                     && !has_calls("tool_calls")
                     && (v["content"].as_str().is_some_and(|s| !s.trim().is_empty())
                         || v["content"].as_array().is_some_and(|parts| {
-                            parts
-                                .iter()
-                                .any(|p| p["text"].is_string() && p.get("functionCall").is_none())
+                            !parts.iter().any(|p| p.get("functionCall").is_some())
+                                && parts.iter().any(|p| {
+                                    p["text"].as_str().is_some_and(|s| !s.trim().is_empty())
+                                })
                         }))
             }
             Self::Antigravity => {
@@ -121,6 +123,16 @@ fn latest(path: &Path, tool: Tool) -> Option<i64> {
         };
         if let Some(time) = tool.completion(&v) {
             return Some(time);
+        }
+        // Gemini CLI appends a timestamp-only patch after the reply.
+        // Never look past another message or a patch that changes its contents.
+        if tool == Tool::Gemini
+            && v.as_object().is_some_and(|row| row.len() == 1)
+            && v["$set"]
+                .as_object()
+                .is_some_and(|patch| patch.len() == 1 && v["$set"]["lastUpdated"].is_string())
+        {
+            continue;
         }
         if !matches!(
             v["type"].as_str(),
@@ -180,8 +192,11 @@ struct SessionWatch {
 
 impl SessionWatch {
     fn new(home: &Path) -> notify::Result<Self> {
+        Self::with_roots(roots(home))
+    }
+
+    fn with_roots(roots: Vec<(PathBuf, Tool)>) -> notify::Result<Self> {
         let (tx, events) = mpsc::sync_channel(512);
-        let roots = roots(home);
         let paths = roots.clone();
         let watcher = notify::recommended_watcher(move |e: notify::Result<Event>| {
             if let Ok(event) = e {
@@ -294,13 +309,7 @@ pub(super) fn start(app: AppHandle) {
                         continue;
                     }
                     last.insert(name, (native, Instant::now()));
-                    let _ = Notice {
-                        source: name.into(),
-                        title: "本轮回复已完成".into(),
-                        body: "可返回查看结果".into(),
-                        kind: "coding",
-                    }
-                    .send(&app);
+                    let _ = Notice::coding(name).send(&app);
                 }
                 tick = (tick + 1) % 20;
             } else {
@@ -391,12 +400,112 @@ mod tests {
     }
 
     #[test]
+    fn gemini_skips_only_timestamp_patches_and_stops_at_unfinished_turns() {
+        let path = std::env::temp_dir().join(format!("{}.jsonl", uuid::Uuid::new_v4()));
+        let time = "2026-01-01T00:00:00Z";
+        let done = json!({"type":"gemini","timestamp":time,"content":"done"});
+        let patch = json!({"$set":{"lastUpdated":time}});
+        std::fs::write(&path, format!("{done}\n{patch}\n")).unwrap();
+        assert_eq!(latest(&path, Tool::Gemini), Tool::Gemini.completion(&done));
+        for row in [
+            json!({"type":"user"}),
+            json!({"$set":{"lastUpdated":time,"messages":[]}}),
+            json!({"type":"user","$set":{"lastUpdated":time}}),
+            json!({"type":"gemini","timestamp":time,"content":"wait","toolCalls":[{}]}),
+            json!({"type":"gemini","timestamp":time,"content":[{"text":"wait"},{"functionCall":{}}]}),
+            json!({"type":"gemini","timestamp":time,"content":[{"text":"  "}]}),
+        ] {
+            std::fs::write(&path, format!("{done}\n{row}\n{patch}\n")).unwrap();
+            assert_eq!(latest(&path, Tool::Gemini), None, "{row}");
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn claude_api_error_is_not_a_completion() {
+        let error = json!({"type":"assistant","message":{"stop_reason":"end_turn"},
+            "timestamp":"2026-01-01T00:00:00Z","isApiErrorMessage":true});
+        assert_eq!(Tool::Claude.completion(&error), None);
+    }
+
+    #[test]
+    fn four_client_writes_reach_the_watcher_once_each() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let clients = [
+            (
+                Tool::Codex,
+                "sessions",
+                "2026/01/01/rollout-test.jsonl",
+                json!({"type":"event_msg","payload":{"type":"task_complete"}}),
+            ),
+            (
+                Tool::Claude,
+                "projects",
+                "project/id.jsonl",
+                json!({"type":"assistant","message":{"stop_reason":"end_turn"}}),
+            ),
+            (
+                Tool::Gemini,
+                "tmp",
+                "project/chats/session-test.jsonl",
+                json!({"type":"gemini","content":"done"}),
+            ),
+            (
+                Tool::Antigravity,
+                "brain",
+                "id/.system_generated/logs/transcript.jsonl",
+                json!({"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","content":"done"}),
+            ),
+        ];
+        let roots = clients
+            .iter()
+            .map(|(tool, root, path, _)| {
+                let root = dir.join(root);
+                std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+                (root, *tool)
+            })
+            .collect();
+        let mut watch = SessionWatch::with_roots(roots).unwrap();
+        watch.refresh();
+        assert_eq!(watch.watched.len(), clients.len());
+        let now = chrono::Utc::now().to_rfc3339();
+        for (tool, root, path, mut event) in clients.clone() {
+            event[if tool == Tool::Antigravity {
+                "created_at"
+            } else {
+                "timestamp"
+            }] = json!(now);
+            let tail = match tool {
+                Tool::Gemini => json!({"$set":{"lastUpdated":now}}).to_string(),
+                Tool::Claude => json!({"type":"last-prompt"}).to_string(),
+                _ => String::new(),
+            };
+            std::fs::write(dir.join(root).join(path), format!("{event}\n{tail}\n")).unwrap();
+        }
+        let mut results = vec![];
+        for _ in 0..50 {
+            std::thread::sleep(Duration::from_millis(100));
+            results.extend(watch.collect());
+            if results.len() >= clients.len() {
+                break;
+            }
+        }
+        assert_eq!(results.len(), clients.len(), "{results:?}");
+        for (tool, ..) in clients {
+            assert!(results.contains(&tool), "missing {tool:?}");
+        }
+        drop(watch);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn new_writes_only_and_no_duplicate_notifications() {
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         let root = dir.join(".gemini/tmp/proj/chats");
         std::fs::create_dir_all(&root).unwrap();
         let path = root.join("session-test.json");
-        let mut watch = SessionWatch::new(&dir).unwrap();
+        let mut watch =
+            SessionWatch::with_roots(vec![(dir.join(".gemini/tmp"), Tool::Gemini)]).unwrap();
         watch.refresh();
         let old = json!({"messages":[{"type":"gemini","timestamp":"2020-01-01T00:00:00Z","content":"old"}]});
         std::fs::write(&path, old.to_string()).unwrap();

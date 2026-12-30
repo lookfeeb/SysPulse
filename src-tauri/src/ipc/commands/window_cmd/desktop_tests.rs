@@ -412,6 +412,39 @@ fn island_webview_keeps_the_same_viewport_and_readings() {
         }
         eprintln!("{name} stable viewport and readings: {reference:?}");
     }
+    cfg.coding_notifications = true;
+    overlay.emit("overlay:config-changed", &cfg).unwrap();
+    for source in ["Codex", "Claude Code", "Gemini CLI", "Antigravity"] {
+        let notice = crate::ipc::commands::island_cmd::coding_fixture(source);
+        overlay.emit("island:notice", notice).unwrap();
+        pump_until(&mut app, |_| {
+            resize.try_iter().any(|size| size.expanded == Some(true))
+        });
+        overlay
+            .eval(
+                r#"
+            (() => { const notice = document.querySelector('.notice-surface[data-kind="coding"]');
+            document.title = 'coding:' + notice?.querySelector('.notice-meta span')?.textContent
+                + '/' + notice?.querySelector('strong')?.textContent; })();
+        "#,
+            )
+            .unwrap();
+        let mut rendered = None;
+        pump_until(&mut app, |_| {
+            rendered = receiver
+                .try_iter()
+                .find(|title| title.starts_with("coding:"));
+            rendered.is_some()
+        });
+        assert_eq!(rendered.unwrap(), format!("coding:{source}/本轮回复已完成"));
+        overlay
+            .eval("document.querySelector('.island-dismiss').click()")
+            .unwrap();
+        pump_until(&mut app, |_| {
+            resize.try_iter().any(|size| size.expanded == Some(false))
+        });
+        eprintln!("{source} completion banner opened and closed");
+    }
     island::clear();
     overlay.destroy().unwrap();
     pump_until(&mut app, |app| app.webview_windows().is_empty());

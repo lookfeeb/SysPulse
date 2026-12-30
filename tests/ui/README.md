@@ -100,10 +100,22 @@ CPU 温度应为 62°C，缺失占用显示未知；等待 6 秒后读数标记�
 
 在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkOverlayLayout()`，检查顶部横排、两侧竖排、切回任务栏、单项及读数边界。三边的灵动岛收起、展开和松开鼠标后均不应注册悬停区域，切回任务栏后应恢复实时监控卡命中区域。
 
-在同一页面执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkIslandPanel()`，检查三边右击应用后面板保持展开、点击外部收起、菜单失败重试、展开时监控读数边界、通知方向、卡片间隙、同来源叠放、分组清除、通知中心与分组返回应用面板时保留滚动位置、通知中心长消息、未读提示、托盘拖入高亮、拖回离线图标、无效落点、通知队列、去重、最近 100 条淘汰顺序、隐藏滚动条和阅读位置、超时和切换清空。测试使用模拟应用、原生事件和通知。Windows 下另可运行只读探针 `cargo test --manifest-path src-tauri/Cargo.toml --lib tray_snapshot_probe -- --ignored --nocapture` 检查托盘区域与图标命中。
+在同一页面执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkIslandPanel()`，检查三边右击应用后面板保持展开、点击外部收起、菜单失败重试、展开时监控读数边界、通知方向、卡片间隙、同来源叠放、分组清除、通知中心与分组返回应用面板时保留滚动位置、通知中心长消息、未读提示、托盘拖入高亮、隐藏离线图标、拖回运行中的图标、无效落点、通知队列、去重、最近 100 条淘汰顺序、隐藏滚动条和阅读位置、超时和切换清空。测试使用模拟应用、原生事件和通知。Windows 下另可运行只读探针 `cargo test --manifest-path src-tauri/Cargo.toml --lib tray_snapshot_probe -- --ignored --nocapture` 检查托盘区域与图标命中。
 
 在 /tests/ui/index.html?overlay-order 的「通用 → 桌面灵动岛」检查拖动说明和固定数量，确认不再显示选择器和自动折叠开关。开启 Windows 通知、横幅接管、编程提醒和原生回调，确认显示 2 项横幅与 Claude Code。点击「关闭接管并恢复」后，固定列表和两项提醒应保留，三项接管均关闭。关闭再打开提醒时，子开关仍应关闭。此页面只写模拟配置。
 
 在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkIslandStability()`，检查三条边各三个吸附位置。通知和应用开关时，固定视口中的监控条及读数位移应为 0，空托盘应跳过图标扫描。
 
-启动 `npm run dev -- --host 127.0.0.1 --port 5186 --strictPort` 后，单独运行 `cargo test --manifest-path src-tauri/Cargo.toml --locked --features desktop-tests --lib island_webview_keeps -- --ignored --test-threads=1 --nocapture`，使用独立配置和透明的 WebView2 窗口检查三边展开及关闭时的窗口位置、视口尺寸和读数坐标。
+启动 `npm run dev -- --host 127.0.0.1 --port 5186 --strictPort` 后，单独运行 `cargo test --manifest-path src-tauri/Cargo.toml --locked --features desktop-tests --lib island_webview_keeps -- --ignored --test-threads=1 --nocapture`，使用独立配置和透明的 WebView2 窗口检查三边展开及关闭时的窗口位置、视口尺寸和读数坐标。随后依次验证 Codex、Claude Code、Gemini CLI 和 Antigravity 的横幅来源、标题和收起。该步骤直接发出测试通知，文件监听由 Rust 测试 `four_client_writes_reach_the_watcher_once_each` 在临时目录验证。
+
+在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkPinUpdates()`，检查应用排序、取消、保存失败、动态图标、同步与未读标记、退出隐藏、全部离线、重启恢复原顺序和重新展开时清理旧图标，收起后应停止刷新。模拟排序只记录请求，配置回传由测试触发。Windows 上另可用已固定的应用验证重启后顺序，以及从岛内拖回系统托盘。
+
+在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkNoticePreferences()`，覆盖顶部、左侧、右侧的固定应用图标、通知唤起和失败重试、来源静音、同名来源隔离、勿扰清理待弹队列、隐私设置实时生效、手动预览与记录保留。
+
+在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkIslandTiming()`，检查三边的月亮右键菜单、提前结束、到期自动恢复、横幅计时、暂停期间同来源和其他来源的通知队列。设置页可用 `/tests/ui/index.html?overlay-order`，进入「通用 → 桌面灵动岛」，验证定时勿扰和横幅停留时间。
+
+在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkHistoryManagement()`，检查三边分类计数、同名来源隔离、按分类及分组清除、5 秒内撤销、到期、撤销期间新通知、隐私遮挡及关闭提醒后的记录清理。
+
+在 `/tests/ui/index.html?island-pins` 进入「通用」，保持「管理已固定应用」收起，执行 `await (await import("/tests/ui/overlay-order-check.ts")).checkIslandPins()`。验证模拟托盘状态、单独保留托盘、保存失败回退、暂停再恢复隐藏、离线偏好清理、上下移动、边界按钮、并发保护、读取与写入失败重试、离线取消固定、外部配置更新、12 项长名称列表和清空后停止扫描。
+
+微信已启动且图标在任务栏可见时，可单独运行 `cargo test --manifest-path src-tauri/Cargo.toml --locked --lib live_weixin_visible_icon -- --ignored --test-threads=1 --nocapture`。它会读取高清图标、检查拖动起点、请求右键菜单并打开微信检查窗口响应，不修改固定列表。托盘的隐藏和恢复另用 `live_tray_hide_and_restore` 测试临时的 GUID 和 UID 图标。

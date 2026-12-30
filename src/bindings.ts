@@ -107,6 +107,12 @@ async islandTakeoverStatus() : Promise<TakeoverStatus> {
 async islandTrayApps() : Promise<IslandApp[]> {
     return await TAURI_INVOKE("island_tray_apps");
 },
+async islandTrayState() : Promise<TrayState[]> {
+    return await TAURI_INVOKE("island_tray_state");
+},
+async islandMovePin(id: string, target: string) : Promise<boolean> {
+    return await TAURI_INVOKE("island_move_pin", { id, target });
+},
 async islandOpenApp(id: string) : Promise<null> {
     return await TAURI_INVOKE("island_open_app", { id });
 },
@@ -265,7 +271,7 @@ export type NetworkConfig = { monitorMode: NetworkMonitorMode; monitorInterfaces
 export type NetworkMonitorMode = "all" | "specified"
 export type NetworkSnapshot = { interfaces: InterfaceStats[]; total: InterfaceStats; sampleIntervalMs: number }
 export type OpenPathArgs = { path: string }
-export type OverlayConfig = { desktop: boolean; foldTray: boolean; manageBanners: boolean; codingHooks: boolean; trayPins: string[]; windowsNotifications: boolean; codingNotifications: boolean; anchor: IslandAnchor | null; items: OverlayItem[] }
+export type OverlayConfig = { desktop: boolean; foldTray: boolean; manageBanners: boolean; codingHooks: boolean; trayPins: string[]; keepTrayIcons: string[]; windowsNotifications: boolean; codingNotifications: boolean; quietIsland: boolean; quietUntil: number; noticeDurationMs: number; privatePreviews: boolean; mutedSources: string[]; anchor: IslandAnchor | null; items: OverlayItem[] }
 export type OverlayItem = "net-down" | "net-up" | "cpu" | "cpu-freq" | "mem" | "disk-read" | "disk-write" | "gpu" | "cpu-temp" | "gpu-temp" | "gpu-usage" | "disk-temp" | "fan-rpm" | "mb-temp"
 export type OverlayTooltipRegion = { key: string; left: number; top: number; right: number; bottom: number }
 export type OverlayTooltipRegionsArgs = { regions: OverlayTooltipRegion[] }
@@ -280,6 +286,7 @@ export type SetFanManualArgs = { fanId: string; pwm: number }
 export type Snapshot = { timestampMs: number; cpu: CpuSnapshot; memory: MemorySnapshot; network: NetworkSnapshot }
 export type TAURI_CHANNEL<TSend> = null
 export type TakeoverStatus = { folded: string[]; hidden: string[]; banners: number; hooks: string[]; warnings: string[] }
+export type TrayState = { id: string; snapshot: string; unread: number | null; syncing: boolean }
 export type UpdateDownloadEvent = { event: "Started"; data: { contentLength: number | null } } | { event: "Progress"; data: { downloaded: number; contentLength: number | null } } | { event: "Verifying" } | { event: "Installing" }
 export type UsbInterfaceDetails = { logicalPortCount: number; userConnectable: boolean | null; maximumSpeedSource: string | null; deviceCapability: string | null; deviceCapabilitySource: string | null; topologyNote: string | null }
 

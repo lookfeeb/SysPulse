@@ -95,7 +95,7 @@ impl ConfigManager {
         let pins = &mut cfg.overlay.tray_pins;
         if add {
             if pins.iter().any(|p| p == id) {
-                if cfg.overlay.fold_tray {
+                if cfg.overlay.fold_tray || cfg.overlay.keep_tray_icons.iter().any(|p| p == id) {
                     return Ok(false);
                 }
             } else {
@@ -107,10 +107,34 @@ impl ConfigManager {
             cfg.overlay.fold_tray = true;
         } else {
             pins.retain(|p| p != id);
+            cfg.overlay.keep_tray_icons.retain(|p| p != id);
             if pins.len() == current.overlay.tray_pins.len() {
                 return Ok(false);
             }
         }
+        self.persist(&cfg)?;
+        *current = cfg.clone();
+        let _ = self.notify.send(cfg);
+        Ok(true)
+    }
+
+    /// Move a pin onto another slot without replacing concurrently changed settings.
+    #[cfg(windows)]
+    pub(crate) fn move_tray_pin(&self, id: &str, target: &str) -> Result<bool> {
+        let mut current = self.inner.write();
+        let pins = &current.overlay.tray_pins;
+        if !current.overlay.desktop || id == target {
+            return Ok(false);
+        }
+        let Some(from) = pins.iter().position(|p| p == id) else {
+            return Ok(false);
+        };
+        let Some(to) = pins.iter().position(|p| p == target) else {
+            return Ok(false);
+        };
+        let mut cfg = current.clone();
+        let pin = cfg.overlay.tray_pins.remove(from);
+        cfg.overlay.tray_pins.insert(to, pin);
         self.persist(&cfg)?;
         *current = cfg.clone();
         let _ = self.notify.send(cfg);
@@ -274,6 +298,40 @@ lastThresholdAlertMonth = "2026-05"
 
     #[test]
     #[cfg(windows)]
+    fn keep_tray_icon_is_scoped_to_a_pin_and_survives_restart() {
+        let path = temp_path("keep-tray.toml");
+        std::fs::write(
+            &path,
+            "[overlay]\ndesktop=true\ntrayPins=['a.exe','b.exe','syspulse.exe']\n",
+        )
+        .unwrap();
+        let mgr = ConfigManager::load(path.clone()).unwrap();
+        assert!(mgr.snapshot().overlay.keep_tray_icons.is_empty());
+        mgr.apply_patch(serde_json::json!({"overlay":{
+            "keepTrayIcons":["a.exe","a.exe","gone.exe","syspulse.exe"],"foldTray":false
+        }}))
+        .unwrap();
+        mgr.move_tray_pin("a.exe", "b.exe").unwrap();
+        let mgr = ConfigManager::load(path.clone()).unwrap();
+        assert_eq!(mgr.snapshot().overlay.keep_tray_icons, ["a.exe"]);
+        assert!(!mgr.change_tray_pin("a.exe", true).unwrap());
+        assert!(!mgr.snapshot().overlay.fold_tray);
+        assert!(mgr.change_tray_pin("c.exe", true).unwrap());
+        assert!(mgr.snapshot().overlay.fold_tray);
+        assert_eq!(mgr.snapshot().overlay.keep_tray_icons, ["a.exe"]);
+        assert!(mgr.change_tray_pin("a.exe", false).unwrap());
+        assert!(mgr.change_tray_pin("a.exe", true).unwrap());
+        assert!(ConfigManager::load(path.clone())
+            .unwrap()
+            .snapshot()
+            .overlay
+            .keep_tray_icons
+            .is_empty());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    #[cfg(windows)]
     fn island_drop_persists_and_only_changes_the_target_pin() {
         let path = temp_path("tray-drag.toml");
         let mgr = ConfigManager::load(path.clone()).unwrap();
@@ -300,6 +358,99 @@ lastThresholdAlertMonth = "2026-05"
         assert_eq!(cfg.tray_pins.len(), 11);
         assert!(!cfg.tray_pins.contains(&"a.exe".into()));
         assert!(cfg.fold_tray);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn timed_quiet_and_duration_survive_restart_without_extending_deadline() {
+        let path = temp_path("timed-quiet.toml");
+        let mgr = ConfigManager::load(path.clone()).unwrap();
+        let now = chrono::Utc::now().timestamp();
+        mgr.apply_patch(serde_json::json!({"overlay":{
+            "quietUntil":now + 3600, "noticeDurationMs":8000
+        }}))
+        .unwrap();
+        let saved = ConfigManager::load(path.clone())
+            .unwrap()
+            .snapshot()
+            .overlay;
+        assert_eq!(i64::from(saved.quiet_until), now + 3600);
+        assert_eq!(saved.notice_duration_ms, 8000);
+        let permanent = mgr
+            .apply_patch(serde_json::json!({"overlay":{"quietIsland":true}}))
+            .unwrap();
+        assert_eq!(permanent.overlay.quiet_until, 0);
+        let expired = mgr
+            .apply_patch(serde_json::json!({"overlay":{
+                "quietIsland":false, "quietUntil":now - 1, "noticeDurationMs":1
+            }}))
+            .unwrap();
+        assert_eq!(expired.overlay.quiet_until, 0);
+        assert_eq!(expired.overlay.notice_duration_ms, 4800);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn island_preferences_upgrade_filter_and_reload() {
+        let path = temp_path("island-preferences.toml");
+        std::fs::write(&path, "[overlay]\ndesktop = true\n").unwrap();
+        let mgr = ConfigManager::load(path.clone()).unwrap();
+        let before = mgr.snapshot().overlay;
+        assert!(
+            !before.quiet_island && !before.private_previews && before.muted_sources.is_empty()
+        );
+        mgr.apply_patch(serde_json::json!({"overlay":{
+            "quietIsland":true, "privatePreviews":true,
+            "mutedSources":["coding:Codex", "windows:Codex", "coding:Codex", "windows:微信",
+                            "preview:test", "windows:", "bad", "windows:line\nbreak"]
+        }}))
+        .unwrap();
+        let cfg = ConfigManager::load(path.clone())
+            .unwrap()
+            .snapshot()
+            .overlay;
+        assert!(cfg.desktop && cfg.quiet_island && cfg.private_previews);
+        assert_eq!(
+            cfg.muted_sources,
+            ["coding:Codex", "windows:Codex", "windows:微信"]
+        );
+        let many: Vec<_> = (0..110).map(|i| format!("windows:App{i}")).collect();
+        let cfg = mgr
+            .apply_patch(serde_json::json!({"overlay":{"mutedSources":many}}))
+            .unwrap();
+        assert_eq!(cfg.overlay.muted_sources.len(), 100);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn tray_order_survives_reload_without_reenabling_takeover() {
+        let path = temp_path("tray-order.toml");
+        let mgr = ConfigManager::load(path.clone()).unwrap();
+        mgr.apply_patch(
+            serde_json::json!({"overlay":{"desktop":true,"foldTray":false,
+            "trayPins":["a.exe","b.exe","offline.exe"]}}),
+        )
+        .unwrap();
+        let mut rx = mgr.subscribe();
+        assert!(!mgr.move_tray_pin("a.exe", "missing.exe").unwrap());
+        assert!(!mgr.move_tray_pin("b.exe", "b.exe").unwrap());
+        assert!(rx.try_recv().is_err());
+        assert!(mgr.move_tray_pin("a.exe", "offline.exe").unwrap());
+        assert_eq!(
+            rx.try_recv().unwrap().overlay.tray_pins,
+            ["b.exe", "offline.exe", "a.exe"]
+        );
+        assert!(mgr.move_tray_pin("offline.exe", "b.exe").unwrap());
+        let cfg = ConfigManager::load(path.clone())
+            .unwrap()
+            .snapshot()
+            .overlay;
+        assert_eq!(cfg.tray_pins, ["offline.exe", "b.exe", "a.exe"]);
+        assert!(!cfg.fold_tray);
+        mgr.apply_patch(serde_json::json!({"overlay":{"desktop":false}}))
+            .unwrap();
+        assert!(!mgr.move_tray_pin("a.exe", "offline.exe").unwrap());
         std::fs::remove_file(path).unwrap();
     }
 

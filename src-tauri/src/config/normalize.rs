@@ -24,6 +24,33 @@ pub fn normalize(cfg: &mut AppConfig) -> bool {
             && seen.insert(id.clone())
     });
     cfg.overlay.tray_pins.truncate(12);
+    seen.clear();
+    let pins = &cfg.overlay.tray_pins;
+    cfg.overlay
+        .keep_tray_icons
+        .retain(|id| id != "syspulse.exe" && pins.contains(id) && seen.insert(id.clone()));
+
+    // Names are scoped by feed so muting a Windows app cannot silence a coding hook.
+    seen.clear();
+    cfg.overlay.muted_sources.retain(|key| {
+        key.split_once(':').is_some_and(|(feed, name)| {
+            matches!(feed, "windows" | "coding")
+                && !name.trim().is_empty()
+                && name.chars().count() <= 48
+                && !name.chars().any(char::is_control)
+        }) && seen.insert(key.clone())
+    });
+    cfg.overlay.muted_sources.truncate(100);
+
+    // Timed quiet mode stores an absolute Unix second so restarting cannot extend it.
+    if cfg.overlay.quiet_island
+        || i64::from(cfg.overlay.quiet_until) <= chrono::Utc::now().timestamp()
+    {
+        cfg.overlay.quiet_until = 0;
+    }
+    if !matches!(cfg.overlay.notice_duration_ms, 3000 | 4800 | 8000 | 15000) {
+        cfg.overlay.notice_duration_ms = 4800;
+    }
 
     *cfg != original
 }

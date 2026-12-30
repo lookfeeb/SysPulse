@@ -393,7 +393,7 @@ pub(super) fn invoke_tray(app: &AppHandle, id: &str, invoke: impl FnOnce() -> bo
     };
     // Only retry existing shell buttons if there is no managed hidden registration.
     let mut action = Some(invoke);
-    let invoked = cfg.fold_tray
+    let invoked = manages_icon(&cfg, id)
         && runtime.protection.ready()
         && with_revealed_icon(&root, &runtime.store.file, id, || action.take().unwrap()());
     invoked || action.is_some_and(|run| run())
@@ -430,7 +430,7 @@ fn direct_child(s: &str) -> bool {
 fn plan(
     root: &RegKey,
     field: &str,
-    pins: &[String],
+    cfg: &OverlayConfig,
     enabled: bool,
     saved: &mut BTreeMap<String, Original>,
 ) -> Plan {
@@ -454,7 +454,7 @@ fn plan(
                 continue;
             };
             let owner = if field == PROMOTED {
-                let Some(id) = tray_id(&key).filter(|id| pins.contains(id)) else {
+                let Some(id) = tray_id(&key).filter(|id| manages_icon(cfg, id)) else {
                     continue;
                 };
                 id
@@ -634,8 +634,15 @@ struct Store {
     exe: PathBuf,
 }
 
+fn manages_icon(cfg: &OverlayConfig, id: &str) -> bool {
+    cfg.desktop
+        && cfg.fold_tray
+        && id != "syspulse.exe"
+        && cfg.tray_pins.iter().any(|pin| pin == id)
+        && !cfg.keep_tray_icons.iter().any(|pin| pin == id)
+}
 fn fold_enabled(cfg: &OverlayConfig) -> bool {
-    cfg.desktop && cfg.fold_tray && cfg.tray_pins.iter().any(|id| id != "syspulse.exe")
+    cfg.tray_pins.iter().any(|id| manages_icon(cfg, id))
 }
 fn banners_enabled(cfg: &OverlayConfig) -> bool {
     cfg.desktop && cfg.windows_notifications && cfg.manage_banners
@@ -701,7 +708,7 @@ impl Store {
                 }
                 match registry.open_subkey(path) {
                     Ok(root) => {
-                        let p = plan(&root, field, &cfg.tray_pins, enabled, saved);
+                        let p = plan(&root, field, cfg, enabled, saved);
                         Some((root, p))
                     }
                     Err(_) => {
@@ -948,6 +955,37 @@ mod tests {
     }
 
     #[test]
+    fn keeping_one_pin_restores_only_its_records_and_survives_global_pause() {
+        let s = Sandbox::new();
+        let a = s.icon(1, "demo.exe", Some(1));
+        let b = s.icon(2, "Demo.exe", None);
+        let other = s.icon(3, "other.exe", Some(1));
+        let mut cfg = config();
+        cfg.tray_pins
+            .extend(["other.exe".into(), "syspulse.exe".into()]);
+        assert_eq!(s.sync(&cfg, false).folded, ["demo.exe", "other.exe"]);
+        cfg.keep_tray_icons.push("demo.exe".into());
+        for _ in 0..2 {
+            assert_eq!(s.sync(&cfg, false).folded, ["other.exe"]);
+            assert_eq!(read(&a, PROMOTED).unwrap(), Some(1));
+            assert_eq!(read(&b, PROMOTED).unwrap(), None);
+            assert_eq!(read(&other, PROMOTED).unwrap(), Some(0));
+        }
+        cfg.fold_tray = false;
+        s.sync(&cfg, false);
+        assert_eq!(read(&other, PROMOTED).unwrap(), Some(1));
+        cfg.fold_tray = true;
+        assert_eq!(s.sync(&cfg, false).folded, ["other.exe"]);
+        cfg.keep_tray_icons.push("other.exe".into());
+        assert!(!fold_enabled(&cfg));
+        assert!(s.sync(&cfg, false).folded.is_empty());
+        assert_eq!(read(&other, PROMOTED).unwrap(), Some(1));
+        cfg.keep_tray_icons.remove(0);
+        assert_eq!(s.sync(&cfg, false).folded, ["demo.exe"]);
+        assert_eq!(read(&other, PROMOTED).unwrap(), Some(1));
+    }
+
+    #[test]
     fn ignores_invalid_guids_and_reads_legacy_recovery_records() {
         let s = Sandbox::new();
         let a = s.icon(1, "demo.exe", Some(1));
@@ -1186,6 +1224,15 @@ mod tests {
             );
         }
         drop(preference);
+        let kept = OverlayConfig {
+            keep_tray_icons: vec![owner.clone()],
+            ..cfg.clone()
+        };
+        assert!(s.sync(&kept, false).folded.is_empty());
+        assert_eq!(icon_hidden(target), Some(false));
+        assert_eq!(read(&a, PROMOTED).unwrap(), Some(1));
+        assert_eq!(s.sync(&cfg, false).hidden, [owner.as_str()]);
+        assert_eq!(icon_hidden(target), Some(true));
         assert!(set_hidden(target, false));
         assert_eq!(s.sync(&cfg, false).hidden, [owner.as_str()]);
         s.sync(&OverlayConfig::default(), false);

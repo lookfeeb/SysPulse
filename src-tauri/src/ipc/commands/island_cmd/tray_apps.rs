@@ -3,6 +3,7 @@
 use super::*;
 mod activation;
 mod app_icon;
+pub(super) mod status;
 pub(super) fn activate(app: &AppHandle, id: &str, menu: bool) -> Result<(), AppError> {
     activation::activate(app, id, menu)
 }
@@ -151,10 +152,16 @@ fn matches_button(entry: &Entry, name: &str) -> bool {
     {
         return true;
     }
-    matches!(
-        (entry.app.id.as_str(), first),
-        ("weixin.exe" | "wechat.exe", "微信") | ("weixin.exe", "WeChat")
-    )
+    let aliases: &[&str] = match entry.app.id.as_str() {
+        "weixin.exe" | "wechat.exe" => &["微信", "WeChat"],
+        "qq.exe" => &["QQ"],
+        _ => &[],
+    };
+    aliases.iter().any(|name| {
+        first
+            .strip_prefix(name)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '(', '（', ':', '：']))
+    })
 }
 
 // Check the taskbar on drop and on settings-page status requests. A missing

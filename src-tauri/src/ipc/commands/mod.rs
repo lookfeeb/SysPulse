@@ -74,6 +74,8 @@ register_commands![
     window_cmd::resize_overlay,
     island_cmd::island_takeover_status,
     island_cmd::island_tray_apps,
+    island_cmd::island_tray_state,
+    island_cmd::island_move_pin,
     island_cmd::island_open_app,
     island_cmd::island_app_menu,
     island_cmd::island_unpin_app,

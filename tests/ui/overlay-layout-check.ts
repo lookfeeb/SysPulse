@@ -128,7 +128,7 @@ export async function checkIslandPanel() {
     await fixture.input("toggle");
     await wait();
     result.push(edge + " apps " + await fit(edge));
-    verify(panel.querySelectorAll(".app-pin").length === 2 && !!panel.querySelector(".app-pin[aria-disabled=true]"), "Missing pins");
+    verify(panel.querySelectorAll(".app-pin").length === 2 && !panel.querySelector('[data-pin="offline.exe"], .pin-letter'), "Offline placeholder visible");
     const controls = panel.querySelectorAll(".island-heading button[aria-label] svg[aria-hidden=true]");
     const pins = panel.querySelectorAll<HTMLButtonElement>(".app-pin");
     const viewport = panel.querySelector<HTMLElement>(".app-grid")!.getBoundingClientRect();
@@ -138,7 +138,7 @@ export async function checkIslandPanel() {
     const left = tile.left;
     const right = pins[1].getBoundingClientRect().right;
     const bounds = panel.getBoundingClientRect();
-    verify(controls.length === 2 && Math.abs(left + right - bounds.left - bounds.right) < 1,
+    verify(controls.length === 3 && !!panel.querySelector(".island-quiet") && Math.abs(left + right - bounds.left - bounds.right) < 1,
       edge + " heading or centered pins");
     const appsSize = latest();
     checkCard(".app-card");
@@ -161,15 +161,14 @@ export async function checkIslandPanel() {
     const returned = fixture.unpinned.length;
     await fixture.returnToTray(0, 0);
     verify(fixture.unpinned.length === returned, "Returned a non-icon");
-    const offline = panel.querySelector<HTMLElement>(".app-pin[aria-disabled=true]")!;
-    const r = offline.getBoundingClientRect();
+    const r = pins[1].getBoundingClientRect();
     await fixture.returnToTray(r.x + r.width / 2, r.y + r.height / 2);
     verify(fixture.unpinned.length === returned, "Missing pointer-down removed a pin");
-    offline.dispatchEvent(new PointerEvent("pointerdown", { bubbles:true, button:0 }));
-    offline.dispatchEvent(new PointerEvent("pointerup", { bubbles:true, button:0 }));
+    pins[1].dispatchEvent(new PointerEvent("pointerdown", { bubbles:true, button:0 }));
+    pins[1].dispatchEvent(new PointerEvent("pointerup", { bubbles:true, button:0 }));
     await fixture.returnToTray(r.x + r.width / 2, r.y + r.height / 2);
     await wait();
-    verify(fixture.unpinned.length === returned + 1 && fixture.unpinned.at(-1) === "offline.exe", "Offline return failed");
+    verify(fixture.unpinned.length === returned + 1 && fixture.unpinned.at(-1) === "dark.exe", "Running pin return failed");
     await fixture.input("dismiss");
     await wait();
     verify(!expanded() && latest().width === collapsed.width && latest().height === collapsed.height, edge + " did not recover");
@@ -278,7 +277,20 @@ export async function checkIslandPanel() {
     verify(latest().side?.[2] === panel.offsetHeight, "Panel did not shrink after clear");
     result.push(edge + " compact side hit area");
   }
-  result.push("icon-only", "light and dark tiles", "native resolution fallback");
+  for (const edge of ["top", "left", "right"]) {
+    await fixture.island(false);
+    await fixture.island(true, edge, 5000, ["solid.exe"]);
+    await fixture.input("toggle");
+    await wait();
+    const img = panel.querySelector<HTMLImageElement>(".app-pin img")!;
+    await img.decode();
+    await wait();
+    const pin = img.parentElement!;
+    verify(getComputedStyle(pin).backgroundColor === "rgba(0, 0, 0, 0)" &&
+      img.offsetWidth === pin.clientWidth && img.offsetHeight === pin.clientHeight,
+      edge + " opaque icon has an extra frame");
+  }
+  result.push("icon-only", "light and dark tiles", "native resolution fallback", "full-size opaque tiles");
   await fixture.input("dismiss");
   await fixture.island(true);
   await fixture.hover(true);
@@ -288,16 +300,13 @@ export async function checkIslandPanel() {
   await fixture.drop("已固定到灵动岛");
   await wait();
   verify(expanded() && !!panel.querySelector(".drop-result"), "No drag feedback");
-  const menuCount = fixture.menus.length;
-  await rightClick(panel.querySelector(".app-pin[aria-disabled=true]")!);
-  verify(expanded() && fixture.menus.length === menuCount && fixture.popupCalls === popupCalls + 1, "Offline pin leaked menu");
   fixture.openError = "NOT_FOUND";
-  click(".app-pin[aria-disabled=false]");
+  click('[data-pin="dark.exe"]');
   await wait();
   verify(expanded() && !!panel.querySelector(".drop-result")?.textContent?.includes("已退出") &&
-    !panel.querySelector(".app-pin:disabled"), "Exit feedback or retry failed");
+    !panel.querySelector('[data-pin="dark.exe"], .pin-letter'), "Exited pin still visible");
   fixture.openError = "";
-  click(".app-pin[aria-disabled=false]");
+  click('[data-pin="syspulse.exe"]');
   await wait();
   verify(!expanded() && fixture.opened.at(-1) === "syspulse.exe", "Activation failed");
   await fixture.notify("本轮回复已完成");
@@ -312,8 +321,7 @@ export async function checkIslandPanel() {
   await wait();
   verify(panel.querySelectorAll(".notice-row").length === 2, "Duplicate or missing history");
   click(".recent-heading .island-manage");
-  verify(!expanded(), "Clear failed");
-  await fixture.input("toggle");
+  verify(expanded() && !!panel.querySelector(".undo-bar") && !panel.querySelector(".notice-row"), "Clear failed");
   for (let i = 1; i <= 100; i++) await fixture.notify("通知 " + i);
   const list = panel.querySelector<HTMLElement>(".recent-list")!;
   list.focus();
@@ -497,4 +505,282 @@ export async function checkIslandStability() {
     document.body.style.cssText = bodyStyle;
     await fixture.configure(fixture.items);
   }
+}
+
+export async function checkPinUpdates() {
+  const wait = (ms = 100) => new Promise(resolve => setTimeout(resolve, ms));
+  const assert = (ok: boolean, reason: string) => { if (!ok) throw new Error(reason); };
+  const grid = () => document.querySelector<HTMLElement>(".app-grid")!;
+  const status = fixture.statuses[0];
+  const pins = ["dark.exe", "light.exe", "small.exe"];
+  const opens = fixture.opened.length;
+  const moves = fixture.moves.length;
+  const returns = fixture.unpinned.length;
+  const drag = (from: number, to: number, cancel = false) => {
+    const a = grid().children[from];
+    const b = grid().children[to];
+    const send = (type: string, item: Element) => {
+      const r = item.getBoundingClientRect();
+      a.dispatchEvent(new PointerEvent(type, {bubbles:true, pointerId:2, button:0,
+        buttons:type === "pointerup" ? 0 : 1, screenX:r.x, screenY:r.y,
+        clientX:r.x + r.width/2, clientY:r.y + r.height/2}));
+    };
+    send("pointerdown",a);
+    send("pointermove",b);
+    assert(b.classList.contains("pin-target"), "Missing move target");
+    send(cancel ? "pointercancel" : "pointerup",b);
+    if (!cancel) (a as HTMLElement).click();
+  };
+  try {
+    await fixture.island(false);
+    status.unread = 135;
+    status.syncing = true;
+    status.snapshot = "/app-icon.png";
+    await fixture.island(true, "right", 5000, pins);
+    await fixture.input("toggle");
+    await wait(400);
+    const first = grid().firstElementChild as HTMLElement;
+    assert(first.dataset.unread === "99+" && first.classList.contains("syncing"), "Missing badges");
+    assert(!first.querySelector(".pin-live"), "Initial thumbnail replaced HD icon");
+    status.unread = null;
+    status.syncing = false;
+    status.snapshot = "/app-icon.png?v=2";
+    await wait(3200);
+    assert(first === grid().firstElementChild && !first.dataset.unread &&
+      !first.classList.contains("syncing") && !!first.querySelector(".pin-live"), "Status update failed");
+    drag(0, 1, true);
+    assert(fixture.moves.length === moves, "Cancelled reorder persisted");
+    drag(0, 2);
+    await wait();
+    assert(fixture.moves.length === moves+1 && fixture.moves.at(-1)?.target === "small.exe" &&
+      fixture.moves.at(-1)?.id === "dark.exe", "Wrong order write");
+    await fixture.island(true, "right", 5000, [pins[1],pins[2],pins[0]]);
+    await wait(380);
+    assert((grid().lastElementChild as HTMLElement).dataset.pin === pins[0], "Saved order ignored");
+    fixture.failMove = true;
+    drag(1,0);
+    await wait();
+    assert(!!document.querySelector(".drop-result") && (grid().firstElementChild as HTMLElement).dataset.pin === pins[1],
+      "Failed save changed order");
+    const running = fixture.statuses;
+    try {
+      fixture.statuses = running.filter(s => s.id === "light.exe");
+      await wait(3200);
+      assert(grid().childElementCount === 1 && !!grid().querySelector('[data-pin="light.exe"]'),
+        "Exited pins left gaps");
+      fixture.statuses = [];
+      await wait(3200);
+      assert(!grid().querySelector(".app-pin") && !!grid().querySelector(".pins-empty"), "Offline grid not empty");
+      fixture.statuses = running;
+      await wait(3200);
+      assert([...grid().children].map(n => (n as HTMLElement).dataset.pin).join() === "light.exe,small.exe,dark.exe",
+        "Relaunch did not restore pinned order");
+      await fixture.input("dismiss");
+      fixture.statuses = [];
+      await fixture.input("toggle");
+      await wait();
+      assert(!grid().querySelector(".app-pin, .pin-letter"), "Reopening restored stale icons");
+    } finally {
+      fixture.statuses = running;
+    }
+    assert(fixture.opened.length === opens && fixture.unpinned.length === returns, "Drag or exit activated or removed a pin");
+    await fixture.input("dismiss");
+    const calls = fixture.stateCalls;
+    await wait(3200);
+    assert(calls === fixture.stateCalls, "Closed panel still polling");
+    return "reorder, cancel, rollback, live icon, badges, stop polling";
+  } finally {
+    fixture.failMove = false;
+    Object.assign(status,{unread:null,syncing:false,snapshot:""});
+    await fixture.island(false);
+  }
+}
+
+export async function checkNoticePreferences() {
+  const panel = document.querySelector<HTMLElement>(".island-panel")!;
+  const find = (selector: string) => panel.querySelector<HTMLElement>(selector);
+  const verify = (ok: unknown, name: string) => { if (!ok) throw new Error(name); };
+  const wait = () => new Promise(resolve => setTimeout(resolve, 70));
+  const click = async (selector: string) => { find(selector)!.click(); await wait(); };
+  const results: string[] = [];
+  for (const edge of ["top", "left", "right"]) {
+    await fixture.island(false);
+    await fixture.island(true, edge, 5000, ["dark.exe"]);
+    await fixture.notify("秘密标题", "windows", "Dark", "秘密正文");
+    await wait();
+    verify(find(".notice-mark img") && panel.textContent?.includes("秘密正文"), "Missing app icon or message");
+    await fixture.preferences({privatePreviews:true});
+    verify(!panel.textContent?.includes("秘密") && find(".notice-open"), "Live banner privacy");
+    await click(".island-dismiss");
+    await fixture.input("toggle");
+    await wait();
+    verify(!panel.textContent?.includes("秘密") && find(".recent-open"), "Recent preview privacy");
+    await click(".recent-open");
+    await click(".notice-details");
+    verify(panel.textContent?.includes("秘密正文") && !!find(".notice-launch"), "History details");
+    fixture.failPreference = true;
+    await click(".notice-mute");
+    verify(find(".action-error") && !find(".notice-mute")!.hasAttribute("disabled"), "Mute failure retry");
+    fixture.failPreference = false;
+    await click(".notice-mute");
+    verify(find(".detailed .notice-mute")?.textContent === "取消静音", "Mute failed");
+    fixture.openError = "NOT_FOUND";
+    await click(".notice-launch");
+    verify(find(".action-error") && find(".notice-details"), "Missing launch retry");
+    fixture.openError = "";
+    await click(".notice-launch");
+    verify(!panel.children.length && fixture.opened.at(-1) === "dark.exe", "Launch routing");
+    await fixture.notify("静音消息", "windows", "Dark");
+    verify(!panel.children.length, "Muted banner shown");
+    await fixture.notify("编程完成", "coding", "Dark");
+    verify(!!find(".notice-open"), "Wrong feed muted");
+    await fixture.notify("新排队", "windows", "Else");
+    await fixture.preferences({quietIsland:true});
+    verify(!panel.children.length, "Pending queue not dropped");
+    await fixture.notify("勿扰消息", "coding");
+    verify(!panel.children.length, "Quiet mode banner shown");
+    await fixture.notify("通知预览", "preview", "SysPulse");
+    verify(find(".notice-open")?.textContent?.includes("通知预览"), "Manual preview suppressed");
+    await click(".island-dismiss");
+    await fixture.input("toggle");
+    await wait();
+    verify(find(".island-quiet")?.getAttribute("aria-pressed") === "true", "Wrong moon");
+    await click(".island-quiet");
+    verify(find(".island-quiet")?.getAttribute("aria-pressed") === "false", "Quiet toggle failed");
+    await click(".open-history");
+    verify(panel.textContent?.includes("静音消息") && panel.textContent.includes("勿扰消息"), "Silent records missing");
+    const mutedRow = [...panel.querySelectorAll<HTMLElement>(".notice-row")].find(e => e.textContent?.includes("静音消息"))!;
+    mutedRow.querySelector<HTMLElement>(".notice-details")!.click();
+    const list = find(".recent-list")!;
+    verify(list.scrollWidth === list.clientWidth, edge + " overflow");
+    mutedRow.querySelector<HTMLElement>(".notice-mute")!.click();
+    await wait();
+    await click(".island-dismiss");
+    await fixture.notify("恢复消息", "windows", "Dark");
+    verify(!!find(".notice-open") && !panel.textContent?.includes("恢复消息"), "Unmute or privacy failed");
+    results.push(edge + " preferences");
+  }
+  await fixture.island(false);
+  return results;
+}
+
+export async function checkIslandTiming() {
+  const panel = document.querySelector<HTMLElement>(".island-panel")!;
+  const find = (s: string) => panel.querySelector<HTMLElement>(s)!;
+  const wait = (ms = 60) => new Promise(resolve => setTimeout(resolve, ms));
+  const verify = (ok: unknown, message: string) => { if (!ok) throw new Error(message); };
+  const choose = () => find(".island-quiet").dispatchEvent(
+    new MouseEvent("contextmenu", {button:2, bubbles:true, cancelable:true}));
+  for (const edge of ["top", "left", "right"]) {
+    await fixture.island(false);
+    await fixture.island(true, edge);
+    await fixture.publish(100, 200);
+    await fixture.input("toggle");
+    await wait(230);
+    const {popupCalls} = fixture;
+    const height = panel.offsetHeight;
+    verify(find(".island-quiet").title.includes("开启勿扰"), "Missing moon help");
+    choose();
+    verify(find(".quiet-picker").scrollWidth <= find(".quiet-picker").clientWidth &&
+      panel.offsetHeight === height && fixture.popupCalls === popupCalls, edge + " duration menu overflow");
+    find(".quiet-back").click();
+    verify(!!find(".island-quiet"), "Missing back");
+    choose();
+    find(".quiet-choice").click();
+    await wait();
+    verify(find(".island-quiet").title.includes("自动恢复"), edge + " missing deadline");
+    find(".island-quiet").click();
+    await wait();
+    verify(find(".island-quiet").getAttribute("aria-pressed") === "false", "Cancel timer");
+  }
+  const end = Math.ceil(Date.now() / 1000) + 1;
+  await fixture.preferences({quietUntil:end, noticeDurationMs:3000});
+  verify(find(".island-quiet").getAttribute("aria-pressed") === "true", "Start timer");
+  await fixture.notify("静默期间");
+  await wait(end * 1000 - Date.now() + 120);
+  verify(find(".island-quiet").getAttribute("aria-pressed") === "false", "Timer did not expire");
+  await fixture.input("dismiss");
+  await fixture.notify("阅读中");
+  const surface = find(".notice-surface");
+  verify(surface.style.getPropertyValue("--notice-duration") === "3000ms", "Duration");
+  await wait(1100);
+  surface.dispatchEvent(new PointerEvent("pointermove", {pointerType:"mouse"}));
+  await fixture.notify("同来源下一条");
+  await fixture.notify("其他来源", "windows");
+  await wait(2400);
+  verify(find(".notice-surface") === surface && surface.classList.contains("reading") &&
+    getComputedStyle(surface).opacity === "1", "Reading interrupted");
+  surface.dispatchEvent(new PointerEvent("pointerleave"));
+  await wait(800);
+  verify(find(".notice-surface") === surface, "Early exit");
+  await wait(1550);
+  verify(panel.textContent?.includes("同来源下一条"), "Lost queue or restarted countdown");
+  find(".island-dismiss").click();
+  verify(panel.textContent?.includes("其他来源"), "Wrong queue order");
+  find(".island-dismiss").click();
+  verify(!panel.children.length, "Muted messages replayed");
+  await fixture.island(false);
+  return "timer, expiry, early cancel, pause, resume, queue";
+}
+
+export async function checkHistoryManagement() {
+  const panel = document.querySelector<HTMLElement>(".island-panel")!;
+  const find = (selector: string) => panel.querySelector<HTMLElement>(selector);
+  const click = (selector: string) => find(selector)!.click();
+  const verify = (ok: unknown, what: string) => { if (!ok) throw new Error(what); };
+  const titles = () => [...panel.querySelectorAll(".recent-list strong")].map(e => e.textContent).join("|");
+  const clear = ".recent-heading .island-manage";
+  for (const edge of ["top","left","right"]) {
+    await fixture.island(false);
+    await fixture.island(true, edge);
+    await fixture.input("toggle");
+    await fixture.notify("编程", "coding", "Codex");
+    await fixture.notify("系统一", "windows", "Codex");
+    await fixture.notify("系统二", "windows", "日历");
+    await fixture.notify("系统三", "windows", "Codex");
+    click(".open-history");
+    click("[data-feed=windows]");
+    verify(titles() === "系统三|系统二|系统一", "Mixed feeds");
+    click(".notice-details");
+    click(".notice-source");
+    verify(titles() === "系统三|系统一", "Mixed sources");
+    click(".notice-remove");
+    verify(titles() === "系统一", "Single removal");
+    click(".undo-clear");
+    verify(titles() === "系统三|系统一", "Single undo");
+    click(clear);
+    verify(titles() === "系统二", "Group clear");
+    click(".undo-clear");
+    verify(titles() === "系统三|系统二|系统一", "Group undo");
+    click(clear);
+    verify(titles() === "编程", "Feed clear");
+    await fixture.notify("新到", "coding", "Claude Code");
+    click(".undo-clear");
+    verify(titles() === "新到|系统三|系统二|系统一|编程", "Undo lost incoming message");
+    click("[data-feed=coding]");
+    await fixture.notify("系统四", "windows", "Mail");
+    verify(titles() === "新到|编程" && find("[data-feed=windows]")?.textContent === "系统 4", "Live filter");
+    verify(panel.offsetHeight <= 290 && panel.scrollWidth === panel.clientWidth, edge + " oversized panel");
+    click("[data-feed=all]");
+    click(clear);
+    verify(!!find(".undo-bar") && !find(".notice-row"), "Clear all");
+    await fixture.preferences({privatePreviews:true});
+    click(".undo-clear");
+    verify(!panel.textContent?.includes("系统四") && !!find(".recent-list"), "Undo leaked private preview");
+    click(clear);
+    await fixture.preferences({windowsNotifications:false});
+    click(".undo-clear");
+    verify(titles() === "新到|编程", "Disabled feed restored");
+    click(clear);
+    await fixture.island(false);
+    await fixture.island(true, edge);
+    await fixture.input("toggle");
+    verify(!find(".undo-clear") && !find(".notice-row"), "Undo crossed mode change");
+  }
+  await fixture.notify("到期");
+  click(clear);
+  await new Promise(resolve => setTimeout(resolve, 5200));
+  verify(!find(".undo-clear") && !find(".undo-bar"), "Undo did not expire");
+  await fixture.island(false);
+  return "filters, counts, source, undo, expiry, privacy, reset";
 }

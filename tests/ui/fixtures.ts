@@ -14,9 +14,21 @@ export const trafficFixture = {
 export const autostartFixture = { enabled: new URLSearchParams(location.search).has("autostart-enabled"), delayMs: 600, reads: 0, writes: 0, fail: false };
 
 // Only this test entry imports the mock. No native commands or real files are accessed.
-const config: AppConfig = { schemaVersion: 1, general: { sampleIntervalMs: 1000, adaptiveInterval: false }, overlay: { items: [], desktop: false, anchor: null, trayPins: [], foldTray: true, manageBanners: false, codingHooks: false, windowsNotifications: false, codingNotifications: false }, network: { monitorMode: "all", monitorInterfaces: [], includeLoopback: false, includeVirtual: false }, history: { retainDays: 30 } };
+const config: AppConfig = { schemaVersion: 1, general: { sampleIntervalMs: 1000, adaptiveInterval: false }, overlay: { items: [], desktop: false, anchor: null, trayPins: [], keepTrayIcons: [], foldTray: true, manageBanners: false, codingHooks: false, windowsNotifications: false, codingNotifications: false, quietIsland: false, quietUntil: 0, noticeDurationMs: 4800, privatePreviews: false, mutedSources: [] }, network: { monitorMode: "all", monitorInterfaces: [], includeLoopback: false, includeVirtual: false }, history: { retainDays: 30 } };
 if (new URLSearchParams(location.search).has("overlay-order")) {
   config.overlay.items = ["net-down", "net-up", "cpu", "cpu-temp", "mem", "disk-read", "disk-write", "fan-rpm"];
+}
+export const pinsFixture = {
+  scans: 0, edits: 0, failEdit: false, failScan: false,
+  async replace(ids: string[]) {
+    config.overlay.trayPins = ids;
+    config.overlay.keepTrayIcons = config.overlay.keepTrayIcons.filter(id => ids.includes(id));
+    await emit("config:changed", structuredClone(config));
+  },
+};
+if (new URLSearchParams(location.search).has("island-pins")) {
+  config.overlay.desktop = true;
+  config.overlay.trayPins = ["syspulse.exe", "example.exe", "music.exe", "offline.exe"];
 }
 export const overlayOrderFixture = { writes: [] as AppConfig["overlay"]["items"][], delayMs: 150, failNext: false };
 let sessions: AiSessionSummary[] = Array.from({length: 10000}, (_, i) => ({ sessionId: `fixture-${i}`, title: `验收会话 ${String(i).padStart(5, '0')}`, sessionType: i % 2 ? 'claude' : 'gemini', source: i % 2 ? 'claude' : 'gemini', workspaceHash: 'fixture-workspace', workspaceDirectory: 'C:/Synthetic/Fixture', messageCount: 80, fileSize: 1000, createdAt: Date.now() - i * 1000, modifiedAt: Date.now() - i * 1000 }));
@@ -108,14 +120,37 @@ mockIPC(async (cmd, payload) => {
         throw new Error('模拟目录已不存在');
       }
       return null;
-    case 'island_takeover_status': return {
-      hidden: [],
-      folded: config.overlay.foldTray ? config.overlay.trayPins.filter(id => id !== "syspulse.exe") : [],
-      banners: config.overlay.manageBanners ? 2 : 0,
-      hooks: config.overlay.codingHooks ? ["Claude Code"] : [],
-      warnings: [],
-    };
-    case 'island_tray_apps': return [{id:"syspulse.exe",name:"SysPulse",icon:"/app-icon.png"},{id:"example.exe",name:"Example",icon:""}];
+    case 'island_takeover_status': {
+      const active = config.overlay.foldTray
+        ? config.overlay.trayPins.filter(id => !config.overlay.keepTrayIcons.includes(id)) : [];
+      return {
+        hidden: active.filter(id => id === "example.exe"),
+        folded: active.filter(id => ["example.exe","music.exe"].includes(id)),
+        banners: config.overlay.manageBanners ? 2 : 0,
+        hooks: config.overlay.codingHooks ? ["Claude Code"] : [],
+        warnings: [],
+      };
+    }
+    case 'island_tray_apps':
+      pinsFixture.scans++;
+      if (pinsFixture.failScan) throw new Error("模拟读取失败");
+      return [{id:"syspulse.exe",name:"SysPulse",icon:"/app-icon.png"},{id:"example.exe",name:"Example",icon:""},
+        {id:"music.exe",name:"Music",icon:""}];
+    case 'island_move_pin':
+    case 'island_unpin_app': {
+      const {id, target} = payload as {id:string; target:string};
+      pinsFixture.edits++;
+      await new Promise(resolve => setTimeout(resolve, 75));
+      if (pinsFixture.failEdit) throw new Error("模拟写入失败");
+      const pins = [...config.overlay.trayPins];
+      const from = pins.indexOf(id);
+      const to = pins.indexOf(target);
+      if (from < 0 || (cmd === "island_move_pin" && to < 0)) return false;
+      pins.splice(from, 1);
+      if (cmd === "island_move_pin") pins.splice(to, 0, id);
+      await pinsFixture.replace(pins);
+      return true;
+    }
     case 'island_notification_access': return true;
     case 'island_preview': case 'island_system_settings': return null;
     case 'get_config':
