@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useLocation } from "react-router-dom";
 import {
   CloudServerOutlined,
   MessageOutlined,
@@ -21,6 +22,7 @@ const VIEWS: ReadonlyArray<{
 ];
 
 export default function AiManagementPage() {
+  const location = useLocation();
   const [activeView, setActiveView] = useState<AiWorkspaceView>("mcp");
   const [mountedViews, setMountedViews] = useState<ReadonlySet<AiWorkspaceView>>(
     () => new Set<AiWorkspaceView>(["mcp"]),
@@ -35,6 +37,10 @@ export default function AiManagementPage() {
       return next;
     });
   };
+
+  useEffect(() => {
+    if (location.state?.codingSession) activateView("sessions");
+  }, [location.key,location.state]);
 
   return (
     <main className="ai-management-page">

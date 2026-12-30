@@ -1,5 +1,5 @@
-//! Keep this island below the pinned app's popup without changing another
-//! process's topmost flag. All state belongs to the overlay's UI thread.
+//! Position newly opened tray menus near the physical click. Keep the island
+//! below the popup without changing another process's topmost flag.
 use super::*;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{BOOL, LPARAM};
@@ -12,15 +12,60 @@ const ORDER_ONLY: SET_WINDOW_POS_FLAGS =
 struct Menu {
     window: HWND,
     pids: Vec<u32>,
+    existing: Vec<isize>,
+    anchor: Option<POINT>,
     deadline: Instant,
     popup: Option<HWND>,
 }
 
 thread_local! {
     static MENU: RefCell<Option<Menu>> = const { RefCell::new(None) };
+    static CLICK: Cell<Option<(POINT, Instant)>> = const { Cell::new(None) };
+}
+
+pub(in crate::windows_api::taskbar) fn remember_click(point: POINT) {
+    CLICK.set(Some((point, Instant::now())));
+}
+
+// Snapshot on the activation worker before Explorer is asked to show a menu.
+// The UI thread may receive the queued watch after the popup is already visible.
+pub(crate) fn prepare_tray_menu(pids: Vec<u32>) -> impl FnOnce() + Send {
+    struct Snapshot<'a> {
+        pids: &'a [u32],
+        visible: Vec<isize>,
+    }
+    unsafe extern "system" fn collect(hwnd: HWND, data: LPARAM) -> BOOL {
+        let snapshot = &mut *(data.0 as *mut Snapshot<'_>);
+        let mut pid = 0;
+        if IsWindowVisible(hwnd).as_bool() {
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if snapshot.pids.contains(&pid) {
+                snapshot.visible.push(hwnd.0 as isize);
+            }
+        }
+        BOOL(1)
+    }
+    let mut snapshot = Snapshot {
+        pids: &pids,
+        visible: Vec::new(),
+    };
+    let captured =
+        unsafe { EnumWindows(Some(collect), LPARAM(&mut snapshot as *mut _ as isize)) }.is_ok();
+    let existing = snapshot.visible;
+    move || {
+        let anchor = CLICK.take().and_then(|(point, at)| {
+            (captured && at.elapsed() < DISCOVERY && contains(HWND(DESKTOP.get() as _), point))
+                .then_some(point)
+        });
+        start(pids, existing, anchor);
+    }
 }
 
 pub(crate) fn watch(pids: Vec<u32>) {
+    start(pids, Vec::new(), None);
+}
+
+fn start(pids: Vec<u32>, existing: Vec<isize>, anchor: Option<POINT>) {
     let window = HWND(DESKTOP.get() as _);
     if window.is_invalid() || !expanded() || pids.is_empty() {
         return;
@@ -30,6 +75,8 @@ pub(crate) fn watch(pids: Vec<u32>) {
         MENU.replace(Some(Menu {
             window,
             pids,
+            existing,
+            anchor,
             deadline: Instant::now() + DISCOVERY,
             popup: None,
         }));
@@ -44,6 +91,7 @@ pub(in crate::windows_api::taskbar) fn yielding(window: HWND) -> bool {
 }
 
 pub(super) fn stop() {
+    CLICK.set(None);
     if let Some(menu) = MENU.take() {
         unsafe {
             let _ = KillTimer(menu.window, MENU_TIMER);
@@ -55,7 +103,10 @@ pub(super) fn stop() {
 }
 
 unsafe fn matches_popup(menu: &Menu, hwnd: HWND) -> bool {
-    if hwnd == menu.window || !IsWindowVisible(hwnd).as_bool() {
+    if hwnd == menu.window
+        || menu.existing.contains(&(hwnd.0 as isize))
+        || !IsWindowVisible(hwnd).as_bool()
+    {
         return false;
     }
     let mut pid = 0;
@@ -73,10 +124,53 @@ unsafe fn matches_popup(menu: &Menu, hwnd: HWND) -> bool {
     if ex & WS_EX_TOOLWINDOW.0 == 0 && style & (WS_CAPTION | WS_THICKFRAME).0 != 0 {
         return false;
     }
-    let (Ok(p), Ok(i)) = (rect(hwnd), visible_bounds(menu.window)) else {
-        return false;
+    true
+}
+
+fn menu_class(name: &str) -> bool {
+    name == "#32768"
+        || (name.starts_with("Qt")
+            && (name.ends_with("QWindowPopupSaveBits") || name.ends_with("QWindowPopup")))
+}
+
+// Prefer down/right, flip on the far edges, and stay within this monitor's
+// work area even when a secondary screen has a negative origin.
+fn destination(point: POINT, popup: RECT, area: RECT, gap: i32) -> Option<POINT> {
+    let axis = |p: i32, size: i32, lo: i32, hi: i32| {
+        if size <= 0 || size > hi - lo {
+            return None;
+        }
+        if p + gap + size <= hi {
+            Some(p + gap)
+        } else if p - gap - size >= lo {
+            Some(p - gap - size)
+        } else {
+            Some((p + gap).clamp(lo, hi - size))
+        }
     };
-    p.left < i.right && i.left < p.right && p.top < i.bottom && i.top < p.bottom
+    let (w, h) = dimensions(popup);
+    Some(POINT {
+        x: axis(point.x, w, area.left, area.right)?,
+        y: axis(point.y, h, area.top, area.bottom)?,
+    })
+}
+
+unsafe fn relocation(menu: &Menu, hwnd: HWND, r: RECT) -> Option<POINT> {
+    let point = menu.anchor?;
+    let gap = (GetDpiForWindow(menu.window).max(96) / 24) as i32;
+    let near = gap * 4;
+    if (r.left - near..=r.right + near).contains(&point.x)
+        && (r.top - near..=r.bottom + near).contains(&point.y)
+    {
+        return None;
+    }
+    // Never drag a notification, tooltip or an arbitrary frameless app window.
+    let mut class = [0u16; 128];
+    let n = GetClassNameW(hwnd, &mut class) as usize;
+    if !menu_class(&String::from_utf16_lossy(&class[..n])) {
+        return None;
+    }
+    destination(point, r, work(point).ok()?, gap)
 }
 
 unsafe fn place_behind(window: HWND, popup: HWND) {
@@ -100,13 +194,33 @@ unsafe fn place_behind(window: HWND, popup: HWND) {
 pub(in crate::windows_api::taskbar) unsafe fn on_show(hwnd: HWND) {
     let target = MENU.with_borrow_mut(|slot| {
         let menu = slot.as_mut()?;
-        if menu.popup.is_some() || !matches_popup(menu, hwnd) {
+        if menu.popup.is_some() || Instant::now() >= menu.deadline || !matches_popup(menu, hwnd) {
+            return None;
+        }
+        let p = rect(hwnd).ok()?;
+        let i = visible_bounds(menu.window).ok()?;
+        let position = relocation(menu, hwnd, p);
+        let overlaps = p.left < i.right && i.left < p.right && p.top < i.bottom && i.top < p.bottom;
+        if position.is_none() && !overlaps {
             return None;
         }
         menu.popup = Some(hwnd);
-        Some(menu.window)
+        Some((menu.window, position))
     });
-    if let Some(window) = target {
+    if let Some((window, position)) = target {
+        if let Some(pt) = position {
+            // A foreign thread can be inside its modal menu loop. Don't block
+            // the island, steal focus or change the popup's size or Z order.
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                pt.x,
+                pt.y,
+                0,
+                0,
+                SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER,
+            );
+        }
         place_behind(window, hwnd);
     }
 }
@@ -173,6 +287,83 @@ mod tests {
             unsafe {
                 let _ = DestroyWindow(self.0);
             }
+        }
+    }
+
+    #[test]
+    fn menu_follows_click_and_flips_inside_the_work_area() {
+        let area = RECT {
+            left: -1920,
+            top: 40,
+            right: 0,
+            bottom: 1040,
+        };
+        let popup = RECT {
+            left: 1800,
+            top: 900,
+            right: 2000,
+            bottom: 1050,
+        };
+        for (x, y, left, top) in [
+            (-1910, 60, -1905, 65),
+            (-10, 60, -215, 65),
+            (-10, 1030, -215, 875),
+            (-1910, 1030, -1905, 875),
+        ] {
+            assert_eq!(
+                destination(POINT { x, y }, popup, area, 5),
+                Some(POINT { x: left, y: top })
+            );
+        }
+        let oversized = RECT {
+            bottom: 2000,
+            ..popup
+        };
+        assert_eq!(
+            destination(POINT { x: -900, y: 300 }, oversized, area, 5),
+            None
+        );
+    }
+
+    #[test]
+    fn only_explicit_menu_classes_can_move() {
+        for name in ["#32768", "Qt6121QWindowPopupSaveBits", "Qt5QWindowPopup"] {
+            assert!(menu_class(name));
+        }
+        for name in [
+            "Qt6121QWindowIcon",
+            "Qt6QWindowToolTip",
+            "tooltips_class32",
+            "Chrome_WidgetWin_1",
+            "STATIC",
+        ] {
+            assert!(!menu_class(name));
+        }
+    }
+
+    #[test]
+    fn ignores_existing_windows_and_consumes_the_click_once() {
+        unsafe {
+            let island = Fixture::new(true);
+            DESKTOP.set(island.0 .0 as isize);
+            set_expanded(true);
+            let existing = Fixture::new(true);
+            let point = POINT {
+                x: -29990,
+                y: -29990,
+            };
+            remember_click(point);
+            let begin = prepare_tray_menu(vec![std::process::id()]);
+            let fresh = Fixture::new(true);
+            begin();
+            MENU.with_borrow(|m| assert_eq!(m.as_ref().unwrap().anchor, Some(point)));
+            on_show(existing.0);
+            assert!(!yielding(island.0));
+            on_show(fresh.0);
+            assert!(yielding(island.0));
+            prepare_tray_menu(vec![std::process::id()])();
+            MENU.with_borrow(|m| assert!(m.as_ref().unwrap().anchor.is_none()));
+            clear();
         }
     }
 

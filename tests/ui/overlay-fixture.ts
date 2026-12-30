@@ -7,6 +7,30 @@ const monochrome = (color: string) => "data:image/svg+xml," + encodeURIComponent
 
 let settings: Record<string, unknown> = {};
 export const overlayFixture = {
+  clips: [1,2],
+  clipPaused: false,
+  clipActions: [] as string[],
+  trafficStopped: true,
+  trafficDenied: false,
+  reading: (temperature:number, memory:number, sampleAgeMs=0) => Promise.all([
+    emit("stats:update",{cpu:{usagePercent:11},memory:{usedPercent:memory},network:{total:{bytesSentPerSec:3,bytesRecvPerSec:4}}}),
+    emit("hw:update",{sampleAgeMs,cpu:{packageTempC:temperature,frequencyMhz:3300}}),
+  ]),
+  codingLinks: [] as string[],
+  codingNotice: () => emit("island:notice",{kind:"coding",source:"Codex",session:"task-110003",title:"完成",body:"可返回查看结果"}),
+  tasks: () => {
+    const now = Date.now();
+    return emit("island:tasks", ["Codex","Claude Code","Codex","Gemini CLI"].map((source,i)=>({
+      source, id:"task-" + (110001+i), updated:now-10000, elapsed:85100+i*31400,
+      state:["running","waiting","done","failed"][i],
+      quotaAt:i===0 ? now-60000 : 0, quota:i===0 ? [{minutes:300,used:24,reset:now+7200000}] : [],
+    })));
+  },
+  mediaActions: [] as string[],
+  playing: true,
+  drags: [] as string[][],
+  dropFiles: (paths:string[]) => emit("tauri://drag-drop", { paths }),
+  volumeSteps: [] as number[],
   failPreference: false,
   preferences: (patch: Record<string, unknown>) => {
     settings = { ...settings, ...patch };
@@ -29,7 +53,8 @@ export const overlayFixture = {
   drop: (message: string) => emit("island:drop", message),
   returnToTray: (x: number, y: number) => emit("island:return", [x, y]),
   island: (desktop = true, edge = "left", offset = 5000, trayPins = ["syspulse.exe","dark.exe","offline.exe"], items = ["cpu", "mem"]) => emit("overlay:config-changed", settings = {
-    desktop, items, trayPins, quietIsland: false, quietUntil: 0, noticeDurationMs: 4800, privatePreviews: false, mutedSources: [],
+    desktop, items, trayPins, islandStyle:"classic", hoverApps:false, autoRetract:false, monitorMode:"fixed", scene:"custom", scenes:[], noticeRules:[],
+    quietIsland: false, quietUntil: 0, noticeDurationMs: 4800, privatePreviews: false, mutedSources: [], hardwareAlerts:false, cpuAlertC:85, memoryAlertPct:90, bandwidthMonitor:false, clipboardHistory:false,
     windowsNotifications: true, codingNotifications: true, anchor: {edge, offset}
   }),
   input: (action: string) => emit("island:input", action),
@@ -46,9 +71,50 @@ export const overlayFixture = {
   ]),
 };
 
-mockWindows("overlay");
+mockWindows(location.search === "?secondary" ? "overlay-screen-test" : "overlay");
 mockIPC((command, payload) => {
   switch (command) {
+    case "island_bandwidth":
+      overlayFixture.trafficStopped = (payload as {stop:boolean}).stop;
+      if (overlayFixture.trafficDenied && !overlayFixture.trafficStopped) throw new Error("拒绝访问");
+      return overlayFixture.trafficStopped ? null : [
+        {pid:11,name:"上传.exe",uploadBytesPerSec:304502,downloadBytesPerSec:30},
+        {pid:12,name:"下载.exe",uploadBytesPerSec:2300,downloadBytesPerSec:6321321},
+        {pid:13,name:"非常长的程序名称用于验证省略显示.exe",uploadBytesPerSec:34123,downloadBytesPerSec:3121241},
+      ];
+    case "island_clipboard_history": {
+      const {action,id} = payload as {action:string,id:number};
+      overlayFixture.clipActions.push(action);
+      if (action==="pause") overlayFixture.clipPaused = true;
+      if (action==="resume") overlayFixture.clipPaused = false;
+      if (action==="clear") overlayFixture.clips = [];
+      if (action==="delete") overlayFixture.clips = overlayFixture.clips.filter(x=>x!==id);
+      return {paused:overlayFixture.clipPaused,items:overlayFixture.clips.map(id=>({
+        id,kind:id===1?"text":"image",at:Date.now(),preview:id===1?"周五下午三点 · 产品设计评审":"图片 · 840 × 520",
+      }))};
+    }
+    case "island_open_coding":
+      overlayFixture.codingLinks.push((payload as {id:string}).id);
+      return "session";
+    case "island_media": {
+      const {source,action} = payload as {source:string;action:string};
+      overlayFixture.mediaActions.push(action);
+      if (action === "toggle") overlayFixture.playing = !overlayFixture.playing;
+      return {sources:["播放器 A","播放器 B"], selected:source || "播放器 A",
+        title:source === "播放器 B" ? "第二个音源" : "晴空下的列车", artist:"演示艺人",
+        elapsed:73, duration:249, playing:overlayFixture.playing,
+        canToggle:true, canNext:true, canPrevious:false, cover:""};
+    }
+    case "island_files": {
+      const {paths, drag} = payload as {paths:string[]; drag:boolean};
+      if (drag) overlayFixture.drags.push(paths);
+      return paths.map(p => !p.includes("missing"));
+    }
+    case "island_volume": {
+      const {steps} = payload as {steps:number};
+      overlayFixture.volumeSteps.push(steps);
+      return [50 + steps * 2, steps === 0];
+    }
     case "plugin:menu|new": return [1, "fixture-menu"];
     case "plugin:menu|popup": overlayFixture.popupCalls++; return null;
     case "set_config": {

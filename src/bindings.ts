@@ -101,8 +101,32 @@ async hideConfigWindow() : Promise<null> {
 async resizeOverlay(args: ResizeArgs) : Promise<null> {
     return await TAURI_INVOKE("resize_overlay", { args });
 },
+async islandDisplays() : Promise<IslandDisplay[]> {
+    return await TAURI_INVOKE("island_displays");
+},
 async islandTakeoverStatus() : Promise<TakeoverStatus> {
     return await TAURI_INVOKE("island_takeover_status");
+},
+/**
+ * Zero toggles mute. Signed wheel steps adjust the default render endpoint.
+ */
+async islandVolume(steps: number) : Promise<[number, boolean]> {
+    return await TAURI_INVOKE("island_volume", { steps });
+},
+async islandOpenCoding(source: string, id: string, onlyTool: boolean) : Promise<string> {
+    return await TAURI_INVOKE("island_open_coding", { source, id, onlyTool });
+},
+async islandMedia(source: string, action: string, previous: string[]) : Promise<IslandMedia> {
+    return await TAURI_INVOKE("island_media", { source, action, previous });
+},
+async islandFiles(paths: string[], drag: boolean) : Promise<boolean[]> {
+    return await TAURI_INVOKE("island_files", { paths, drag });
+},
+async islandBandwidth(stop: boolean) : Promise<BandwidthProcess[] | null> {
+    return await TAURI_INVOKE("island_bandwidth", { stop });
+},
+async islandClipboardHistory(action: string, id: number | null) : Promise<ClipboardPage> {
+    return await TAURI_INVOKE("island_clipboard_history", { action, id });
 },
 async islandTrayApps() : Promise<IslandApp[]> {
     return await TAURI_INVOKE("island_tray_apps");
@@ -220,12 +244,15 @@ export type AiToggleMcpServerArgs = { client: string; name: string; disabled: bo
 export type AiWorkspaceArgs = { workspaceHash: string }
 export type AppConfig = { schemaVersion: number; general: GeneralConfig; overlay: OverlayConfig; network: NetworkConfig; history: HistoryConfig }
 export type AppInfo = { name: string; version: string; os: string; arch: string; configDir: string; logsDir: string; dbFile: string }
+export type BandwidthProcess = { pid: number; name: string; uploadBytesPerSec: number; downloadBytesPerSec: number }
 export type BoardInterface = { usb?: UsbInterfaceDetails | null; id: string; name: string; kind: string; connector: string | null; supportedSpeed: string | null; currentSpeed: string | null; status: string; device: string | null; source: string }
 export type CleanArgs = { scanId: string; categoryIds: string[]; excludedPaths: string[]; confirmCaution: boolean; confirmAdvanced: boolean }
 export type CleanPathReport = { path: string; category: string; deletedFiles: number; freedBytes: number; changedFiles: number; missingFiles: number; busyFiles: number; failedFiles: number; cancelledFiles: number; examples: string[] }
 export type CleanResult = { freedBytes: number; deletedFiles: number; skippedFiles: number; cancelled: boolean; paths: CleanPathReport[]; errors: string[] }
 export type CleanupCategory = { id: string; name: string; description: string; sizeBytes: number; fileCount: number; paths: PathDetail[]; riskLevel: CleanupRisk; defaultSelected: boolean; minAgeDays: number | null }
 export type CleanupRisk = "safe" | "caution" | "advanced"
+export type ClipboardEntry = { id: number; kind: string; preview: string; width: number; height: number; at: number }
+export type ClipboardPage = { paused: boolean; items: ClipboardEntry[] }
 export type CpuHw = { name: string; packageTempC: number | null; perCoreTempsC?: (number | null)[]; perCoreUsage?: (number | null)[]; totalUsage: number | null; frequencyMhz: number | null; powerW: number | null }
 export type CpuSnapshot = { usagePercent: number; perCore: number[] | null; model: string; physicalCores: number }
 export type DailyTraffic = { date: string; iface: string | null; bytesRecv: number; bytesSent: number }
@@ -257,7 +284,11 @@ export type InterfaceStats = { luid: number; name: string; description: string; 
 export type IpcError = { code: string; message: string }
 export type IslandAnchor = { edge: IslandEdge; monitorX: number; monitorY: number; offset: number }
 export type IslandApp = { id: string; name: string; icon: string }
+export type IslandDisplay = { name: string; x: number; y: number; scale: number; width: number; height: number }
 export type IslandEdge = "top" | "left" | "right"
+export type IslandMedia = { sources: string[]; selected: string; title: string; artist: string; cover: string | null; playing: boolean; canToggle: boolean; canNext: boolean; canPrevious: boolean; elapsed: number; duration: number }
+export type IslandRule = { source: string; durationMs: number }
+export type IslandScene = { name: string; items: OverlayItem[]; islandFont: string; islandFontSize: number; islandIconSize: number; islandOpacity: number; islandRadius: number; islandPalette: string; hideFullscreen: boolean; quietIsland: boolean; quietUntil: number; noticeDurationMs: number; privatePreviews: boolean; mutedSources: string[]; noticeRules: IslandRule[] }
 export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
 export type LargeFile = { path: string; sizeBytes: number }
 export type LargeFileScanArgs = { root: string; minSizeMb: number; limit: number }
@@ -271,13 +302,29 @@ export type NetworkConfig = { monitorMode: NetworkMonitorMode; monitorInterfaces
 export type NetworkMonitorMode = "all" | "specified"
 export type NetworkSnapshot = { interfaces: InterfaceStats[]; total: InterfaceStats; sampleIntervalMs: number }
 export type OpenPathArgs = { path: string }
-export type OverlayConfig = { desktop: boolean; foldTray: boolean; manageBanners: boolean; codingHooks: boolean; trayPins: string[]; keepTrayIcons: string[]; windowsNotifications: boolean; codingNotifications: boolean; quietIsland: boolean; quietUntil: number; noticeDurationMs: number; privatePreviews: boolean; mutedSources: string[]; anchor: IslandAnchor | null; items: OverlayItem[] }
+export type OverlayConfig = { desktop: boolean; hideFullscreen: boolean; wheelVolume: boolean; hoverTrends: boolean; hoverApps: boolean; autoRetract: boolean; islandStyle: string; monitorMode: string; scene: string; scenes: IslandScene[]; noticeRules: IslandRule[]; 
+/**
+ * Enable threshold-based hardware notices in the overlay.
+ */
+hardwareAlerts: boolean; cpuAlertC: number; memoryAlertPct: number; 
+/**
+ * Explicit opt-in for local clipboard history.
+ */
+clipboardHistory: boolean; bandwidthMonitor: boolean; islandFont: string; islandFontSize: number; islandIconSize: number; islandOpacity: number; islandRadius: number; islandPalette: string; foldTray: boolean; manageBanners: boolean; codingHooks: boolean; trayPins: string[]; 
+/**
+ * Leave these pinned apps in their original Windows tray positions.
+ */
+keepTrayIcons: string[]; windowsNotifications: boolean; codingNotifications: boolean; quietIsland: boolean; quietUntil: number; noticeDurationMs: number; privatePreviews: boolean; mutedSources: string[]; anchor: IslandAnchor | null; items: OverlayItem[] }
 export type OverlayItem = "net-down" | "net-up" | "cpu" | "cpu-freq" | "mem" | "disk-read" | "disk-write" | "gpu" | "cpu-temp" | "gpu-temp" | "gpu-usage" | "disk-temp" | "fan-rpm" | "mb-temp"
 export type OverlayTooltipRegion = { key: string; left: number; top: number; right: number; bottom: number }
 export type OverlayTooltipRegionsArgs = { regions: OverlayTooltipRegion[] }
 export type PathDetail = { path: string; sizeBytes: number; fileCount: number; matchedRule: string; source: string; volumeSerial: number | null; fileId: number | null }
 export type ResetFanControlArgs = { fanId: string }
-export type ResizeArgs = { width: number; height: number; expanded: boolean | null; side: [number, number, number, number] | null }
+export type ResizeArgs = { width: number; height: number; expanded: boolean | null; 
+/**
+ * Logical strip width, strip height, panel height and gap for a split window region.
+ */
+side: [number, number, number, number] | null }
 export type ScanCleanupArgs = { projectRoots: string[] }
 export type ScanResult = { scanId: string; categories: CleanupCategory[]; totalSizeBytes: number; totalFileCount: number; scannedAtMs: number; durationMs: number; scannedPaths: number; skippedPaths: number; ignoredPaths: number; hotspotCount: number; scoutWorkers: number; engineerWorkers: number; scoutTasks: number; engineerTasks: number; projectRoots: string[]; warnings: string[]; complete: boolean; cancelled: boolean }
 export type SetConfigArgs = { patch: JsonValue }

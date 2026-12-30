@@ -1,5 +1,6 @@
 import type { AiHistoryItem, AiSessionPage, AiSessionSummary, AiSessionTree, } from "@/bindings";
 import { commands } from "@/bindings";
+import { useLocation } from "react-router-dom";
 import { save } from "@tauri-apps/plugin-dialog";
 import { App as AntdApp } from "antd";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -14,6 +15,7 @@ const EMPTY_TREE: AiSessionTree = {
 const PAGE_SIZE = 25;
 import { dateGroup, errorMessage, historyText, safeFileName, sameSession, SESSION_GROUP_META, type SessionGroupView, type WorkspaceView } from "./sessionPresentation";
 export function useSessionManager() {
+    const location = useLocation();
     const { message } = AntdApp.useApp();
     const [tree, setTree] = useState<AiSessionTree>(EMPTY_TREE);
     const treeRef = useRef(tree);
@@ -114,7 +116,7 @@ export function useSessionManager() {
         if (mutationRef.current || sameSession(selectedRef.current, summary)) return;
         if (await loadSessionPage(summary, 1, true)) conversationScrollRef.current?.scrollTo({ top: 0 });
     }, [loadSessionPage]);
-    const loadTree = useCallback(async (invalidateCache: boolean, refreshCurrent = true): Promise<boolean> => {
+    const loadTree = useCallback(async (invalidateCache: boolean, refreshCurrent = true, link?: [string,string,string]): Promise<boolean> => {
         const sequence = ++treeLoadSequence.current;
         treeLoadingRef.current = true;
         setTreeLoading(true);
@@ -130,6 +132,25 @@ export function useSessionManager() {
                 if (!nextTree.workspaces.includes(hash)) workspaceSelections.current.delete(hash);
             }
             const current = selectedRef.current;
+            if (link) {
+                const [client,sessionId,source] = link;
+                const exact = Object.values(nextTree.sessionsByWorkspace).flat()
+                    .filter(s => s?.source === client && s.sessionId === sessionId);
+                if (exact.length === 1 && exact[0]) {
+                    const expected = loadSequence.current + 1;
+                    if (await loadSessionPage(exact[0], 1, true)) return true;
+                    if (loadSequence.current !== expected) return false;
+                }
+                if (sequence !== treeLoadSequence.current || mutationRef.current) return false;
+                clearSelection();
+                try {
+                    await commands.islandOpenCoding(source,"",true);
+                    void message.info("未定位到原会话，已打开 " + source);
+                } catch {
+                    void message.warning("未找到原会话或 " + source + " 窗口");
+                }
+                return false;
+            }
             const { workspace, summary: target } = resolveTreeSelection(buildWorkspaceViews(nextTree), activeWorkspaceRef.current, current);
             const nextHash = workspace?.hash ?? null;
             activeWorkspaceRef.current = nextHash;
@@ -160,9 +181,13 @@ export function useSessionManager() {
     }, [message, loadSessionPage, clearSelection]);
     useEffect(() => {
         mountedRef.current = true;
-        void loadTree(false);
+        const link = location.state?.codingSession;
+        if (!mutationRef.current) {
+            if (link) clearSelection();
+            void loadTree(!!link,true,link);
+        }
         return () => { mountedRef.current = false; ++treeLoadSequence.current; ++loadSequence.current; };
-    }, [loadTree]);
+    }, [loadTree, clearSelection, location.key, location.state]);
     const workspaces = useMemo(() => buildWorkspaceViews(tree), [tree]);
     const activeWorkspace = useMemo(() => workspaces.find((workspace) => workspace.hash === activeWorkspaceHash)
         ?? workspaces[0]

@@ -1,0 +1,19 @@
+.coding-tasks { max-height:304px; overflow:auto; scrollbar-width:thin; display:grid; gap:7px; }
+.coding-task {
+  padding:10px 11px; display:grid; grid-template-columns:minmax(0,1fr) auto;
+  border-radius:13px; background:var(--chip); gap:5px; align-items:center;
+  font-variant-numeric:tabular-nums; --tone:#64748b;
+}
+.coding-task[data-state=running] { --tone:#2478ed; }
+.coding-task[data-state=waiting] { --tone:#ce7913; }
+.coding-task[data-state=done] { --tone:#079470; }
+.coding-task[data-state=failed] { --tone:#d24747; }
+.coding-task strong { font-size:12px; overflow-wrap:anywhere; }
+.coding-task span { display:flex; align-items:center; gap:5px; font-weight:600; font-size:11px; justify-self:end; }
+.coding-task span::before { content:""; width:7px; height:7px; border-radius:50%; background:var(--tone); }
+.coding-task button { color:var(--accent); font-size:11px; justify-self:end; max-width:104px; white-space:normal; }
+.coding-task div, .coding-task small { color:var(--muted); font-size:11px; white-space:pre-line; }
+.coding-task div { grid-column:1/-1; padding-top:5px; border-top:1px solid #8198ad38; }
+.vertical .island-tools:has(.tool-coding) { gap:2px; }
+.vertical .island-tools:has(.tool-coding) button { font-size:11px; }
+.vertical .island-tools:has(.tool-coding) sup { display:none; }

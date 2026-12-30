@@ -80,6 +80,353 @@ export async function checkOverlayLayout() {
   }
 }
 
+/** Synthetic counters and clipboard only. Do not access the OS clipboard. */
+/** Run on overlay.html?secondary without dispatching any native click actions. */
+export async function checkSecondary() {
+  const strip = document.querySelector<HTMLElement>(".ov-strip")!;
+  const wait = (ms: number) => new Promise(resolve => setTimeout(resolve,ms));
+  await fixture.island(true,"right");
+  await fixture.preferences({monitorMode:"all",clipboardHistory:true});
+  await wait(850);
+  if (fixture.clipActions.length || fixture.regionCalls.length) throw new Error("duplicate background IPC");
+  strip.click();
+  await wait(100);
+  if (!document.querySelector(".app-card")) throw new Error("secondary strip did not open");
+  window.dispatchEvent(new Event("blur"));
+  if (document.querySelector(".app-card")) throw new Error("secondary panel did not close");
+  for (const islandStyle of ["classic", "adaptive"]) {
+    await fixture.preferences({islandStyle});
+    strip.dispatchEvent(new MouseEvent("dblclick", {bubbles:true}));
+    await wait(100);
+    if (fixture.showCalls) throw new Error("secondary double-click opened settings");
+  }
+  strip.click();
+  document.querySelector<HTMLButtonElement>(".island-heading .island-manage")!.click();
+  if (fixture.showCalls !== 1) throw new Error("secondary settings button");
+  await fixture.notify("同步测试");
+  if (!document.querySelector(".notice-surface")) throw new Error("secondary notice");
+  await fixture.island(false);
+  return "secondary";
+}
+
+export async function checkScenes() {
+  const root = document.querySelector<HTMLElement>("#root")!;
+  const strip = root.querySelector<HTMLElement>(".ov-strip")!;
+  const panel = root.querySelector<HTMLElement>(".island-panel")!;
+  const wait = (ms = 70) => new Promise(resolve => setTimeout(resolve, ms));
+  const pointer = (target: HTMLElement, type: string) =>
+    target.dispatchEvent(new PointerEvent("pointer" + type, { bubbles:type === "down" }));
+  const click = async (target: string) => { panel.querySelector<HTMLElement>(target)!.click(); await wait(); };
+  const results = [];
+  try {
+    for (const edge of ["top", "left", "right"]) {
+      const check = (ok: unknown, what: string) => { if (!ok) throw new Error(edge + " " + what); };
+      await fixture.island(true, edge);
+      await fixture.preferences({hoverApps:true,autoRetract:true});
+      await wait(4200);
+      const last = fixture.sizes.at(-1)!;
+      check(root.classList.contains("retracted") && (edge === "top" ?
+        last.width === 72 && last.height === 6 : last.width === 6 && last.height === 72), "hit region");
+      pointer(root,"enter");
+      pointer(strip,"enter");
+      check(!root.classList.contains("retracted"), "wake");
+      await wait(520);
+      check(panel.querySelector(".app-card"), "hover apps");
+      pointer(strip,"leave");
+      pointer(panel,"enter");
+      await wait(420);
+      check(panel.querySelector(".app-card"), "panel crossing");
+      pointer(panel,"leave");
+      await wait(420);
+      check(!panel.childElementCount, "hover close");
+      pointer(strip,"enter");
+      await wait(520);
+      pointer(strip,"down");
+      strip.dispatchEvent(new PointerEvent("pointerup", { bubbles:true }));
+      strip.click();
+      pointer(strip,"leave");
+      await wait(420);
+      check(panel.querySelector(".app-card"), "pin panel");
+      await fixture.notify("新消息","windows","Dark");
+      check(panel.querySelector(".app-card"), "reading interrupted");
+      await click(".recent-open");
+      await click(".notice-details");
+      fixture.failPreference = true;
+      await click(".notice-duration");
+      check(panel.querySelector(".action-error"), "failed save");
+      fixture.failPreference = false;
+      await click(".notice-duration");
+      check(panel.querySelector(".detailed .notice-duration")?.textContent === "停留 3 秒", "duration lost");
+      const list = panel.querySelector<HTMLElement>(".recent-list")!;
+      check(list.scrollWidth === list.clientWidth, "actions overflow");
+      await click(".island-dismiss");
+      await fixture.notify("独立时间","windows","Dark");
+      check(panel.querySelector<HTMLElement>(".notice-surface")?.style.getPropertyValue("--notice-duration") === "3000ms", "source");
+      await click(".island-dismiss");
+      await fixture.notify("全局时间","coding","Dark");
+      check(panel.querySelector<HTMLElement>(".notice-surface")?.style.getPropertyValue("--notice-duration") === "4800ms", "feed isolation");
+      await fixture.island(false);
+      check(!root.classList.contains("retracted") && !panel.childElementCount,"taskbar reset");
+      results.push(edge + " scenes");
+    }
+  } finally {
+    fixture.failPreference = false;
+    await fixture.island(false);
+  }
+  return results;
+}
+
+export async function checkEfficiency() {
+  const wait = (ms = 50) => new Promise(resolve => setTimeout(resolve,ms));
+  const find = (selector:string) => {
+    const node = document.querySelector<HTMLElement>(selector);
+    if (!node) throw new Error("Missing " + selector);
+    return node;
+  };
+  const click = (selector:string) => find(selector).click();
+  const result = [];
+  const now = Date.now;
+  try {
+    for (const edge of ["top","left","right"]) {
+      await fixture.island(true,edge,5000,[],fixture.items);
+      await fixture.preferences({hardwareAlerts:true,windowsNotifications:false,codingNotifications:false});
+      for (let i=0;i<3;i++) await fixture.reading(95,40,6000);
+      if (document.querySelector(".alert-value")) throw new Error("Expired temperature counted");
+      await fixture.reading(93,92);
+      await fixture.reading(93,92);
+      if (document.querySelector(".alert-value")) throw new Error("Premature alert");
+      await fixture.reading(93,92);
+      if (document.querySelectorAll(".alert-value").length !== 2 || !document.querySelector(".notice-surface")) {
+        throw new Error("Missing hardware alert");
+      }
+      await fixture.reading(74,56);
+      if (document.querySelector(".alert-value")) throw new Error("Alert recovery failed");
+      await fixture.island(false);
+      await fixture.island(true,edge);
+      fixture.clips = [1,2];
+      fixture.clipActions.length = 0;
+      await fixture.input("toggle");
+      click(".tool-efficiency");
+      click("[data-tab=clipboard]");
+      if (fixture.clipActions.length || !find(".efficiency-content").textContent?.includes("设置")) throw new Error("Opt-in violated");
+      await fixture.preferences({clipboardHistory:true,bandwidthMonitor:true});
+      await wait();
+      click(".clip-copy");
+      await wait();
+      click(".clipboard-pane .file-bar button");
+      await wait();
+      if (!fixture.clipPaused || !fixture.clipActions.includes("copy")) throw new Error("Clipboard actions failed");
+      const count = fixture.clipActions.length;
+      await wait(810);
+      if (fixture.clipActions.length !== count) throw new Error("Polling while paused");
+      click(".clip-list .island-control");
+      await wait();
+      if (document.querySelectorAll(".clip-copy").length !== 1) throw new Error("Delete failed");
+      click(".clipboard-pane .file-bar button:last-child");
+      await wait();
+      if (document.querySelector(".clip-copy")) throw new Error("Clear failed");
+      click(".clipboard-pane .file-bar button");
+      await wait();
+      fixture.trafficDenied = true;
+      click("[data-tab=bandwidth]");
+      await wait();
+      if (!find(".efficiency-content").textContent?.includes("权限")) throw new Error("Missing permission error");
+      fixture.trafficDenied = false;
+      click(".efficiency-content .tool-link");
+      await wait();
+      if (!find(".bandwidth-row").textContent?.includes("下载.exe")) throw new Error("Download order");
+      click(".traffic-switch button:last-child");
+      if (!find(".bandwidth-row").textContent?.includes("上传.exe")) throw new Error("Upload order");
+      if (find(".tools-card").scrollWidth > find(".tools-card").clientWidth) throw new Error("Overflow " + edge);
+      click("[data-tab=timer]");
+      await wait();
+      if (!fixture.trafficStopped) throw new Error("Traffic collector still active");
+      const preset = find(".timer-preset") as HTMLSelectElement;
+      preset.value = "1";
+      preset.dispatchEvent(new Event("change"));
+      click(".timer-start");
+      click(".timer-start");
+      if (find(".timer-start").textContent !== "继续") throw new Error("Pause failed");
+      click(".timer-start");
+      click(".timer-cancel");
+      if (find(".timer-readout").textContent !== "01:00") throw new Error("Reset failed");
+      click(".timer-start");
+      await fixture.input("dismiss");
+      Date.now = () => now()+61000;
+      await wait(640);
+      if (!find(".notice-surface").textContent?.includes("倒计时结束")) throw new Error("Background deadline");
+      Date.now = now;
+      await fixture.island(false);
+      const after = fixture.clipActions.length;
+      await wait(820);
+      if (fixture.clipActions.length !== after) throw new Error("Polling after close");
+      result.push(edge);
+    }
+  } finally {
+    fixture.trafficDenied = false;
+    Date.now = now;
+    await fixture.island(false);
+  }
+  return result;
+}
+
+export async function checkCodingTasks() {
+  const wait = (ms:number) => new Promise(resolve => setTimeout(resolve,ms));
+  const click = (selector:string) => document.querySelector<HTMLButtonElement>(selector)!.click();
+  const result = [];
+  try {
+    for (const edge of ["top","left","right"]) {
+      await fixture.island(true,edge);
+      await fixture.input("toggle");
+      click(".tool-coding");
+      if (document.querySelector(".coding-task")) throw new Error("Stale coding tasks");
+      await fixture.tasks();
+      await wait(1100);
+      const cards = document.querySelectorAll<HTMLElement>(".coding-task");
+      if (cards.length !== 4 || !cards[0].textContent?.includes("已用 24%") ||
+        !cards[1].textContent?.includes("等待确认") || cards[0].scrollWidth > cards[0].clientWidth) {
+        throw new Error("Coding state or layout " + edge);
+      }
+      click(".coding-task button");
+      await wait(70);
+      if (fixture.codingLinks.at(-1) !== "task-110001" || document.querySelector(".tools-card")) {
+        throw new Error("Session link failed");
+      }
+      await fixture.input("toggle");
+      await fixture.codingNotice();
+      click(".open-history");
+      click(".notice-details");
+      click(".notice-launch");
+      await wait(70);
+      if (fixture.codingLinks.at(-1) !== "task-110003") throw new Error("Incorrect notification target");
+      await fixture.input("toggle");
+      click(".tool-coding");
+      await fixture.preferences({codingNotifications:false});
+      if (document.querySelector(".tools-card")) throw new Error("Coding panel still visible");
+      await fixture.input("toggle");
+      if (document.querySelector(".tool-coding")) throw new Error("Coding control still visible");
+      await fixture.island(false);
+      result.push(edge);
+    }
+  } finally {
+    await fixture.island(false);
+  }
+  return result;
+}
+
+/** Simulated sessions and files, never launches local programs. */
+export async function checkIslandTools() {
+  const wait = (ms: number) => new Promise(resolve => setTimeout(resolve,ms));
+  const find = (selector: string) => {
+    const node = document.querySelector<HTMLElement>(selector);
+    if (!node) throw new Error("Missing " + selector);
+    return node;
+  };
+  const click = (selector: string) => find(selector).click();
+  const results = [];
+  try {
+    for (const edge of ["top","left","right"]) {
+      fixture.mediaActions.length = fixture.drags.length = 0;
+      fixture.playing = true;
+      await fixture.island(true,edge);
+      await fixture.input("toggle");
+      click(".tool-music");
+      await wait(80);
+      if (!find(".transport button").matches(":disabled") || find(".player-time span").textContent !== "1:13") {
+        throw new Error("Invalid media capabilities or time");
+      }
+      click(".player-toggle");
+      await wait(320);
+      if (find(".player-toggle").getAttribute("aria-label") !== "播放" ||
+          document.querySelectorAll(".transport button svg").length !== 3 || find(".transport").textContent) {
+        throw new Error("Play icon or state did not update");
+      }
+      const source = find(".player-source") as HTMLSelectElement;
+      source.selectedIndex = 1;
+      source.dispatchEvent(new Event("change"));
+      await wait(80);
+      if (find(".player-text strong").innerText !== "第二个音源") throw new Error("Wrong source");
+      await fixture.notify("读入通知");
+      find(".player-toggle");
+      await fixture.dropFiles(["C:\\a\\x","C:\\b\\x","C:\\A\\x","C:\\missing"]);
+      await wait(80);
+      if (document.querySelectorAll(".file-row").length !== 3) throw new Error("File deduplication failed");
+      click(".missing button");
+      if (find(".file-name small").textContent !== "C:\\a" || getComputedStyle(find(".file-name small")).direction !== "ltr") {
+        throw new Error("Directory rendered in reverse order");
+      }
+      const grip = find(".drag-all");
+      grip.dispatchEvent(new PointerEvent("pointerdown",{button:0,buttons:1}));
+      grip.dispatchEvent(new PointerEvent("pointermove",{clientX:16,buttons:1}));
+      await wait(80);
+      if (fixture.drags[0]?.length !== 2) throw new Error("Missing multi-file drag");
+      click(".file-bar button:last-child");
+      find(".file-empty");
+      click(".tools-card header button");
+      const tools = [...find(".island-tools").querySelectorAll("button")].map(b => b.title);
+      if (tools.join() !== "音乐,文件中转,编程任务,监控与效率") throw new Error("Unexpected tools " + tools);
+      await fixture.island(false);
+      const calls = fixture.mediaActions.length;
+      await wait(1150);
+      if (calls !== fixture.mediaActions.length) throw new Error("Media polling continued after closing");
+      results.push(edge);
+    }
+  } finally {
+    await fixture.island(false);
+  }
+  return results;
+}
+
+/** Uses the fixture's mock volume command. Never writes to a real device. */
+export async function checkIslandControls() {
+  const strip = document.querySelector<HTMLElement>("#root .ov-strip")!;
+  const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+  const enter = () => strip.dispatchEvent(new PointerEvent("pointerenter"));
+  const scroll = (node: Element) => node.dispatchEvent(new WheelEvent("wheel", {
+    bubbles: true, cancelable: true, deltaY: -100 / window.devicePixelRatio,
+  }));
+  const card = () => document.querySelector(".trend-card");
+  const results = [];
+  try {
+    for (const edge of ["top", "left", "right"]) {
+      await fixture.island(true, edge, 5000, ["dark.exe"], fixture.items);
+      fixture.volumeSteps.length = 0;
+      if (!scroll(strip)) throw new Error("Disabled volume captured wheel");
+      await fixture.preferences({wheelVolume:true, hoverTrends:true, islandIconSize:20, islandFontSize:18});
+      await fixture.publish(2000, 3000, 47);
+      enter();
+      await wait(550);
+      const trends = card();
+      if (!trends || trends.querySelectorAll("path").length !== 4 || !trends.textContent?.includes("47%")) {
+        throw new Error("Missing trend data on " + edge);
+      }
+      if (!scroll(trends) || scroll(strip)) throw new Error("Unexpected wheel target");
+      strip.dispatchEvent(new MouseEvent("mousedown", {button:1, bubbles:true}));
+      await wait(50);
+      if (fixture.volumeSteps.join() !== "1,0") throw new Error("Unexpected wheel or mute command");
+      strip.dispatchEvent(new PointerEvent("pointerleave"));
+      trends.parentElement!.dispatchEvent(new PointerEvent("pointerenter"));
+      await wait(425);
+      if (!card()) throw new Error("Crossing the gap closed trends");
+      trends.parentElement!.dispatchEvent(new PointerEvent("pointerleave"));
+      await wait(425);
+      if (card()) throw new Error("Trends did not close");
+      enter();
+      await wait(550);
+      if (!card()) throw new Error("Trends did not reopen");
+      await fixture.notify("抢占曲线 " + edge);
+      await wait(100);
+      if (card() || !document.querySelector(".notice-surface")) throw new Error("Notice was blocked");
+      await fixture.island(false);
+      if (!scroll(strip) || card()) throw new Error("Controls still active in taskbar");
+      results.push(edge);
+    }
+  } finally {
+    await fixture.island(false);
+  }
+  return results;
+}
+
 export async function checkIslandPanel() {
   const wait = (ms = 40) => new Promise(resolve => setTimeout(resolve, ms));
   const root = document.querySelector<HTMLElement>("#root")!;
@@ -783,4 +1130,177 @@ export async function checkHistoryManagement() {
   verify(!find(".undo-clear") && !find(".undo-bar"), "Undo did not expire");
   await fixture.island(false);
   return "filters, counts, source, undo, expiry, privacy, reset";
+}
+
+/** Native drag and Chromium click events can arrive in either order. */
+export async function checkStripDrag() {
+  const strip = document.querySelector<HTMLElement>(".ov-strip")!;
+  const panel = document.querySelector<HTMLElement>(".island-panel")!;
+  const pointer = (type: string, x = 100) => strip.dispatchEvent(new PointerEvent("pointer" + type, {
+    bubbles:type !== "enter", pointerId:1, button:0, buttons:type === "down" || type === "move" ? 1 : 0,
+    screenX:x, screenY:100,
+  }));
+  const hover = async () => {
+    pointer("enter");
+    await new Promise(resolve => setTimeout(resolve, 360));
+    if (!panel.querySelector(".trend-card")) throw new Error("Hover did not open");
+  };
+  const calls = () => fixture.opened.length + fixture.moves.length + fixture.unpinned.length;
+  const before = calls();
+  try {
+    for (const edge of ["top", "left", "right"]) {
+      await fixture.island(true, edge, 5000, ["dark.exe"]);
+      await fixture.preferences({islandStyle:"adaptive", autoRetract:true});
+      const drag = async (late = false) => {
+        pointer("down");
+        if (!late) {
+          pointer("move", 140);
+          await fixture.input("drag");
+        }
+        pointer("up", 140);
+        strip.click();
+        if (late) {
+          if (!panel.querySelector(".trend-card")) throw new Error("Release triggered a click");
+          await fixture.input("drag");
+        }
+        const size = fixture.sizes.at(-1)!;
+        if (panel.childElementCount || size.expanded || size.side || calls() !== before) {
+          throw new Error(edge + " strip drag failed");
+        }
+      };
+      await hover();
+      await drag(true);
+      await hover();
+      pointer("down");
+      pointer("up", 101);
+      strip.click();
+      if (!panel.querySelector(".app-card")) throw new Error("Small movement blocked a click");
+      await drag();
+      await fixture.notify(edge);
+      if (!panel.querySelector(".notice-surface")) throw new Error("Notice blocked after drag");
+      await drag();
+      pointer("down");
+      pointer("cancel");
+      await fixture.input("toggle");
+      await drag();
+      await fixture.island(false);
+    }
+  } finally {
+    await fixture.island(false);
+  }
+  return "top/left/right, hover, apps, notice, early release, click, cancel";
+}
+
+/** The same adaptive preference follows the anchor across all three edges. */
+export async function checkCompactStyles() {
+  const root = document.querySelector<HTMLElement>("#root")!;
+  const strip = root.querySelector<HTMLElement>(".ov-strip")!;
+  const panel = root.querySelector<HTMLElement>(".island-panel")!;
+  const check = (ok: unknown, why: string) => { if (!ok) throw new Error(why); };
+  const click = (selector: string) => panel.querySelector<HTMLElement>(selector)!.click();
+  const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+  const icons = strip.querySelector<HTMLElement>(".compact-strip")!;
+  try {
+    for (const edge of ["top","left","right"]) {
+      const top = edge === "top";
+      await fixture.island(true, edge, 5000, ["dark.exe","light.exe"]);
+      await fixture.preferences({islandStyle:"adaptive", hoverApps:true, privatePreviews:true});
+      await fixture.publish(51000, 1048576, 27);
+      await wait(60);
+      check(icons.children.length === 3 && icons.offsetWidth === strip.offsetWidth &&
+        icons.offsetHeight === strip.offsetHeight && (strip.offsetWidth > strip.offsetHeight) === top, edge + " sizing");
+      strip.dispatchEvent(new PointerEvent("pointerenter"));
+      icons.children[1].dispatchEvent(new PointerEvent("pointerenter"));
+      await wait(350);
+      const rows = [...panel.querySelectorAll<HTMLElement>(".trend-card div")].filter(row => row.offsetWidth);
+      check(rows.map(r => r.dataset.metric).join() === "cpu,mem,down" && rows[1].classList.contains("active") &&
+        rows[0].innerText.includes("27%"), "Incorrect readings");
+      const down = rows[2].querySelector<HTMLElement>("strong[data-direction=down]")!;
+      const up = rows[2].querySelector<HTMLElement>("strong[data-direction=up]")!;
+      const lines = rows[2].querySelectorAll<SVGPathElement>("svg path[data-direction]");
+      check(down.textContent === "1.00 MB/s" && up.textContent === "49.8 KB/s" &&
+        down.offsetHeight && up.offsetHeight && down.getBoundingClientRect().bottom <= up.getBoundingClientRect().top,
+        edge + " combined speeds missing or overlapping");
+      check(lines.length === 2 && lines[0].ownerSVGElement === lines[1].ownerSVGElement &&
+        lines[0].ownerSVGElement!.getBoundingClientRect().width && lines[0].getAttribute("d") && lines[1].getAttribute("d") &&
+        lines[0].getAttribute("d") !== lines[1].getAttribute("d") && getComputedStyle(lines[0]).stroke !== getComputedStyle(lines[1]).stroke,
+        edge + " speed traces not distinguishable");
+      await fixture.publish(0, 1073741823);
+      check(up.textContent === "0 B/s" && down.textContent === "1024.00 MB/s" &&
+        [up, down].every(el => el.scrollWidth <= el.clientWidth + 1), edge + " speed update or overflow");
+      check(fixture.sizes.at(-1)?.side?.[3] === (top ? 6 : 12) && panel.clientWidth === panel.scrollWidth, "Panel geometry");
+      if (top) check(rows.every(r => r.offsetTop === rows[0].offsetTop) && panel.offsetHeight <= 100, "Oversized notch");
+      check(panel.querySelector(".island-dismiss svg")!.getBoundingClientRect().height <= 16, "Oversized close glyph");
+      window.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape"}));
+      await fixture.notify("隐藏标题", "windows", "日历", "隐藏正文");
+      await fixture.notify("第二条", "windows", "日历", "隐藏正文");
+      check(strip.dataset.unread === "2" && panel.textContent?.includes("2 条未读") &&
+        !panel.textContent.includes("隐藏") && !panel.textContent.includes("第二条"), "Banner privacy or count");
+      click(".island-dismiss");
+      const hover = async () => {
+        strip.dispatchEvent(new PointerEvent("pointerenter"));
+        await wait(350);
+      };
+      await hover();
+      check(panel.querySelector(".hover-notice")?.textContent?.includes("2 条未读") &&
+        !panel.textContent?.includes("隐藏") && !panel.textContent?.includes("第二条"), "Hover privacy");
+      await fixture.preferences({privatePreviews:false});
+      check(panel.textContent?.includes("第二条") && panel.textContent.includes("隐藏正文") &&
+        !panel.textContent.includes("隐藏标题"), "Latest unread missing");
+      strip.dispatchEvent(new PointerEvent("pointerleave"));
+      await wait(410);
+      check(!panel.childElementCount && strip.dataset.unread === "2", "Hover marked read");
+      await hover();
+      await fixture.notify("更新预览", "windows", "邮件", "新消息");
+      check(panel.querySelector(".hover-notice")?.textContent?.includes("更新预览") &&
+        panel.querySelector(".trend-card") && strip.dataset.unread === "3", "Live hover notice missing");
+      await fixture.preferences({mutedSources:["windows:邮件"]});
+      check(!panel.textContent?.includes("更新预览") && panel.textContent?.includes("第二条") &&
+        strip.dataset.unread === "2", "Muted source stayed visible");
+      click(".hover-notice");
+      check(strip.dataset.unread === "0" && panel.textContent?.includes("隐藏正文"), "History missing");
+      await fixture.input("dismiss");
+      await fixture.preferences({privatePreviews:true});
+      await fixture.notify("第三条", "windows", "日历");
+      check(panel.textContent?.includes("1 条未读") && !panel.querySelector(".stacked"), "Read entries counted");
+      click(".island-dismiss");
+      check(root.classList.contains("has-unread"), "Dismissal lost unread count");
+      await fixture.preferences({mutedSources:["windows:日历"]});
+      check(!root.classList.contains("has-unread"), "Muted badge remained");
+      await fixture.input("toggle");
+      await wait(120);
+      check(!panel.textContent?.includes("隐藏正文") && panel.querySelectorAll(".app-pin").length === 2, "Recent privacy or pins");
+      check(panel.querySelectorAll(".island-tools button[aria-label][title] svg").length === 4 &&
+        !panel.querySelector(".island-tools")?.textContent, "Tool icons or labels missing");
+      const pin = panel.querySelector<HTMLElement>(".app-pin")!;
+      if (!top) check([...panel.querySelectorAll(".app-pin")].every(el =>
+        getComputedStyle(el).backgroundColor === "rgba(0, 0, 0, 0)" && getComputedStyle(el).boxShadow === "none"),
+        "Dock added a second tile behind an app");
+      pin.dispatchEvent(new MouseEvent("contextmenu", {bubbles:true, cancelable:true}));
+      await wait(40);
+      check(fixture.menus.at(-1) === "dark.exe", "App menu");
+      pin.click();
+      await wait(60);
+      check(fixture.opened.at(-1) === "dark.exe" && !panel.childElementCount, "App activation");
+      await fixture.preferences({islandStyle:"classic", hoverApps:false, hoverTrends:true});
+      await wait(50);
+      check(!icons.offsetWidth && strip.querySelector<HTMLElement>(".ov-grid")!.offsetWidth, "Classic restore");
+      await fixture.publish(1024, 2048);
+      strip.dispatchEvent(new PointerEvent("pointerenter"));
+      await wait(520);
+      for (const direction of ["up", "down"]) {
+        const row = panel.querySelector<HTMLElement>(`.trend-card [data-metric=${direction}]`)!;
+        check(row.offsetHeight && row.querySelector("strong")?.textContent === (direction === "up" ? "1.0 KB/s" : "2.0 KB/s") &&
+          row.querySelectorAll("svg path").length === 1 && row.querySelector(`path[data-direction=${direction}]`)?.getAttribute("d"),
+          edge + " classic speed restoration " + direction);
+      }
+      window.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape"}));
+      await fixture.preferences({islandStyle:"adaptive",desktop:false});
+      await wait(50);
+      check(!icons.offsetWidth && !document.body.classList.contains("compact"), "Taskbar reset");
+    }
+  } finally {
+    await fixture.island(false);
+  }
+  return "top/left/right, combined speeds, unread, privacy, pins, classic, taskbar";
 }

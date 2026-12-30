@@ -72,6 +72,7 @@ pub fn setup(app: &mut App) -> std::result::Result<(), Box<dyn std::error::Error
         let mut prev_overlay = Some(config.snapshot().overlay);
         tauri::async_runtime::spawn(async move {
             while let Some(cfg) = recv_latest(&mut cfg_rx).await {
+                crate::ipc::commands::island_tools::configure(&cfg.overlay);
                 emit_config_changed(&app_handle, &cfg);
                 if Some(&cfg.overlay) != prev_overlay.as_ref() {
                     if let Err(e) = apply_overlay_config(&app_handle, &cfg.overlay) {
@@ -261,6 +262,7 @@ pub async fn quit_gracefully(app: AppHandle) {
         return;
     }
     tracing::info!("explicit shutdown requested");
+    crate::ipc::commands::island_tools::configure(&Default::default());
     #[cfg(windows)]
     crate::ipc::commands::island_cmd::takeover::stop(&app);
     let cleanup = app.try_state::<AppState>().map(|state| {

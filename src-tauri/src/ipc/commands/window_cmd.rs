@@ -7,6 +7,13 @@ use windows::Win32::Foundation::RECT;
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 
+pub(crate) mod screens;
+#[tauri::command]
+#[specta::specta]
+pub fn island_displays(app: AppHandle) -> Result<Vec<screens::IslandDisplay>, IpcError> {
+    Ok(screens::displays(&app)?)
+}
+
 const CONFIG_LABEL: &str = "config";
 const OVERLAY_LABEL: &str = "overlay";
 
@@ -958,11 +965,21 @@ pub struct ResizeArgs {
 
 #[tauri::command]
 #[specta::specta]
-pub fn resize_overlay(app: AppHandle, args: ResizeArgs) -> Result<(), IpcError> {
+pub fn resize_overlay(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    args: ResizeArgs,
+) -> Result<(), IpcError> {
+    if window.label().starts_with("overlay-screen-") {
+        return Ok(screens::resize(&app, &window, args)?);
+    }
+    if !is_active_overlay_label(window.label()) {
+        return Ok(());
+    }
     if let Some(w) = app.get_webview_window(&active_overlay_label()) {
         let scale = w.scale_factor().unwrap_or(1.0).max(0.1);
-        let width = logical_to_physical(args.width.max(40), scale);
-        let height = logical_to_physical(args.height.max(20), scale);
+        let width = logical_to_physical(args.width.max(6), scale);
+        let height = logical_to_physical(args.height.max(6), scale);
         #[cfg(windows)]
         dock_overlay_with_size(
             &app,
@@ -1074,6 +1091,9 @@ pub fn spawn_taskbar_overlay_watchdog(app: AppHandle) {
             interval.tick().await;
             if crate::app::is_shutting_down() {
                 break;
+            }
+            if let Err(error) = screens::sync(&app) {
+                tracing::warn!(?error, "monitor refresh failed");
             }
             if let Err(e) = restore_taskbar_overlay(
                 &app,

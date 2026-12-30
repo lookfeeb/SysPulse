@@ -144,8 +144,9 @@ pub(super) fn activate(app: &AppHandle, id: &str, menu: bool) -> Result<(), AppE
         .get(id)
         .ok_or_else(|| AppError::NotFound("应用未运行".into()))?;
     if menu {
-        let pids = entry.pids.clone();
-        app.run_on_main_thread(move || crate::windows_api::taskbar::island::menu::watch(pids))?;
+        let watch =
+            crate::windows_api::taskbar::island::menu::prepare_tray_menu(entry.pids.clone());
+        app.run_on_main_thread(watch)?;
     }
     unsafe {
         let com = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();

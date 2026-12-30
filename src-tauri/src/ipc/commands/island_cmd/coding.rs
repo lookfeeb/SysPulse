@@ -1,5 +1,5 @@
-//! Watch writes, not whole session histories. Only the provider name leaves
-//! this module. Reject old timestamps, tool calls and incomplete records.
+//! Monitor changed files only. Never send prompts or replies to the overlay.
+pub(super) mod tasks;
 use super::*;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::Value;
@@ -98,7 +98,7 @@ impl Tool {
     }
 }
 
-fn latest(path: &Path, tool: Tool) -> Option<i64> {
+fn records(path: &Path) -> Option<Vec<Value>> {
     let mut f = File::open(path).ok()?;
     let len = f.metadata().ok()?.len();
     let json = path.extension()?.to_str()? == "json";
@@ -110,18 +110,28 @@ fn latest(path: &Path, tool: Tool) -> Option<i64> {
     let mut bytes = Vec::new();
     f.take(limit).read_to_end(&mut bytes).ok()?;
     if json {
-        let v: Value = serde_json::from_slice(&bytes).ok()?;
-        return tool.completion(v["messages"].as_array()?.last()?);
+        let mut v: Value = serde_json::from_slice(&bytes).ok()?;
+        let rows = v["messages"].as_array_mut()?;
+        return Some(rows.split_off(rows.len().saturating_sub(256)));
     }
-    for line in bytes
+    let mut rows: Vec<Value> = bytes
         .rsplit(|c| *c == b'\n')
-        .filter(|s| !s.is_empty())
-        .take(12)
-    {
-        let Ok(v) = serde_json::from_slice::<Value>(line) else {
-            continue;
-        };
-        if let Some(time) = tool.completion(&v) {
+        .filter(|line| !line.is_empty())
+        .take(256)
+        .filter_map(|line| serde_json::from_slice(line).ok())
+        .collect();
+    rows.reverse();
+    Some(rows)
+}
+
+#[cfg(test)]
+fn latest(path: &Path, tool: Tool) -> Option<i64> {
+    completion(&records(path)?, tool)
+}
+
+fn completion(rows: &[Value], tool: Tool) -> Option<i64> {
+    for v in rows.iter().rev().take(12) {
+        if let Some(time) = tool.completion(v) {
             return Some(time);
         }
         // Gemini CLI appends a timestamp-only patch after the reply.
@@ -145,8 +155,10 @@ fn latest(path: &Path, tool: Tool) -> Option<i64> {
                     | "last-prompt"
                     | "queue-operation"
             )
-        ) || v["payload"]["type"] == "task_started"
-        {
+        ) || matches!(
+            v["payload"]["type"].as_str(),
+            Some("task_started" | "error" | "turn_aborted" | "task_failed")
+        ) {
             break;
         }
     }
@@ -181,6 +193,8 @@ fn roots(home: &Path) -> Vec<(PathBuf, Tool)> {
 }
 
 struct SessionWatch {
+    tasks: tasks::Tracker,
+    links: Vec<Option<String>>,
     watcher: RecommendedWatcher,
     events: mpsc::Receiver<PathBuf>,
     watched: HashSet<PathBuf>,
@@ -212,6 +226,8 @@ impl SessionWatch {
             }
         })?;
         Ok(Self {
+            tasks: tasks::Tracker::default(),
+            links: vec![],
             watcher,
             events,
             watched: HashSet::new(),
@@ -237,8 +253,9 @@ impl SessionWatch {
     }
 
     fn collect(&mut self) -> Vec<Tool> {
+        self.links.clear();
         for path in self.events.try_iter().take(512) {
-            self.pending.insert(path, Instant::now());
+            self.pending.entry(path).or_insert_with(Instant::now);
         }
         let mut notices = vec![];
         let now = chrono::Utc::now().timestamp_millis();
@@ -247,10 +264,15 @@ impl SessionWatch {
             if changed.elapsed() < Duration::from_millis(400) {
                 return true;
             }
-            let Some((_, tool)) = self.roots.iter().find(|(root, _)| path.starts_with(root)) else {
+            let Some((root, tool)) = self.roots.iter().find(|(root, _)| path.starts_with(root))
+            else {
                 return false;
             };
-            let Some(time) = latest(path, *tool) else {
+            let Some(rows) = records(path) else {
+                return false;
+            };
+            let link = self.tasks.ingest(root, path, *tool, &rows, now, self.since);
+            let Some(time) = completion(&rows, *tool) else {
                 return false;
             };
             if time >= self.since
@@ -259,6 +281,7 @@ impl SessionWatch {
             {
                 self.last.insert(path.clone(), time);
                 notices.push(*tool);
+                self.links.push(link);
             }
             false
         });
@@ -274,7 +297,8 @@ pub(super) fn start(app: AppHandle) {
         let mut session = None;
         let mut tick = 0;
         let mut signals = vec![];
-        let mut last = HashMap::<&str, (bool, Instant)>::new();
+        let mut last = HashMap::<&str, Instant>::new();
+        let mut pending = Vec::<(&str, Instant)>::new();
         while !crate::app::is_shutting_down() {
             let cfg = app.state::<AppState>().config.snapshot().overlay;
             if cfg.desktop && cfg.coding_notifications {
@@ -285,10 +309,14 @@ pub(super) fn start(app: AppHandle) {
                 } else {
                     signals.clear();
                 }
-                let mut completed: Vec<_> = signals
-                    .iter()
-                    .filter_map(|s| s.take().map(|name| (name, true)))
-                    .collect();
+                for name in signals.iter().filter_map(|s| s.take()) {
+                    if !last
+                        .get(name)
+                        .is_some_and(|t| t.elapsed() < Duration::from_secs(4))
+                    {
+                        pending.push((name, Instant::now()));
+                    }
+                }
                 if session.is_none() && tick == 0 {
                     match SessionWatch::new(&home) {
                         Ok(w) => session = Some(w),
@@ -299,21 +327,33 @@ pub(super) fn start(app: AppHandle) {
                     if tick == 0 {
                         w.refresh();
                     }
-                    completed.extend(w.collect().into_iter().map(|tool| (tool.name(), false)));
-                }
-                for (name, native) in completed {
-                    if last.get(name).is_some_and(|(source, time)| {
-                        *source != native && time.elapsed() < Duration::from_secs(4)
-                    }) {
-                        last.remove(name);
-                        continue;
+                    let finished = w.collect();
+                    w.tasks.publish(&app, tick == 0);
+                    for (tool, link) in finished.into_iter().zip(w.links.drain(..)) {
+                        let name = tool.name();
+                        if let Some(i) = pending.iter().position(|(n, _)| *n == name) {
+                            pending.remove(i);
+                        }
+                        last.insert(name, Instant::now());
+                        let mut notice = Notice::coding(name);
+                        notice.session = link;
+                        let _ = notice.send(&app);
                     }
-                    last.insert(name, (native, Instant::now()));
-                    let _ = Notice::coding(name).send(&app);
                 }
+                pending.retain(|(name, start)| {
+                    if start.elapsed() < Duration::from_millis(1800) {
+                        return true;
+                    }
+                    let _ = Notice::coding(name).send(&app);
+                    false
+                });
                 tick = (tick + 1) % 20;
             } else {
                 last.clear();
+                pending.clear();
+                if session.is_some() {
+                    tasks::clear();
+                }
                 signals.clear();
                 session = None;
                 tick = 0;

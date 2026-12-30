@@ -1,5 +1,8 @@
 import { installIsland } from "./island";
+import { appearance, compactMetrics, islandStyle } from "@/utils/islandAppearance";
+import { installVolume } from "./volume";
 import { invoke } from "@tauri-apps/api/core";
+import { Threshold } from "./efficiencyState";
 import { listen } from "@tauri-apps/api/event";
 import { Menu } from "@tauri-apps/api/menu";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -41,7 +44,14 @@ interface AppInfo {
 }
 
 function applyConfig(cfg: OverlayConfig, root: HTMLElement) {
+  for (const [key, value] of Object.entries(appearance(cfg))) {
+    if (cfg.desktop) root.style.setProperty(key, value);
+    else root.style.removeProperty(key);
+  }
   document.body.classList.toggle("island", cfg.desktop);
+  const style = islandStyle(cfg);
+  document.body.dataset.islandStyle = style;
+  document.body.classList.toggle("compact", style !== "classic");
   const edge = cfg.anchor?.edge ?? "top";
   document.body.dataset.edge = edge;
   document.body.classList.toggle("vertical", cfg.desktop && edge !== "top");
@@ -68,8 +78,8 @@ function applyConfig(cfg: OverlayConfig, root: HTMLElement) {
 const icons = {
   temperature: "M7 11V5a3 3 0 0 1 6 0v6a4.5 4.5 0 1 1-6 0Z M10 8v6m-1 0a1 1 0 1 0 2 0 1 1 0 1 0-2 0 M15.5 5H17m-1.5 3H17",
   frequency: "M2 11h4l3-8 3 14 2-6h4",
-  cpu: "M4 4h12v12H4z M7 7h6v6H7z M7 2v2m6-2v2M7 16v2m6-2v2M2 7h2m-2 6h2m12-6h2m-2 6h2",
-  mem: "M2 5h16v10H2z M5 8v3m3-3v3m4-3v3m3-3v3 M5 15v2m5-2v2m5-2v2",
+  cpu: compactMetrics[0].path,
+  mem: compactMetrics[1].path,
   gpu: "M2 4h16v11H2z M6 17h7 M13 7v5m2-5v5 M10 9.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0",
   fan: "M10 8a2 2 0 1 1 0 4 2 2 0 1 1 0-4 M9 8C6 1 16 0 14 5Q13 7 11 8 M12 9C19 6 20 16 15 14Q13 13 12 11 M11 12C14 19 4 20 6 15Q7 13 9 12 M8 11C1 14 0 4 5 6Q7 7 8 9",
   disk: "M4 3h12l2 9v4H2v-4z M2 11h16 M5 13.5h1 M9 13.5h1",
@@ -170,25 +180,33 @@ function fitWindow(root: HTMLElement) {
   const expanded = document.body.classList.contains("expanded");
   const desktop = document.body.classList.contains("island");
   const vertical = document.body.classList.contains("vertical");
-  const grid = root.querySelector<HTMLElement>(".ov-grid")!;
-  const rect = grid.getBoundingClientRect();
-  const extraW = vertical ? 10 : desktop ? 38 : 2;
-  const extraH = vertical ? 36 : desktop ? 18 : 4;
-  // Keep the readings' high-water mark independent of the transient panel.
-  stripWidth = Math.max(stripWidth, 40, Math.ceil(Math.max(rect.width, grid.scrollWidth)) + extraW);
-  stripHeight = Math.max(stripHeight, 24, Math.ceil(Math.max(rect.height, grid.scrollHeight)) + extraH);
-  if (vertical) stripHeight = Math.max(stripHeight, stripWidth + 14, 76);
+  if (document.body.classList.contains("compact")) {
+    // Ignore the visual enlargement on hover when sizing the native hit region.
+    const icons = root.querySelector<HTMLElement>(".compact-strip")!;
+    stripWidth = icons.offsetWidth;
+    stripHeight = icons.offsetHeight;
+  } else {
+    const grid = root.querySelector<HTMLElement>(".ov-grid")!;
+    const rect = grid.getBoundingClientRect();
+    const extraW = vertical ? 10 : desktop ? 38 : 2;
+    const extraH = vertical ? 36 : desktop ? 18 : 4;
+    // Keep the readings' high-water mark independent of the transient panel.
+    stripWidth = Math.max(stripWidth, 40, Math.ceil(Math.max(rect.width, grid.scrollWidth)) + extraW);
+    stripHeight = Math.max(stripHeight, 24, Math.ceil(Math.max(rect.height, grid.scrollHeight)) + extraH);
+    if (vertical) stripHeight = Math.max(stripHeight, stripWidth + 14, 76);
+  }
+  const compact = desktop && !expanded && root.classList.contains("retracted");
+  let width = compact ? (vertical ? 6 : 72) : stripWidth;
+  let height = compact ? (vertical ? 72 : 6) : stripHeight;
   // The top panel wraps its text to the current strip width. Measure after updating it.
   if (desktop) {
-    root.style.setProperty("--strip-width", stripWidth + "px");
-    root.style.setProperty("--strip-height", stripHeight + "px");
+    root.style.setProperty("--strip-width", width + "px");
+    root.style.setProperty("--strip-height", height + "px");
   }
-  let width = stripWidth;
-  let height = stripHeight;
   let side: ResizeArgs["side"] = null;
   if (expanded) {
     const panel = root.querySelector<HTMLElement>(".island-panel")!;
-    const gap = 12;
+    const gap = document.body.dataset.islandStyle === "notch" && panel.dataset.view === "trends" ? 6 : 12;
     root.style.setProperty("--panel-gap", gap + "px");
     side = [stripWidth, stripHeight, panel.offsetHeight, gap];
     if (vertical) {
@@ -230,6 +248,7 @@ let tooltipRegionFrame: number | null = null;
 let hoverSuppressed = false;
 
 function syncTooltipRegions(root: HTMLElement) {
+  if (getCurrentWindow().label.startsWith("overlay-screen-")) return;
   if (tooltipRegionFrame != null) cancelAnimationFrame(tooltipRegionFrame);
   tooltipRegionFrame = requestAnimationFrame(() => {
     tooltipRegionFrame = null;
@@ -263,7 +282,7 @@ async function runMenuAction(action: string) {
   }
 }
 
-async function createContextMenu() {
+async function createContextMenu(root: HTMLElement) {
   const menu = await Menu.new({
     items: [
       { id: "settings", text: "设置", action: (id) => void runMenuAction(id) },
@@ -279,7 +298,8 @@ async function createContextMenu() {
 
   document.addEventListener("contextmenu", (ev) => {
     ev.preventDefault();
-    void menu.popup(undefined, getCurrentWindow());
+    root.classList.add("menu-open");
+    void menu.popup(undefined, getCurrentWindow()).finally(() => root.classList.remove("menu-open"));
   });
 }
 
@@ -298,14 +318,32 @@ async function main() {
     syncTooltipRegions(root);
   });
   // Double-clicks are handled by the native overlay input hook.
-  await createContextMenu();
+  await createContextMenu(root);
+  let ratio = window.devicePixelRatio;
+  window.addEventListener("resize", () => {
+    if (ratio === window.devicePixelRatio) return;
+    ratio = window.devicePixelRatio;
+    lastFit = undefined;
+    autoFitWindow(root);
+  });
 
-  const configureIsland = await installIsland(root, () => fitWindow(root));
+  const island = await installIsland(root, () => fitWindow(root));
+  const configureVolume = installVolume(root.querySelector<HTMLElement>(".ov-strip")!);
   let revision = 0;
+  const cpuAlarm = new Threshold(), memoryAlarm = new Threshold();
+  function paintAlerts() {
+    root.querySelector('[data-key="cpu-temp"] .val')?.classList.toggle("alert-value", cpuAlarm.active);
+    root.querySelector('[data-key="mem"] .val')?.classList.toggle("alert-value", memoryAlarm.active);
+  }
   const renderConfig = (cfg: OverlayConfig) => {
+    const alerts = cfg.desktop && cfg.hardwareAlerts;
+    cpuAlarm.configure(alerts ? cfg.cpuAlertC : 0);
+    memoryAlarm.configure(alerts ? cfg.memoryAlertPct : 0);
+    paintAlerts();
     if (cfg.desktop !== document.body.classList.contains("island")) hoverSuppressed = false;
     applyConfig(cfg, root);
-    configureIsland(cfg);
+    configureVolume(cfg.desktop && !!cfg.wheelVolume);
+    island.configure(cfg);
     syncTooltipRegions(root);
     autoFitWindow(root);
   };
@@ -313,13 +351,13 @@ async function main() {
     revision++;
     renderConfig(e.payload);
   });
-  let config: OverlayConfig | null = null;
   try {
-    config = await invoke<OverlayConfig>("get_overlay_config");
+    const initial = await invoke<OverlayConfig>("get_overlay_config");
+    if (initial && !revision) renderConfig(initial);
   } catch (e) {
     console.error("get_overlay_config failed", e);
   }
-  if (config && !revision) renderConfig(config);
+
 
   const resizeObserver = new ResizeObserver(() => {
     // 窗口或内容尺寸变动时同步提示命中区，确保右对齐后的坐标始终准确，且不反向触发 resize_overlay
@@ -345,12 +383,18 @@ async function main() {
 
   await listen<Snapshot>("stats:update", (e) => {
     const s = e.payload;
+    island.sample({ at: Date.now(), cpu: s.cpu.usagePercent, mem: s.memory.usedPercent,
+      up: s.network.total.bytesSentPerSec, down: s.network.total.bytesRecvPerSec });
     const changed = [
       setText(valDown, fmtSpeed(s.network.total.bytesRecvPerSec)),
       setText(valUp, fmtSpeed(s.network.total.bytesSentPerSec)),
       setText(valCpu, `${Math.round(s.cpu.usagePercent)}%`),
       setText(valMem, `${Math.round(s.memory.usedPercent)}%`),
     ].some(Boolean);
+    if (memoryAlarm.sample(s.memory.usedPercent, Date.now())) {
+      island.notify("内存监控", "内存占用过高", "当前占用 " + Math.round(s.memory.usedPercent) + "%");
+    }
+    valMem.classList.toggle("alert-value", memoryAlarm.active);
     // 实时数据刷新仅允许按需增宽，防止网速/占用位数波动导致窗口反复缩放抖动
     if (changed) autoFitWindow(root);
   });
@@ -390,15 +434,27 @@ async function main() {
     lastHardwareAt = performance.now();
     lastHardware = e.payload;
     renderHardware(e.payload);
+    const temp = sensorAge(e.payload.sampleAgeMs) <= 5000 ? e.payload.cpu?.packageTempC : null;
+    if (cpuAlarm.sample(temp, Date.now())) {
+      island.notify("温度监控", "CPU 温度过高", "当前温度 " + fmtTemp(temp));
+    }
+    valCpuTemp?.classList.toggle("alert-value", cpuAlarm.active);
   });
   await listen<{ status: string }>("hw:helper-status", (e) => {
     if (e.payload.status !== "running") {
+      cpuAlarm.clear();
+      paintAlerts();
       lastHardwareAt = null;
       lastHardware = {};
       renderHardware({});
     }
   });
   const freshnessTimer = setInterval(() => {
+    if (lastHardwareAt != null && sensorAge(lastHardware.sampleAgeMs, performance.now() - lastHardwareAt) > 5000) {
+      cpuAlarm.clear();
+    }
+    memoryAlarm.expire(Date.now());
+    paintAlerts();
     // 读数仍新鲜时跳过重复 DOM 渲染，仅在临近或超过延迟阈值时刷新状态
     if (lastHardwareAt != null && performance.now() - lastHardwareAt >= 4500) {
       renderHardware(lastHardware);

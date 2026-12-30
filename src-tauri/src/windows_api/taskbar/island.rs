@@ -1,5 +1,6 @@
 //! UI-thread positioning in physical pixels. Never move windows or touch
 //! settings from the low-level mouse callback.
+mod fullscreen;
 pub(crate) mod menu;
 use crate::config::{
     schema::{IslandAnchor, IslandEdge},
@@ -13,8 +14,9 @@ use windows::core::Result;
 use windows::Win32::{
     Foundation::{HWND, POINT, RECT},
     Graphics::Gdi::{
-        CombineRgn, CreateRectRgn, DeleteObject, GetMonitorInfoW, MonitorFromPoint, SetWindowRgn,
-        HRGN, MONITORINFO, MONITOR_DEFAULTTONEAREST, RGN_ERROR, RGN_OR,
+        CombineRgn, CreateRectRgn, DeleteObject, GetMonitorInfoW, GetWindowRgnBox,
+        MonitorFromPoint, SetWindowRgn, HRGN, MONITORINFO, MONITOR_DEFAULTTONEAREST, RGN_ERROR,
+        RGN_OR,
     },
     UI::{HiDpi::GetDpiForWindow, WindowsAndMessaging::*},
 };
@@ -92,6 +94,10 @@ pub(super) fn expanded() -> bool {
     EXPANDED.get()
 }
 pub(crate) fn set_expanded(value: bool) {
+    // A resize queued before the drag must not reopen the panel.
+    if value && DRAG.get().is_some_and(|drag| drag.moved) {
+        return;
+    }
     EXPANDED.set(value);
     if !value {
         menu::stop();
@@ -101,6 +107,12 @@ pub(crate) fn clear() {
     set_expanded(false);
     SIDE.set(None);
     let window = HWND(DESKTOP.replace(0) as *mut _);
+    if SCREEN.take().is_some() {
+        unsafe {
+            let _ = KillTimer(window, SCREEN_TIMER);
+        }
+    }
+    fullscreen::configure(window, false);
     stop(window);
     if CLIP.take().is_some() && unsafe { IsWindow(window).as_bool() } {
         unsafe {
@@ -110,7 +122,7 @@ pub(crate) fn clear() {
     CONFIG.replace(None);
 }
 
-pub(super) fn work(point: POINT) -> Result<RECT> {
+pub(crate) fn work(point: POINT) -> Result<RECT> {
     let mut info = MONITORINFO {
         cbSize: std::mem::size_of::<MONITORINFO>() as u32,
         ..Default::default()
@@ -149,6 +161,24 @@ pub(super) fn visible_bounds(window: HWND) -> Result<RECT> {
     })
 }
 
+// Only the fixed strip is a move handle. The second region belongs to
+// interactive content (including draggable pins), even when the gap is zero.
+fn strip_bounds(window: HWND) -> Result<RECT> {
+    let host = rect(window)?;
+    Ok(match CLIP.get() {
+        Some(clip) => {
+            let strip = clip.parts.map_or(clip.bounds, |parts| parts[0]);
+            offset(strip, host.left, host.top)
+        }
+        None => host,
+    })
+}
+
+pub(super) fn on_strip(window: HWND, pt: POINT) -> bool {
+    strip_bounds(window)
+        .is_ok_and(|r| (r.left..r.right).contains(&pt.x) && (r.top..r.bottom).contains(&pt.y))
+}
+
 pub(super) fn contains(window: HWND, pt: POINT) -> bool {
     let Ok(host) = rect(window) else { return false };
     let inside = |r: RECT| (r.left..r.right).contains(&pt.x) && (r.top..r.bottom).contains(&pt.y);
@@ -166,6 +196,11 @@ fn clip_to(window: HWND, clip: Clip) -> Result<()> {
     if CLIP.get() == Some(clip) {
         return Ok(());
     }
+    apply_region(window, clip)?;
+    CLIP.set(Some(clip));
+    Ok(())
+}
+fn apply_region(window: HWND, clip: Clip) -> Result<()> {
     unsafe {
         let r = clip.parts.map_or(clip.bounds, |parts| parts[0]);
         let region = CreateRectRgn(r.left, r.top, r.right, r.bottom);
@@ -191,8 +226,107 @@ fn clip_to(window: HWND, clip: Clip) -> Result<()> {
             return Err(error);
         }
     }
-    CLIP.set(Some(clip));
     Ok(())
+}
+
+// Mouse-follow is transient. Never persist cursor movements or reposition
+// during a drag, an expanded panel, or a native menu.
+const SCREEN_TIMER: usize = 0x5350_5343;
+thread_local! {
+    static SCREEN: Cell<Option<(IslandAnchor,bool,RECT)>>=const{Cell::new(None)};
+}
+
+fn monitor_area(anchor: IslandAnchor, follow: bool) -> Result<RECT> {
+    let mut point = POINT {
+        x: anchor.monitor_x,
+        y: anchor.monitor_y,
+    };
+    if follow {
+        unsafe {
+            GetCursorPos(&mut point)?;
+        }
+    }
+    work(point)
+}
+
+// Keep an open panel on the same display. Re-resolve the old center in
+// case the display was unplugged or its work area changed while reading.
+fn area_for_panel(old: RECT) -> Result<RECT> {
+    work(POINT {
+        x: (old.left + old.right) / 2,
+        y: (old.top + old.bottom) / 2,
+    })
+}
+
+unsafe extern "system" fn screen_tick(window: HWND, _: u32, _: usize, _: u32) {
+    if !enabled(window) || DRAG.get().is_some() || menu::yielding(window) {
+        return;
+    }
+    let Some((anchor, follow, old)) = SCREEN.get() else {
+        return;
+    };
+    let target = if follow && expanded() {
+        area_for_panel(old)
+    } else {
+        monitor_area(anchor, follow)
+    };
+    let Ok(area) = target else {
+        return;
+    };
+    if old == area {
+        return;
+    }
+    if let Ok(visible) = visible_bounds(window) {
+        if arrange(window, area, anchor, dimensions(visible), false).is_ok() {
+            SCREEN.set(Some((anchor, follow, area)));
+        }
+    }
+}
+
+pub(crate) fn place_copy(
+    window: HWND,
+    area: RECT,
+    anchor: IslandAnchor,
+    content: (i32, i32),
+    parts: Option<[i32; 4]>,
+    hide: bool,
+) -> Result<()> {
+    if !unsafe { IsWindow(window).as_bool() } {
+        return Ok(());
+    }
+    let host = position(area, content, anchor);
+    let local = offset(host, -host.left, -host.top);
+    apply_region(window, shape(local, anchor, parts))?;
+    unsafe {
+        SetWindowPos(
+            window,
+            HWND_TOPMOST,
+            host.left,
+            host.top,
+            local.right,
+            local.bottom,
+            SWP_NOACTIVATE,
+        )?;
+    }
+    refresh_copy(window, hide);
+    Ok(())
+}
+
+pub(crate) fn refresh_copy(window: HWND, hide: bool) {
+    unsafe {
+        if !IsWindow(window).as_bool() {
+            return;
+        }
+        // The watchdog can run before WebView2 has sent its first size.
+        // Never expose the template window at its default position.
+        if GetWindowRgnBox(window, &mut RECT::default()) == RGN_ERROR {
+            return;
+        }
+        let hidden = hide && fullscreen::foreground_covers(window);
+        if hidden == IsWindowVisible(window).as_bool() {
+            let _ = ShowWindow(window, if hidden { SW_HIDE } else { SW_SHOWNOACTIVATE });
+        }
+    }
 }
 
 fn anchor_for(area: RECT, r: RECT) -> (IslandAnchor, i32) {
@@ -248,7 +382,10 @@ fn position(area: RECT, size: (i32, i32), anchor: IslandAnchor) -> RECT {
 }
 
 fn place(window: HWND, r: RECT, changed: bool) -> Result<()> {
-    let mut flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+    let mut flags = SWP_NOACTIVATE;
+    if !fullscreen::hidden() {
+        flags |= SWP_SHOWWINDOW;
+    }
     let preserve_order = menu::yielding(window);
     if preserve_order {
         flags |= SWP_NOZORDER;
@@ -257,7 +394,7 @@ fn place(window: HWND, r: RECT, changed: bool) -> Result<()> {
         flags |= SWP_FRAMECHANGED;
     }
     unsafe {
-        if !changed && IsWindowVisible(window).as_bool() {
+        if !changed && (fullscreen::hidden() || IsWindowVisible(window).as_bool()) {
             let old = rect(window)?;
             if old == r
                 && (preserve_order
@@ -305,10 +442,15 @@ pub(crate) fn dock_layout(
         CONFIG.replace(Some(config));
         DESKTOP.set(window.0 as isize);
     }
+    fullscreen::configure(window, cfg.hide_fullscreen);
+    let drag = DRAG.get();
+    if side.is_some() && drag.is_some_and(|d| d.moved) {
+        return Ok(());
+    }
     if size.is_some() {
         SIDE.set(side);
     }
-    if let Some(mut drag) = DRAG.get() {
+    if let Some(mut drag) = drag {
         drag.pending_size = size.or(drag.pending_size);
         DRAG.set(Some(drag));
         return Ok(());
@@ -319,10 +461,23 @@ pub(crate) fn dock_layout(
         monitor_y: 0,
         offset: 5000,
     });
-    let area = work(POINT {
-        x: anchor.monitor_x,
-        y: anchor.monitor_y,
-    })?;
+    let follow = cfg.monitor_mode == "follow";
+    let old = SCREEN.get();
+    let area = match old {
+        Some((a, true, r)) if follow && expanded() && a == anchor => area_for_panel(r)?,
+        _ => monitor_area(anchor, follow)?,
+    };
+    if old.map(|(_, mode, _)| mode) != Some(follow) {
+        unsafe {
+            SetTimer(
+                window,
+                SCREEN_TIMER,
+                if follow { 250 } else { 1500 },
+                Some(screen_tick),
+            );
+        }
+    }
+    SCREEN.set(Some((anchor, follow, area)));
     let content = size.unwrap_or(dimensions(visible_bounds(window)?));
     arrange(window, area, anchor, content, changed)
 }
@@ -362,7 +517,7 @@ pub(super) fn begin(window: HWND, point: POINT) -> Result<()> {
     if !enabled(window) {
         return Ok(());
     }
-    let original = visible_bounds(window)?;
+    let original = strip_bounds(window)?;
     if unsafe { SetTimer(window, TIMER, 12, None) } == 0 {
         return Err(windows::core::Error::from_win32());
     }
@@ -405,7 +560,25 @@ pub(super) fn update(window: HWND, cursor: POINT, released: bool) -> Result<()> 
     let dx = cursor.x - drag.down.x;
     let dy = cursor.y - drag.down.y;
     let dpi = unsafe { GetDpiForWindow(window) }.max(96) as i32;
-    drag.moved |= dx.abs().max(dy.abs()) >= 4 * dpi / 96;
+    if !drag.moved && dx.abs().max(dy.abs()) >= 4 * dpi / 96 {
+        drag.moved = true;
+        // Preserve the press offset while the WebView processes the collapse.
+        // This also handles a fast release before the first timer tick.
+        if let Some([strip, _]) = CLIP.get().and_then(|clip| clip.parts) {
+            clip_to(
+                window,
+                Clip {
+                    bounds: strip,
+                    parts: None,
+                },
+            )?;
+        }
+        if SIDE.take().is_some() {
+            drag.pending_size = None;
+        }
+        set_expanded(false);
+        super::input::strip_drag_started(window);
+    }
     if released {
         stop(window);
     } else {
@@ -522,6 +695,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn compact_handles_stay_on_the_edge_at_mixed_scales() {
+        for dpi in [96, 120, 144, 192] {
+            for edge in [IslandEdge::Top, IslandEdge::Left, IslandEdge::Right] {
+                let a = IslandAnchor {
+                    edge,
+                    offset: 7500,
+                    monitor_x: -960,
+                    monitor_y: 540,
+                };
+                let thin = (6 * dpi + 95) / 96;
+                let length = 72 * dpi / 96;
+                let size = if edge == IslandEdge::Top {
+                    (length, thin)
+                } else {
+                    (thin, length)
+                };
+                let r = position(AREA, size, a);
+                assert_eq!(dimensions(r), size);
+                assert!(r.top == AREA.top || r.left == AREA.left || r.right == AREA.right);
+            }
+        }
+    }
     #[test]
     fn centering_resize_and_invalid_offsets_stay_in_bounds() {
         let mut a = IslandAnchor {

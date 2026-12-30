@@ -1,6 +1,6 @@
 use crate::config::AppConfig;
 use crate::hw::HwSnapshot;
-use crate::ipc::commands::window_cmd::active_overlay_label;
+use crate::ipc::commands::window_cmd::{active_overlay_label, screens};
 use crate::monitor::Snapshot;
 use tauri::{AppHandle, Emitter};
 
@@ -30,6 +30,7 @@ fn is_config_window_visible() -> bool {
 
 pub fn emit_stats(app: &AppHandle, snap: &Snapshot) {
     let overlay = active_overlay_label();
+    screens::broadcast(app, "stats:update", snap);
     let _ = app.emit_to(&overlay, "stats:update", snap);
     // 主窗口隐藏时跳过广播，避免闲置 WebView2 持续序列化和解析高频数据
     if is_config_window_visible() {
@@ -41,6 +42,7 @@ pub fn emit_hw_update(app: &AppHandle, snap: &HwSnapshot) {
     let overlay = active_overlay_label();
     // 悬浮窗仅需精简标量读数，剥离主板接口拓扑与每核数组以降低序列化开销
     let compact = compact_hw_for_overlay(snap.clone());
+    screens::broadcast(app, "hw:update", &compact);
     let _ = app.emit_to(&overlay, "hw:update", &compact);
     if is_config_window_visible() {
         let _ = app.emit_to("config", "hw:update", snap);
@@ -66,5 +68,6 @@ pub fn emit_config_changed(app: &AppHandle, cfg: &AppConfig) {
 
 pub fn emit_overlay_config_changed(app: &AppHandle, cfg: &AppConfig) {
     let overlay = active_overlay_label();
+    screens::broadcast(app, "overlay:config-changed", &cfg.overlay);
     let _ = app.emit_to(&overlay, "overlay:config-changed", &cfg.overlay);
 }

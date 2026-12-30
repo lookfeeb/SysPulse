@@ -362,6 +362,39 @@ lastThresholdAlertMonth = "2026-05"
     }
 
     #[test]
+    fn island_controls_keep_legacy_defaults_and_persist_normalized_settings() {
+        let path = temp_path("island-controls.toml");
+        std::fs::write(&path, "[overlay]\ndesktop=true\n").unwrap();
+        let mgr = ConfigManager::load(path.clone()).unwrap();
+        let old = mgr.snapshot().overlay;
+        assert!(old.desktop && !old.hide_fullscreen && !old.wheel_volume && !old.hover_trends);
+        assert_eq!(old.island_font_size, 13);
+        mgr.apply_patch(serde_json::json!({"overlay":{
+            "hideFullscreen":true, "wheelVolume":true, "hoverTrends":true,
+            "islandFont":"mono","islandFontSize":20,"islandIconSize":3,
+            "islandOpacity":0,"islandRadius":90,"islandPalette":"invalid"
+        }}))
+        .unwrap();
+        let saved = ConfigManager::load(path.clone())
+            .unwrap()
+            .snapshot()
+            .overlay;
+        assert!(saved.desktop && saved.hide_fullscreen && saved.wheel_volume && saved.hover_trends);
+        assert_eq!(
+            (
+                saved.island_font_size,
+                saved.island_icon_size,
+                saved.island_opacity,
+                saved.island_radius
+            ),
+            (18, 11, 40, 32)
+        );
+        assert_eq!(saved.island_font, "mono");
+        assert_eq!(saved.island_palette, "midnight");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn timed_quiet_and_duration_survive_restart_without_extending_deadline() {
         let path = temp_path("timed-quiet.toml");
         let mgr = ConfigManager::load(path.clone()).unwrap();

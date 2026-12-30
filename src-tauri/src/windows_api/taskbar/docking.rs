@@ -467,6 +467,122 @@ mod tests {
     }
 
     #[test]
+    fn expanded_strip_drags_without_moving_the_panel_or_losing_the_grab_point() {
+        use super::super::island;
+        use crate::config::{schema::IslandEdge, ConfigManager};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SetLayeredWindowAttributes, LWA_ALPHA, WS_EX_LAYERED,
+        };
+
+        let popup = Window::new(None);
+        let hwnd = popup.0;
+        unsafe {
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            set_window_long(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED.0 as isize).unwrap();
+            SetLayeredWindowAttributes(hwnd, windows::Win32::Foundation::COLORREF(0), 0, LWA_ALPHA)
+                .unwrap();
+        }
+        let path = std::env::temp_dir().join(format!("island-drag-{}.toml", uuid::Uuid::new_v4()));
+        let config = ConfigManager::load(path.clone()).unwrap();
+        let area = island::work(POINT::default()).unwrap();
+        let cx = (area.left + area.right) / 2;
+        let cy = (area.top + area.bottom) / 2;
+        for (edge, next, release) in [
+            (
+                IslandEdge::Top,
+                IslandEdge::Right,
+                POINT {
+                    x: area.right - 1,
+                    y: cy,
+                },
+            ),
+            (
+                IslandEdge::Right,
+                IslandEdge::Left,
+                POINT {
+                    x: area.left + 1,
+                    y: cy,
+                },
+            ),
+            (
+                IslandEdge::Left,
+                IslandEdge::Top,
+                POINT {
+                    x: cx,
+                    y: area.top + 1,
+                },
+            ),
+        ] {
+            let cfg = config
+                .apply_patch(serde_json::json!({"overlay":{
+                    "desktop":true, "islandStyle":"adaptive",
+                    "anchor":{"edge":edge,"monitorX":cx,"monitorY":cy,"offset":5000}
+                }}))
+                .unwrap()
+                .overlay;
+            let (size, parts) = if edge == IslandEdge::Top {
+                ((304, 237), [156, 36, 201, 0])
+            } else {
+                ((362, 208), [46, 132, 208, 12])
+            };
+            island::dock_layout(hwnd, &cfg, config.clone(), Some(size), Some(parts)).unwrap();
+            island::set_expanded(true);
+            let bounds = || island::visible_bounds(hwnd).unwrap();
+            let open = bounds();
+            let origin = match edge {
+                IslandEdge::Top => (open.left + 74, open.top),
+                IslandEdge::Left => (open.left, open.top + 38),
+                IslandEdge::Right => (open.right - 46, open.top + 38),
+            };
+            let press = POINT {
+                x: origin.0 + 18,
+                y: origin.1 + 15,
+            };
+            let panel = POINT {
+                x: open.left + 150,
+                y: open.top + 100,
+            };
+            assert!(island::on_strip(hwnd, press));
+            assert!(island::contains(hwnd, panel));
+            assert!(!island::on_strip(hwnd, panel));
+            island::begin(hwnd, press).unwrap();
+            island::update(
+                hwnd,
+                POINT {
+                    x: press.x + 1,
+                    y: press.y,
+                },
+                true,
+            )
+            .unwrap();
+            assert_eq!(bounds(), open);
+            assert!(island::expanded());
+
+            island::begin(hwnd, press).unwrap();
+            island::dock_layout(hwnd, &cfg, config.clone(), Some(size), Some(parts)).unwrap();
+            if edge != IslandEdge::Left {
+                island::update(hwnd, POINT { x: cx, y: cy }, false).unwrap();
+                assert_eq!((bounds().left, bounds().top), (cx - 18, cy - 15));
+                island::dock_layout(hwnd, &cfg, config.clone(), Some(size), Some(parts)).unwrap();
+                island::set_expanded(true);
+                assert!(!island::expanded());
+            }
+            island::update(hwnd, release, true).unwrap();
+            assert!(!island::expanded());
+            assert_eq!(bounds().right - bounds().left, parts[0]);
+            assert_eq!(bounds().bottom - bounds().top, parts[1]);
+            assert_eq!(config.snapshot().overlay.anchor.unwrap().edge, next);
+            match next {
+                IslandEdge::Right => assert_eq!(bounds().right, area.right),
+                IslandEdge::Left => assert_eq!(bounds().left, area.left),
+                IslandEdge::Top => assert_eq!(bounds().top, area.top),
+            }
+        }
+        island::clear();
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn desktop_round_trip_detaches_and_redocks_without_losing_the_webview() {
         let bar = Window::new(None);
         let popup = Window::new(None);

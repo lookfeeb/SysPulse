@@ -49,6 +49,29 @@ impl Default for GeneralConfig {
 #[serde(default, rename_all = "camelCase")]
 pub struct OverlayConfig {
     pub desktop: bool,
+    pub hide_fullscreen: bool,
+    pub wheel_volume: bool,
+    pub hover_trends: bool,
+    pub hover_apps: bool,
+    pub auto_retract: bool,
+    pub island_style: String,
+    pub monitor_mode: String,
+    pub scene: String,
+    pub scenes: Vec<IslandScene>,
+    pub notice_rules: Vec<IslandRule>,
+    /// Enable threshold-based hardware notices in the overlay.
+    pub hardware_alerts: bool,
+    pub cpu_alert_c: u8,
+    pub memory_alert_pct: u8,
+    /// Explicit opt-in for local clipboard history.
+    pub clipboard_history: bool,
+    pub bandwidth_monitor: bool,
+    pub island_font: String,
+    pub island_font_size: u8,
+    pub island_icon_size: u8,
+    pub island_opacity: u8,
+    pub island_radius: u8,
+    pub island_palette: String,
     pub fold_tray: bool,
     pub manage_banners: bool,
     pub coding_hooks: bool,
@@ -84,10 +107,59 @@ pub struct IslandAnchor {
     pub offset: u16,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct IslandRule {
+    pub source: String,
+    pub duration_ms: u32,
+}
+
+// Deliberately omit capture permissions, tray takeover, file paths and screen position.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct IslandScene {
+    pub name: String,
+    pub items: Vec<OverlayItem>,
+    pub island_font: String,
+    pub island_font_size: u8,
+    pub island_icon_size: u8,
+    pub island_opacity: u8,
+    pub island_radius: u8,
+    pub island_palette: String,
+    pub hide_fullscreen: bool,
+    pub quiet_island: bool,
+    pub quiet_until: u32,
+    pub notice_duration_ms: u32,
+    pub private_previews: bool,
+    pub muted_sources: Vec<String>,
+    pub notice_rules: Vec<IslandRule>,
+}
+
 impl Default for OverlayConfig {
     fn default() -> Self {
         Self {
             desktop: false,
+            hide_fullscreen: false,
+            wheel_volume: false,
+            hover_trends: false,
+            hover_apps: false,
+            auto_retract: false,
+            island_style: "classic".into(),
+            monitor_mode: "fixed".into(),
+            scene: "custom".into(),
+            scenes: vec![],
+            notice_rules: vec![],
+            hardware_alerts: false,
+            cpu_alert_c: 85,
+            memory_alert_pct: 90,
+            clipboard_history: false,
+            bandwidth_monitor: false,
+            island_font: "system".into(),
+            island_font_size: 13,
+            island_icon_size: 13,
+            island_opacity: 100,
+            island_radius: 21,
+            island_palette: "midnight".into(),
             fold_tray: true,
             manage_banners: false,
             coding_hooks: false,

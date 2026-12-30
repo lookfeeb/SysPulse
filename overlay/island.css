@@ -9,7 +9,8 @@ body.island.expanded #root {
   pointer-events: none;
   padding: calc(var(--strip-height) + var(--panel-gap)) 0 0;
 }
-body.island.expanded #root .ov-strip { cursor: pointer; pointer-events: auto; }
+body.island.expanded #root .ov-strip { cursor: grab; pointer-events: auto; }
+body.island.expanded #root .ov-strip:active { cursor: grabbing; }
 body.island.expanded #root .island-panel { pointer-events: auto; }
 body.island #root.tray-hover .ov-strip {
   box-shadow: inset 0 0 0 2px #6ef7c2, inset 0 0 24px #6ef7c23d;
@@ -40,6 +41,34 @@ body.vertical.expanded[data-edge=right] #root .island-panel {
   --from: translateX(28px);
 }
 .app-card { padding: var(--inset); }
+body.vertical.expanded #root .island-panel[data-view=trends] { width: 244px; }
+.trend-card {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+  padding: 13px 16px 15px;
+  background: linear-gradient(145deg, #202a3d, #101621);
+  color: #f1f6ff;
+  border-radius: 20px;
+  box-shadow: inset 0 0 0 1px #ffffff24;
+  font-variant-numeric: tabular-nums;
+}
+.trend-card header { grid-column: 1 / -1; display: flex; justify-content: space-between; font-weight: 600; }
+.trend-card header span { font-size: 11px; color: #bcc8db; font-weight: 400; }
+.trend-card div { display: flex; align-items: baseline; flex-wrap: wrap; justify-content: space-between; font-size: 11px; }
+.trend-card div span { color: var(--series); }
+.trend-card strong { font-size: 12px; white-space: nowrap; }
+.trend-card strong small { font: inherit; }
+.island-panel .trend-card div svg {
+  width: 100%;
+  height: 38px;
+  stroke: var(--series);
+  stroke-width: 1.6;
+  background: repeating-linear-gradient(to bottom, #becfff20 0 1px, transparent 1px 50%);
+  margin-top: 4px;
+}
+.vertical .trend-card { grid-template-columns: 1fr; }
+.vertical .trend-card div svg { height: 30px; }
 .island-panel button {
   border: 0;
   padding: 0;
@@ -279,6 +308,7 @@ body.vertical.expanded[data-edge=right] #root .island-panel {
 .vertical .app-grid:has(.app-pin:nth-child(2):last-child) { column-gap: 14px; }
 .vertical .app-pin { width: 36px; height: 36px; border-radius: 10px; }
 .vertical [data-view=apps] .recent-list { max-height: 110px; overscroll-behavior: contain; }
+.vertical [data-view=apps]:has(.app-pin:nth-child(4)) .recent-list { max-height: 56px; }
 .vertical [data-view=apps] .recent-open { height: 52px; gap: 8px; padding: 4px 10px; }
 .vertical [data-view=apps] .notice-mark { width: 29px; height: 29px; }
 .vertical [data-view=apps] .notice-copy { line-height: 14px; }

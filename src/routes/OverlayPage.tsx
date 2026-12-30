@@ -50,39 +50,8 @@ export function OverlaySettingsCard() {
     }
   };
 
-  return (
-    <Space vertical size={16} style={{ width: "100%" }}>
-      <section className="overlay-settings placement" aria-labelledby="placement-title">
-        <header className="overlay-heading">
-          <h3 id="placement-title"><LayoutOutlined />悬浮窗位置</h3>
-        </header>
-        <div role="radiogroup" aria-label="悬浮窗模式" className="placement-options">
-          {[false, true].map(desktop => {
-            const title = desktop ? "桌面灵动岛" : "任务栏";
-            return (
-              <label key={title} className="placement-choice" title={title}>
-                <input
-                  type="radio" name="overlay-position" aria-label={title}
-                  checked={ov.desktop === desktop} disabled={saving}
-                  onChange={() => void apply({ desktop }).catch(() => message.error("悬浮窗模式保存失败"))}
-                />
-                <PlacementPreview desktop={desktop} />
-                <span>
-                  <strong>{title}</strong>
-                  <span className="overlay-hint">{desktop ? "单击展开应用与通知" : "悬停查看实时监控"}</span>
-                </span>
-                <CheckCircleFilled className="placement-check" />
-              </label>
-            );
-          })}
-        </div>
-        <div className="overlay-hint placement-tip">
-          {ov.desktop
-            ? "拖到顶部或左右两侧即可吸附并记住位置。双击打开设置，右键可切回任务栏。"
-            : "磁贴贴合任务栏通知区域，双击打开设置。"}
-        </div>
-      </section>
-      {ov.desktop && <IslandSettings config={ov} save={apply} saving={saving} />}
+  const metrics = (
+    <>
       {/* 显示项选择 */}
       <Card
         size="small"
@@ -132,6 +101,42 @@ export function OverlaySettingsCard() {
           onCommit={(items) => apply({ items: toConfigItems(items) })}
         />
       </Card>
+    </>
+  );
+
+  return (
+    <Space vertical size={16} style={{ width: "100%" }}>
+      <section className="overlay-settings placement" aria-labelledby="placement-title">
+        <header className="overlay-heading">
+          <h3 id="placement-title"><LayoutOutlined />悬浮窗位置</h3>
+        </header>
+        <div role="radiogroup" aria-label="悬浮窗模式" className="placement-options">
+          {[false, true].map(desktop => {
+            const title = desktop ? "桌面灵动岛" : "任务栏";
+            return (
+              <label key={title} className="placement-choice" title={title}>
+                <input
+                  type="radio" name="overlay-position" aria-label={title}
+                  checked={ov.desktop === desktop} disabled={saving}
+                  onChange={() => void apply({ desktop }).catch(() => message.error("悬浮窗模式保存失败"))}
+                />
+                <PlacementPreview desktop={desktop} />
+                <span>
+                  <strong>{title}</strong>
+                  <span className="overlay-hint">{desktop ? "单击展开应用与通知" : "悬停查看实时监控"}</span>
+                </span>
+                <CheckCircleFilled className="placement-check" />
+              </label>
+            );
+          })}
+        </div>
+        <div className="overlay-hint placement-tip">
+          {ov.desktop
+            ? "拖到顶部或左右两侧即可吸附并记住位置。单击展开后点齿轮打开设置，右键可切回任务栏。"
+            : "磁贴贴合任务栏通知区域，双击打开设置。"}
+        </div>
+      </section>
+      {ov.desktop ? <IslandSettings config={ov} save={apply} saving={saving}>{metrics}</IslandSettings> : metrics}
 
     </Space>
   );
@@ -164,7 +169,7 @@ function ItemsPicker({
 
   return (
     <div>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+      <div className="overlay-items">
         {overlayItemOptions.map((opt) => {
           const active = selectedSet.has(opt.value);
           const disabled = saving || (active ? selected.length === 1 : atLimit);
@@ -174,47 +179,16 @@ function ItemsPicker({
               type="button"
               onClick={() => toggle(opt.value)}
               disabled={disabled}
-              style={{
-                border: `1px solid ${active ? "#3388cc" : "#e5e7eb"}`,
-                background: active ? "#eff6ff" : disabled ? "#f9fafb" : "#ffffff",
-                color: active ? "#1d4ed8" : disabled ? "#d1d5db" : "#6b7280",
-                fontSize: 12,
-                fontWeight: active ? 600 : 400,
-                padding: "5px 12px",
-                borderRadius: 20,
-                cursor: disabled ? "not-allowed" : "pointer",
-                transition: "all 120ms ease",
-                userSelect: "none",
-                lineHeight: 1.4,
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 6,
-                opacity: disabled ? 0.5 : 1,
-              }}
-              onMouseEnter={(e) => {
-                if (!active && !disabled) e.currentTarget.style.borderColor = "#93c5fd";
-              }}
-              onMouseLeave={(e) => {
-                if (!active && !disabled) e.currentTarget.style.borderColor = "#e5e7eb";
-              }}
+              aria-pressed={active}
             >
-              <span
-                style={{
-                  width: 6,
-                  height: 6,
-                  borderRadius: "50%",
-                  background: active ? "#3388cc" : "#d1d5db",
-                  display: "inline-block",
-                }}
-              />
               {opt.label}
             </button>
           );
         })}
       </div>
-      <div style={{ marginTop: 8, fontSize: 11, color: atLimit ? "#f97316" : "#9ca3af" }}>
+      <div className="overlay-hint">
         已选 {selected.length}/{MAX_ITEMS}
-        {atLimit && " — 已达上限，取消已选项后才能添加新的"}
+        {atLimit && "，取消一项后可添加其他指标"}
       </div>
     </div>
   );

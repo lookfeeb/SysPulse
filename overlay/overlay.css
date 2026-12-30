@@ -179,6 +179,7 @@ body {
 }
 
 .sensor-delayed { opacity: .72; text-decoration: underline dotted; text-underline-offset: 3px; }
+body.island #root .ov-item .val.alert-value { color: #ff826a; }
 
 /* The native popup touches the selected work-area edge. Only the free
    corners are rounded, leaving a continuous silhouette against the bezel. */
@@ -210,27 +211,43 @@ body.island {
   left: calc((100% - var(--strip-width)) * var(--anchor-x));
   top: calc((100% - var(--strip-height)) * var(--anchor-y));
   box-sizing: border-box;
-  background: linear-gradient(155deg, #20242e, #090b10 72%);
-  border-radius: 0 0 21px 21px;
+  background: var(--island-bg);
+  border-radius: 0 0 var(--island-radius) var(--island-radius);
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / 12%);
 }
-.island[data-edge="left"] .ov-strip { border-radius: 0 23px 23px 0; }
-.island[data-edge="right"] .ov-strip { border-radius: 23px 0 0 23px; }
+.island[data-edge="left"] .ov-strip { border-radius: 0 var(--island-radius) var(--island-radius) 0; }
+.island[data-edge="right"] .ov-strip { border-radius: var(--island-radius) 0 0 var(--island-radius); }
+.island .metric-icon { width: var(--island-icon); height: var(--island-icon); }
+.island .metric-group { grid-auto-rows: max(1em, var(--island-icon)); }
+.island .volume-feedback:not([hidden]) {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: #111a29;
+  color: #e4f5ff;
+  border-radius: inherit;
+  font: 600 14px "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  pointer-events: none;
+}
 .island #root:active { cursor: grabbing; }
 .island .ov-grid {
   flex: none;
   width: max-content;
   column-gap: 12px;
   row-gap: 3px;
+  font-family: var(--island-font);
+  font-size: var(--island-size);
+  /* Composite on a transparent surface so Chromium uses grayscale text
+     antialiasing without changing the readings' opacity or colors. */
+  filter: opacity(1);
 }
 .island .ov-item { color: #f5f8ff; font-weight: 600; gap: 4px; }
 .island .metric-group { row-gap: 3px; }
 .island .ov-item[data-key="disk-read"] .dir { color: #b7adff; }
 .island .ov-item[data-key="disk-write"] .dir { color: #68ecba; }
-.vertical #root { font-family: "Segoe UI Variable Text", "Segoe UI", sans-serif; }
 .vertical .ov-strip {
   padding-top: 8px;
-  background: linear-gradient(165deg, #19212e, #0c1019 58%, #101622);
 }
 .vertical .ov-strip::before {
   content: "";
@@ -250,16 +267,32 @@ body.island {
 }
 .vertical .ov-grid { width: max-content; min-width: 42px; gap: 13px; }
 .vertical .metric-group { gap: 4px; }
-.vertical .metric-group > .metric-icon { width: 16px; height: 16px; }
-.vertical .ov-item { font-size: 13px; gap: 1px; }
+.vertical .metric-group > .metric-icon { width: calc(var(--island-icon) + 3px); height: calc(var(--island-icon) + 3px); }
+.vertical .ov-item { gap: 1px; }
 .vertical .val { text-align: center; }
 .vertical .reading-unit { color: #acbbd0; font-weight: 500; font-size: 10px; }
 .vertical .io-group { gap: 7px; }
-.vertical .io-group .ov-item { min-width: 42px; justify-content: center; font-size: 11px; align-items: flex-start; }
+.vertical .io-group .ov-item { min-width: 42px; justify-content: center; font-size: max(10px, var(--island-size) - 2px); align-items: flex-start; }
 .vertical .io-group .reading-unit, .vertical [data-key="fan-rpm"] .reading-unit,
 .vertical [data-key="cpu-freq"] .reading-unit {
   display: block;
   margin-top: 3px;
   font-size: 9px;
 }
-.vertical .io-group .metric-icon, .vertical .ov-disk-icon { width: 11px; height: 11px; }
+.vertical .io-group .metric-icon, .vertical .ov-disk-icon { width: calc(var(--island-icon) - 2px); height: calc(var(--island-icon) - 2px); }
+body.island #root.retracted .ov-strip {
+  padding: 0;
+  overflow: hidden;
+  background: var(--island-bg);
+}
+body.island #root.retracted .ov-grid { visibility: hidden; }
+body.island #root.retracted .ov-strip::before {
+  content: "";
+  position: absolute;
+  inset: auto;
+  background: #a6d8ff;
+  border-radius: 2px;
+  width: 34px;
+  height: 2px;
+}
+body.island.vertical #root.retracted .ov-strip::before { width: 2px; height: 34px; }

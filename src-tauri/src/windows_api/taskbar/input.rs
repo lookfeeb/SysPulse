@@ -163,6 +163,19 @@ pub fn stop() {
     drop(input);
 }
 
+// Called from the UI timer or release handler, never inside the hook.
+pub(super) fn strip_drag_started(window: HWND) {
+    let open = INPUT.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let input = slot.as_mut().filter(|input| input.overlay == window)?;
+        input.clicks = Clicks::default();
+        Some(input.open.clone())
+    });
+    if let Some(open) = open {
+        open(OverlayAction::Click("drag"));
+    }
+}
+
 unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let message = wparam.0 as u32;
     if code >= 0
@@ -196,6 +209,10 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
                 && IsWindowVisible(overlay).as_bool()
                 && super::is_overlay_hit(overlay, WindowFromPoint(event.pt));
             let desktop = super::island::enabled(overlay);
+            let strip_press = message == WM_LBUTTONDOWN
+                && desktop
+                && over
+                && super::island::on_strip(overlay, event.pt);
             let down = !matches!(message, WM_MOUSEMOVE | WM_LBUTTONUP);
             let post = |action| {
                 let _ = PostMessageW(
@@ -230,6 +247,9 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
                 return CallNextHookEx(None, code, wparam, lparam);
             }
             if desktop && needs_hit {
+                if message == WM_RBUTTONDOWN && over && super::island::expanded() {
+                    super::island::menu::remember_click(event.pt);
+                }
                 let start = message == WM_LBUTTONDOWN && !over && in_tray(event.pt);
                 if down && !over && !start && super::island::expanded() {
                     post(DISMISS);
@@ -241,7 +261,11 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
                     let old = input.transfer.take();
                     if start {
                         input.transfer = Some(Transfer::FromTray(event.pt));
-                    } else if message == WM_LBUTTONDOWN && over && super::island::expanded() {
+                    } else if message == WM_LBUTTONDOWN
+                        && over
+                        && !strip_press
+                        && super::island::expanded()
+                    {
                         input.transfer = Some(Transfer::FromIsland(event.pt));
                     }
                     old
@@ -279,7 +303,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
                     let mut slot = slot.borrow_mut();
                     let input = slot.as_mut()?;
                     if message == WM_LBUTTONDOWN {
-                        input.island_pressed = desktop && over && !expanded;
+                        input.island_pressed = strip_press;
                         if input.island_pressed {
                             return DRAG_MESSAGE.get();
                         }
@@ -400,7 +424,7 @@ unsafe extern "system" fn window_proc(
             let slot = slot.borrow();
             let input = slot.as_ref().filter(|input| input.overlay == window)?;
             let action = match wparam.0 {
-                SETTINGS => "settings",
+                SETTINGS if !super::island::enabled(window) => "settings",
                 DISMISS if super::island::expanded() => "dismiss",
                 EXPAND if super::island::enabled(window) && !super::island::expanded() => "toggle",
                 _ => return None,
@@ -450,8 +474,7 @@ enum Surface {
 }
 
 impl Clicks {
-    // A first release opens immediately. Only finish a double-click already
-    // started on the strip, never start a new sequence on a panel control.
+    // Only the taskbar uses double-clicks. Desktop panel clicks belong to WebView2.
     fn action(
         &mut self,
         message: u32,
@@ -461,7 +484,7 @@ impl Clicks {
         interval: u32,
         tolerance: (i32, i32),
     ) -> Option<usize> {
-        if surface == Surface::Panel && self.first.is_none() && !self.second {
+        if surface == Surface::Panel {
             *self = Self::default();
             return None;
         }
@@ -473,13 +496,12 @@ impl Clicks {
             interval,
             tolerance,
         ) {
-            return Some(SETTINGS);
+            return (surface == Surface::Taskbar).then_some(SETTINGS);
         }
-        if surface == Surface::Panel && !self.second {
-            *self = Self::default();
+        if surface == Surface::Island && message == WM_LBUTTONUP {
+            return self.first.take().map(|_| EXPAND);
         }
-        (surface == Surface::Island && message == WM_LBUTTONUP && self.first.is_some())
-            .then_some(EXPAND)
+        None
     }
 
     fn feed(
@@ -582,7 +604,7 @@ mod tests {
     }
 
     #[test]
-    fn first_release_opens_immediately_and_second_still_opens_settings() {
+    fn only_taskbar_double_clicks_open_settings() {
         let pt = POINT { x: 50, y: 50 };
         for second in [Surface::Panel, Surface::Island] {
             let mut clicks = Clicks::default();
@@ -590,13 +612,18 @@ mod tests {
             assert_eq!(feed(WM_LBUTTONDOWN, 10, Surface::Island), None);
             assert_eq!(feed(WM_LBUTTONUP, 20, Surface::Island), Some(EXPAND));
             assert_eq!(feed(WM_LBUTTONDOWN, 80, second), None);
-            assert_eq!(feed(WM_LBUTTONUP, 90, second), Some(SETTINGS));
+            assert_eq!(
+                feed(WM_LBUTTONUP, 90, second),
+                (second == Surface::Island).then_some(EXPAND)
+            );
             for t in [100, 150] {
                 assert_eq!(feed(WM_LBUTTONDOWN, t, Surface::Panel), None);
                 assert_eq!(feed(WM_LBUTTONUP, t + 10, Surface::Panel), None);
             }
             assert_eq!(feed(WM_LBUTTONDOWN, 200, Surface::Taskbar), None);
             assert_eq!(feed(WM_LBUTTONUP, 210, Surface::Taskbar), None);
+            assert_eq!(feed(WM_LBUTTONDOWN, 250, Surface::Taskbar), None);
+            assert_eq!(feed(WM_LBUTTONUP, 260, Surface::Taskbar), Some(SETTINGS));
         }
     }
 

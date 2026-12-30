@@ -14,6 +14,25 @@ mod notifications;
 pub(crate) mod takeover;
 #[cfg(windows)]
 mod tray_apps;
+#[cfg(windows)]
+mod volume;
+
+/// Zero toggles mute. Signed wheel steps adjust the default render endpoint.
+#[tauri::command]
+#[specta::specta]
+pub async fn island_volume(app: AppHandle, steps: i8) -> Result<(u8, bool), IpcError> {
+    let cfg = app.state::<AppState>().config.snapshot().overlay;
+    if !cfg.desktop || !cfg.wheel_volume || !(-5..=5).contains(&steps) {
+        return Err(AppError::Invalid("音量手势未开启或步长无效".into()).into());
+    }
+    #[cfg(windows)]
+    return tauri::async_runtime::spawn_blocking(move || volume::adjust(steps))
+        .await
+        .map_err(AppError::Tauri)?
+        .map_err(Into::into);
+    #[cfg(not(windows))]
+    Err(AppError::Invalid("仅支持 Windows".into()).into())
+}
 
 #[derive(Default, Clone, serde::Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -51,6 +70,8 @@ pub struct IslandApp {
 }
 #[derive(Clone, serde::Serialize)]
 struct Notice {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session: Option<String>,
     source: String,
     title: String,
     body: String,
@@ -65,6 +86,7 @@ impl Notice {
             title: "本轮回复已完成".into(),
             body: "可返回查看结果".into(),
             kind: "coding",
+            session: None,
         }
     }
 
@@ -77,6 +99,7 @@ impl Notice {
                 _ => true,
             }
         {
+            super::window_cmd::screens::broadcast(app, "island:notice", self);
             app.emit_to(active_overlay_label(), "island:notice", self)?;
         }
         Ok(())
@@ -334,7 +357,23 @@ pub fn island_preview(app: AppHandle) -> Result<(), IpcError> {
         title: "灵动岛通知预览".into(),
         body: "编程助手已完成本轮回复".into(),
         kind: "preview",
+        session: None,
     }
     .send(&app)?;
     Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn island_open_coding(
+    app: AppHandle,
+    source: String,
+    id: String,
+    only_tool: bool,
+) -> Result<String, IpcError> {
+    Ok(tauri::async_runtime::spawn_blocking(move || {
+        coding::tasks::open(&app, &source, &id, only_tool)
+    })
+    .await
+    .map_err(AppError::Tauri)??)
 }

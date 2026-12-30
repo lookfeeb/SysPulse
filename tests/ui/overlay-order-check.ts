@@ -108,6 +108,89 @@ export async function checkOverlayOrder() {
   return results;
 }
 
+/** Run once on a fresh General page of ?island-pins&overlay-order. */
+export async function checkIslandSettings() {
+  const panel = document.querySelector<HTMLElement>(".island-settings")!;
+  const config = () => useConfigStore.getState().config!.overlay;
+  const check = (ok: unknown, reason: string) => { if (!ok) throw new Error(reason); };
+  const click = async (selector: string) => {
+    panel.querySelector<HTMLElement>(selector)!.click();
+    await new Promise(resolve => setTimeout(resolve, 320));
+  };
+  const tab = (key: string) => click('[data-node-key="' + key + '"] [role=tab]');
+  const toggle = (label: string) => click('[role=switch][aria-label="' + label + '"]');
+  const hover = async (key: string) => {
+    const name = { off: "不展开", trends: "性能曲线", apps: "应用面板" }[key];
+    const choices = panel.querySelectorAll<HTMLElement>(".island-timing label");
+    [...choices].find(el => el.textContent === name)!.click();
+    await new Promise(resolve => setTimeout(resolve, 320));
+  };
+  const before = pinsFixture.checks;
+  await toggle("滚轮调节音量");
+  await toggle("边缘自动收纳");
+  await hover("trends");
+  check(config().hoverTrends && !config().hoverApps, "Expected trends only");
+  fixture.failNext = true;
+  await hover("apps");
+  check(config().hoverTrends && !config().hoverApps, "Failed hover save did not roll back");
+  await hover("apps");
+  check(!config().hoverTrends && config().hoverApps, "Expected apps only");
+  await hover("off");
+  check(!config().hoverApps && !config().hoverTrends, "Hover not disabled");
+  await tab("tools");
+  await toggle("硬件异常提醒");
+  check(config().hardwareAlerts && panel.querySelector(".alert-thresholds"), "Thresholds missing");
+  await tab("appearance");
+  check(panel.querySelector(".sample-strip") && panel.querySelector("[data-order-item]"), "Appearance missing");
+  const chooseStyle = async (name: string) => {
+    [...panel.querySelectorAll<HTMLElement>(".island-look label")].find(el => el.textContent === name)!.click();
+    await new Promise(resolve => setTimeout(resolve, 320));
+  };
+  const items = config().items.join();
+  check(panel.querySelectorAll(".island-look .ant-segmented-item").length === 2, "Expected two styles");
+  fixture.failNext = true;
+  await chooseStyle("自适应");
+  check(config().islandStyle === "classic" && panel.querySelector(".sample-strip"), "Style rollback failed");
+  await chooseStyle("自适应");
+  check(config().islandStyle === "adaptive" && config().anchor === null &&
+    panel.querySelector(".sample-icons.notch") && !panel.querySelector(".island-metrics"), "Default notch missing");
+  for (const edge of ["left", "top", "right"] as const) {
+    await useConfigStore.getState().patch({overlay:{anchor:{edge, monitorX:-1200, monitorY:300, offset:3700}}});
+    await new Promise(resolve => setTimeout(resolve, 100));
+    const preview = edge === "top" ? "notch" : "dock";
+    check(panel.querySelector(".island-look .ant-segmented-item-selected")?.textContent === "自适应" &&
+      panel.querySelectorAll(`.appearance-preview[data-edge="${edge}"] .sample-icons.${preview} svg`).length === 3,
+      edge + " adaptive preview missing");
+  }
+  const anchor = JSON.stringify(config().anchor);
+  await chooseStyle("经典");
+  await chooseStyle("自适应");
+  check(JSON.stringify(config().anchor) === anchor && panel.querySelector(".sample-icons.dock"), "Style moved island");
+  await chooseStyle("经典");
+  check(config().islandStyle === "classic" && config().items.join() === items &&
+    panel.querySelector("[data-order-item]"), "Classic settings lost");
+  check(pinsFixture.checks === before && !pinsFixture.permissions, "Unexpected takeover check");
+  await tab("apps");
+  const groups = panel.querySelectorAll(".ant-tabs-tabpane-active .island-group");
+  check(groups.length === 1 && groups[0].querySelector(".island-symbol.apps"), "Expected only tray app management");
+  check(pinsFixture.checks > before && !pinsFixture.scans, "Collapsed pins scanned");
+  await click(".island-pins summary");
+  check(pinsFixture.scans > 0, "Expanded pins not scanned");
+  const scans = pinsFixture.scans;
+  await tab("notifications");
+  await toggle("同步 Windows 通知");
+  check(config().windowsNotifications && pinsFixture.permissions, "Permission was skipped");
+  await toggle("接管通知横幅");
+  check(panel.textContent?.includes("已关闭 2 项系统横幅"), "Missing takeover result");
+  await tab("general");
+  const checks = pinsFixture.checks;
+  const permissions = pinsFixture.permissions;
+  await new Promise(resolve => setTimeout(resolve, 8300));
+  check(scans === pinsFixture.scans && checks === pinsFixture.checks && permissions === pinsFixture.permissions,
+    "Inactive tab still polling");
+  return "hover modes, rollback, thresholds, preview, ordering, tray scan, permissions, idle polling";
+}
+
 /** Run on the General page of ?island-pins with simulated tray data. */
 export async function checkIslandPins() {
   const wait = (ms = 170) => new Promise(resolve => setTimeout(resolve, ms));
@@ -116,6 +199,8 @@ export async function checkIslandPins() {
   const click = (selector: string) => document.querySelector<HTMLElement>(selector)!.click();
   const original = ["syspulse.exe", "example.exe", "music.exe", "offline.exe"];
   await pinsFixture.replace(original);
+  await wait();
+  click('.island-tabs [data-node-key="apps"] .ant-tabs-tab-btn');
   await wait();
   const scans = pinsFixture.scans;
   click(".island-pins summary");

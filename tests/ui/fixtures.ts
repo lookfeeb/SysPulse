@@ -1,3 +1,4 @@
+import { defaultAppearance } from "../../src/utils/islandAppearance";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type { AiSessionSummary, AppConfig, ScanResult, Snapshot } from "../../src/bindings";
 import type { CleanResult, HwSnapshot, FanHw, FanControlStatus } from "../../src/bindings";
@@ -14,11 +15,12 @@ export const trafficFixture = {
 export const autostartFixture = { enabled: new URLSearchParams(location.search).has("autostart-enabled"), delayMs: 600, reads: 0, writes: 0, fail: false };
 
 // Only this test entry imports the mock. No native commands or real files are accessed.
-const config: AppConfig = { schemaVersion: 1, general: { sampleIntervalMs: 1000, adaptiveInterval: false }, overlay: { items: [], desktop: false, anchor: null, trayPins: [], keepTrayIcons: [], foldTray: true, manageBanners: false, codingHooks: false, windowsNotifications: false, codingNotifications: false, quietIsland: false, quietUntil: 0, noticeDurationMs: 4800, privatePreviews: false, mutedSources: [] }, network: { monitorMode: "all", monitorInterfaces: [], includeLoopback: false, includeVirtual: false }, history: { retainDays: 30 } };
+const config: AppConfig = { schemaVersion: 1, general: { sampleIntervalMs: 1000, adaptiveInterval: false }, overlay: { ...defaultAppearance, islandStyle:"classic", hoverApps:false, autoRetract:false, monitorMode:"fixed", scene:"custom", scenes:[], noticeRules:[], hideFullscreen:false, hoverTrends:false, wheelVolume:false, hardwareAlerts:false, cpuAlertC:85, memoryAlertPct:90, bandwidthMonitor:false, clipboardHistory:false, items: [], desktop: false, anchor: null, trayPins: [], keepTrayIcons: [], foldTray: true, manageBanners: false, codingHooks: false, windowsNotifications: false, codingNotifications: false, quietIsland: false, quietUntil: 0, noticeDurationMs: 4800, privatePreviews: false, mutedSources: [] }, network: { monitorMode: "all", monitorInterfaces: [], includeLoopback: false, includeVirtual: false }, history: { retainDays: 30 } };
 if (new URLSearchParams(location.search).has("overlay-order")) {
   config.overlay.items = ["net-down", "net-up", "cpu", "cpu-temp", "mem", "disk-read", "disk-write", "fan-rpm"];
 }
 export const pinsFixture = {
+  checks: 0, permissions: 0,
   scans: 0, edits: 0, failEdit: false, failScan: false,
   async replace(ids: string[]) {
     config.overlay.trayPins = ids;
@@ -42,6 +44,8 @@ if (new URLSearchParams(location.search).has('session-sidebar')) {
   sessions.push({...sessions[0],sessionId:'@readonly/1',source:'antigravity-backup',workspaceHash:'project-readonly',workspaceDirectory:'C:/Synthetic/Backups',title:'只读备份记录'});
 }
 export const sessionFixture = {
+  jump: (source:string, session:string) => emit("island:session", [source,session,"Claude Code"]),
+  fallback: 0,
   listCalls: 0, loadCalls: [] as Array<{sessionId:string;page:number}>, deleteCalls: 0,
   listDelayMs: 0, loadDelayMs: 0, failNextList: false, failNextLoad: false,
   get remaining() { return sessions.length; },
@@ -120,7 +124,12 @@ mockIPC(async (cmd, payload) => {
         throw new Error('模拟目录已不存在');
       }
       return null;
+    case 'island_displays': return [
+      {name:"Left", x:-960,y:540,width:1920,height:1080,scale:100},
+      {name:"Main", x:1280,y:720,width:2560,height:1440,scale:150},
+    ];
     case 'island_takeover_status': {
+      pinsFixture.checks++;
       const active = config.overlay.foldTray
         ? config.overlay.trayPins.filter(id => !config.overlay.keepTrayIcons.includes(id)) : [];
       return {
@@ -151,7 +160,7 @@ mockIPC(async (cmd, payload) => {
       await pinsFixture.replace(pins);
       return true;
     }
-    case 'island_notification_access': return true;
+    case 'island_notification_access': pinsFixture.permissions++; return true;
     case 'island_preview': case 'island_system_settings': return null;
     case 'get_config':
       if (failConfig && ++configAttempts <= 2) throw new Error('模拟配置读取失败');
@@ -244,6 +253,7 @@ mockIPC(async (cmd, payload) => {
     case 'ai_delete_session': sessionFixture.deleteCalls++; sessions = sessions.filter(s=>s.sessionId!==args.sessionId || s.workspaceHash!==args.workspaceHash); return null;
     case 'ai_delete_workspace': sessionFixture.deleteCalls++; sessions = sessions.filter(s=>s.workspaceHash!==args.workspaceHash); sessionWorkspaces=sessionWorkspaces.filter(hash=>hash!==args.workspaceHash); return null;
     case 'ai_refresh_session_cache': return null;
+    case 'island_open_coding': sessionFixture.fallback++; return "tool";
     case 'scan_cleanup':
       cleanupFixture.scanCalls++;
       return backgroundCleanup ? new Promise<ScanResult>(resolve => { pendingScan = resolve; }) : scan;

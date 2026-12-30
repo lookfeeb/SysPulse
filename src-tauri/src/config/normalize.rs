@@ -16,6 +16,43 @@ pub fn normalize(cfg: &mut AppConfig) -> bool {
         cfg.overlay.items = AppConfig::default().overlay.items;
     }
     normalize_overlay_item_groups(&mut cfg.overlay.items);
+    let o = &mut cfg.overlay;
+    if !matches!(o.island_style.as_str(), "classic" | "adaptive") {
+        o.island_style = "classic".into();
+    }
+    if o.hover_apps {
+        o.hover_trends = false;
+    }
+    if !matches!(o.monitor_mode.as_str(), "fixed" | "follow" | "all") {
+        o.monitor_mode = "fixed".into();
+    }
+    if !matches!(o.scene.as_str(), "custom" | "office" | "game" | "coding") {
+        o.scene = "custom".into();
+    }
+    let mut names = std::collections::HashSet::new();
+    o.scenes.retain(|p| {
+        matches!(p.name.as_str(), "custom" | "office" | "game" | "coding")
+            && names.insert(p.name.clone())
+    });
+    let mut sources = std::collections::HashSet::new();
+    o.notice_rules.retain(|rule| {
+        matches!(rule.duration_ms, 3000 | 4800 | 8000 | 15000)
+            && valid_source(&rule.source)
+            && sources.insert(rule.source.clone())
+    });
+    o.notice_rules.truncate(100);
+    o.island_font_size = o.island_font_size.clamp(11, 18);
+    o.island_icon_size = o.island_icon_size.clamp(11, 20);
+    o.island_opacity = o.island_opacity.clamp(40, 100);
+    o.island_radius = o.island_radius.min(32);
+    o.cpu_alert_c = o.cpu_alert_c.clamp(50, 110);
+    o.memory_alert_pct = o.memory_alert_pct.clamp(50, 100);
+    if !matches!(o.island_font.as_str(), "system" | "mono" | "yahei") {
+        o.island_font = "system".into();
+    }
+    if !matches!(o.island_palette.as_str(), "midnight" | "ocean" | "plum") {
+        o.island_palette = "midnight".into();
+    }
     let mut seen = std::collections::HashSet::new();
     cfg.overlay.tray_pins.retain(|id| {
         id.ends_with(".exe")
@@ -32,14 +69,9 @@ pub fn normalize(cfg: &mut AppConfig) -> bool {
 
     // Names are scoped by feed so muting a Windows app cannot silence a coding hook.
     seen.clear();
-    cfg.overlay.muted_sources.retain(|key| {
-        key.split_once(':').is_some_and(|(feed, name)| {
-            matches!(feed, "windows" | "coding")
-                && !name.trim().is_empty()
-                && name.chars().count() <= 48
-                && !name.chars().any(char::is_control)
-        }) && seen.insert(key.clone())
-    });
+    cfg.overlay
+        .muted_sources
+        .retain(|key| valid_source(key) && seen.insert(key.clone()));
     cfg.overlay.muted_sources.truncate(100);
 
     // Timed quiet mode stores an absolute Unix second so restarting cannot extend it.
@@ -53,6 +85,15 @@ pub fn normalize(cfg: &mut AppConfig) -> bool {
     }
 
     *cfg != original
+}
+
+fn valid_source(key: &str) -> bool {
+    key.split_once(':').is_some_and(|(feed, name)| {
+        matches!(feed, "windows" | "coding")
+            && !name.trim().is_empty()
+            && name.chars().count() <= 48
+            && !name.chars().any(char::is_control)
+    })
 }
 
 fn normalize_overlay_item_groups(items: &mut Vec<OverlayItem>) {
@@ -82,6 +123,95 @@ fn ensure_pair(items: &mut Vec<OverlayItem>, first: OverlayItem, second: Overlay
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retired_shortcuts_do_not_affect_pinned_apps() {
+        let mut config: AppConfig = toml::from_str(
+            r#"
+            [overlay]
+            desktop = true
+            trayPins = ["editor.exe"]
+            [[overlay.shortcuts]]
+            name = "Docs"
+            kind = "url"
+            target = "https://example.org"
+            "#,
+        )
+        .unwrap();
+        normalize(&mut config);
+        assert!(config.overlay.desktop);
+        assert_eq!(config.overlay.tray_pins, ["editor.exe"]);
+        let saved = toml::to_string(&config).unwrap();
+        assert!(!saved.contains("shortcuts"));
+    }
+
+    #[test]
+    fn island_style_preserves_old_configs_and_round_trips() {
+        let mut cfg = AppConfig {
+            overlay: serde_json::from_str(r#"{"desktop":true,"hoverApps":true}"#).unwrap(),
+            ..AppConfig::default()
+        };
+        assert_eq!(cfg.overlay.island_style, "classic");
+        for style in ["adaptive", "classic", "unknown"] {
+            cfg.overlay.island_style = style.into();
+            normalize(&mut cfg);
+            let expected = if style == "unknown" { "classic" } else { style };
+            assert_eq!(cfg.overlay.island_style, expected);
+            assert!(cfg.overlay.hover_apps);
+            let saved = toml::to_string(&cfg).unwrap();
+            assert_eq!(toml::from_str::<AppConfig>(&saved).unwrap(), cfg);
+        }
+    }
+
+    #[test]
+    fn island_modes_and_per_source_timeouts() {
+        let overlay = serde_json::from_value(serde_json::json!({
+            "monitorMode":"bad", "hoverTrends":true, "hoverApps":true,
+            "noticeRules":[
+                {"source":"windows:邮件", "durationMs":8000},
+                {"source":"windows:邮件", "durationMs":3000},
+                {"source":"coding:", "durationMs":8000},
+                {"source":"windows:X", "durationMs":100}
+            ]
+        }))
+        .unwrap();
+        let mut cfg = AppConfig {
+            overlay,
+            ..AppConfig::default()
+        };
+        normalize(&mut cfg);
+        assert_eq!(cfg.overlay.monitor_mode, "fixed");
+        assert!(cfg.overlay.hover_apps && !cfg.overlay.hover_trends);
+        assert_eq!(cfg.overlay.notice_rules.len(), 1);
+        assert_eq!(cfg.overlay.notice_rules[0].duration_ms, 8000);
+        let mut snapshot = serde_json::to_value(&cfg.overlay).unwrap();
+        snapshot["name"] = "office".into();
+        let scene: crate::config::schema::IslandScene = serde_json::from_value(snapshot).unwrap();
+        cfg.overlay.scenes = vec![scene.clone(), scene];
+        normalize(&mut cfg);
+        assert_eq!(cfg.overlay.scenes.len(), 1);
+        assert_eq!(cfg.overlay.scenes[0].notice_rules, cfg.overlay.notice_rules);
+        let saved = toml::to_string(&cfg).unwrap();
+        assert_eq!(toml::from_str::<AppConfig>(&saved).unwrap(), cfg);
+    }
+
+    #[test]
+    fn efficiency_defaults_and_bounds() {
+        let mut cfg = AppConfig {
+            overlay: serde_json::from_str(r#"{"cpuAlertC":250,"memoryAlertPct":2}"#).unwrap(),
+            ..AppConfig::default()
+        };
+        assert!(
+            !cfg.overlay.hardware_alerts
+                && !cfg.overlay.clipboard_history
+                && !cfg.overlay.bandwidth_monitor
+        );
+        normalize(&mut cfg);
+        assert_eq!(
+            (cfg.overlay.cpu_alert_c, cfg.overlay.memory_alert_pct),
+            (110, 50)
+        );
+    }
 
     #[test]
     fn normalize_upgrades_schema_and_keeps_overlay_items_only() {
