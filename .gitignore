@@ -8,6 +8,7 @@ __pycache__/
 # Tauri / Cargo
 target/
 src-tauri/target/
+.sysora-cache/
 src-tauri/gen/
 src-tauri/resources/hw-helper/
 

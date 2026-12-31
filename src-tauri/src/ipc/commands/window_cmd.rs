@@ -454,7 +454,7 @@ fn build_overlay_summary(
     if lines.is_empty() {
         None
     } else {
-        Some(format!("SysPulse\r\n{}", lines.join("\r\n")))
+        Some(format!("Sysora\r\n{}", lines.join("\r\n")))
     }
 }
 
@@ -1043,7 +1043,8 @@ fn dock_overlay_with_size(
                 return;
             }
             if let Some(config) = config {
-                let overlay = config.snapshot().overlay;
+                let mut overlay = config.snapshot().overlay;
+                overlay.hide_fullscreen = super::island_cmd::scene::hide_fullscreen(&overlay);
                 if overlay.desktop {
                     if let Err(error) =
                         island::dock_layout(hwnd, &overlay, config, content_size, side)
@@ -1067,6 +1068,7 @@ fn dock_overlay_with_size(
 }
 
 pub fn spawn_taskbar_overlay_watchdog(app: AppHandle) {
+    let mut scenes = super::island_cmd::scene::Detector::default();
     #[cfg(windows)]
     let mut recovery = crate::windows_api::taskbar::OverlayRecovery::new(
         crate::windows_api::taskbar::ShellIdentity::current(),
@@ -1092,6 +1094,7 @@ pub fn spawn_taskbar_overlay_watchdog(app: AppHandle) {
             if crate::app::is_shutting_down() {
                 break;
             }
+            scenes.refresh(&app);
             if let Err(error) = screens::sync(&app) {
                 tracing::warn!(?error, "monitor refresh failed");
             }

@@ -2,7 +2,7 @@ using System.Buffers;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace SysPulse.HwHelper;
+namespace Sysora.HwHelper;
 
 /// Single-threaded JSON-line writer. Reuses its UTF-8 buffer across requests.
 public sealed class SnapshotResponseWriter : IDisposable

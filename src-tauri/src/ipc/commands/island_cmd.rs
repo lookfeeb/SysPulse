@@ -6,6 +6,7 @@ use crate::{
 use tauri::{AppHandle, Emitter, Manager};
 #[cfg(windows)]
 mod coding;
+pub(crate) mod dock;
 #[cfg(windows)]
 pub(crate) mod hooks;
 #[cfg(windows)]
@@ -72,6 +73,10 @@ pub struct IslandApp {
 struct Notice {
     #[serde(skip_serializing_if = "Option::is_none")]
     session: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    toast: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    icon: Option<String>,
     source: String,
     title: String,
     body: String,
@@ -87,6 +92,8 @@ impl Notice {
             body: "可返回查看结果".into(),
             kind: "coding",
             session: None,
+            toast: None,
+            icon: None,
         }
     }
 
@@ -161,7 +168,7 @@ impl TrayGesture {
                     let message = match icon {
                         None => "无法识别此托盘图标",
                         Some(id) => match state.config.change_tray_pin(&id, true) {
-                            Ok(_) if id == "syspulse.exe" => "已固定到灵动岛",
+                            Ok(_) if crate::is_self_exe(&id) => "已固定到灵动岛",
                             Ok(_) => {
                                 let handle = app.clone();
                                 let target = id.clone();
@@ -225,6 +232,7 @@ pub fn island_move_pin(app: AppHandle, id: String, target: String) -> Result<boo
 pub struct TrayState {
     id: String,
     snapshot: String,
+    foreground: bool,
     unread: Option<u32>,
     syncing: bool,
 }
@@ -297,7 +305,7 @@ async fn pinned_app_action(app: AppHandle, id: String, menu: bool) -> Result<(),
     if !cfg.desktop || !cfg.tray_pins.contains(&id) {
         return Err(AppError::Invalid("应用未固定".into()).into());
     }
-    if id == "syspulse.exe" {
+    if crate::is_self_exe(&id) {
         if menu {
             let overlay = app
                 .get_webview_window(&active_overlay_label())
@@ -353,11 +361,13 @@ pub fn island_system_settings(notifications: bool) -> Result<(), IpcError> {
 #[specta::specta]
 pub fn island_preview(app: AppHandle) -> Result<(), IpcError> {
     Notice {
-        source: "SysPulse".into(),
+        source: "Sysora".into(),
         title: "灵动岛通知预览".into(),
         body: "编程助手已完成本轮回复".into(),
         kind: "preview",
         session: None,
+        toast: None,
+        icon: None,
     }
     .send(&app)?;
     Ok(())
@@ -376,4 +386,128 @@ pub async fn island_open_coding(
     })
     .await
     .map_err(AppError::Tauri)??)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn island_dock_preview(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    id: String,
+    bounds: Option<[i32; 4]>,
+    activate: Option<i64>,
+    page: Option<u32>,
+) -> Result<Vec<(i64, String, bool)>, IpcError> {
+    let label = window.label();
+    if label != active_overlay_label() && !label.starts_with("overlay-screen-") {
+        return Ok(vec![]);
+    }
+    let dest = window.hwnd().map_err(AppError::Tauri)?.0 as isize;
+    dock::clear(dest);
+    let allowed = || {
+        let cfg = app.state::<AppState>().config.snapshot().overlay;
+        cfg.desktop && cfg.dock_preview && !cfg.private_previews && cfg.tray_pins.contains(&id)
+    };
+    if !allowed() || (bounds.is_none() && activate.is_none()) {
+        return Ok(vec![]);
+    }
+    let key = id.clone();
+    let sources = tauri::async_runtime::spawn_blocking(move || {
+        tray_apps::activation::windows(&key, activate.map(|h| h as isize))
+    })
+    .await
+    .map_err(AppError::Tauri)?;
+    if !allowed() {
+        return Ok(vec![]);
+    }
+    let Some([l, t, r, b]) = bounds else {
+        return Ok(sources
+            .into_iter()
+            .map(|(h, title)| (h as i64, title, true))
+            .collect());
+    };
+    if l < 0 || t < 0 || r <= l || b <= t || r > 65536 || b > 65536 {
+        return Ok(vec![]);
+    }
+    let first = page.unwrap_or_default().min(10) as usize * 3;
+    let n = sources.len().saturating_sub(first).clamp(1, 3) as i32;
+    let mut result = Vec::new();
+    for (j, (h, title)) in sources.into_iter().enumerate() {
+        let index = j as i32 - first as i32;
+        let ok = index >= 0
+            && index < n
+            && dock::show(
+                dest,
+                h,
+                [
+                    l + (r - l) * index / n + 2,
+                    t,
+                    l + (r - l) * (index + 1) / n - 2,
+                    b,
+                ],
+            );
+        result.push((h as i64, title, ok));
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn island_git(
+    app: AppHandle,
+    id: String,
+) -> Option<(String, String, u32, u32, u32, Option<u32>)> {
+    let cfg = app.state::<AppState>().config.snapshot().overlay;
+    if !cfg.desktop
+        || !cfg.coding_notifications
+        || cfg.island_options.get("git").is_some_and(|v| v == "0")
+    {
+        return None;
+    }
+    tauri::async_runtime::spawn_blocking(move || coding::tasks::git(&id))
+        .await
+        .ok()
+        .flatten()
+}
+
+pub(crate) mod scene;
+mod system;
+#[tauri::command]
+#[specta::specta]
+pub async fn island_system_activity(app: AppHandle) -> serde_json::Value {
+    let cfg = app.state::<AppState>().config.snapshot().overlay;
+    if !cfg.desktop {
+        return serde_json::Value::Null;
+    }
+    let on = |k: &str| cfg.island_options.get(k).is_some_and(|x| x == "1");
+    let (copy, usb, smart) = (on("copy"), on("usb"), on("smart"));
+    tauri::async_runtime::spawn_blocking(move || system::read(copy, usb, smart))
+        .await
+        .unwrap_or_default()
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn island_usb_action(app: AppHandle, key: String, letter: String) -> Result<(), String> {
+    let cfg = app.state::<AppState>().config.snapshot().overlay;
+    if !cfg.desktop || !cfg.island_options.get("usb").is_some_and(|v| v == "1") {
+        return Err("USB 提醒未开启".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || system::action(key, letter))
+        .await
+        .map_err(|_| "读取失败")?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn island_open_notice(app: AppHandle, key: String) -> bool {
+    let cfg = app.state::<AppState>().config.snapshot().overlay;
+    if !cfg.desktop
+        || !cfg.windows_notifications
+        || cfg.island_options.get("launch").is_some_and(|v| v == "0")
+    {
+        return false;
+    }
+    tauri::async_runtime::spawn_blocking(move || notifications::open(key).unwrap_or(false))
+        .await
+        .unwrap_or(false)
 }

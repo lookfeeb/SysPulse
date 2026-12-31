@@ -19,9 +19,9 @@ fn apply_pragmas(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// 默认数据库路径由 SysPulse AI 模块配置。
+/// 默认数据库路径由 Sysora AI 模块配置。
 pub fn default_db_path() -> PathBuf {
-    crate::ai::backend::runtime::data_dir().join("ai-tools.db")
+    crate::ai::backend::runtime::data_dir().join(crate::paths::AI_DB)
 }
 
 /// 用指定路径建立连接池并完成迁移。
@@ -114,7 +114,7 @@ mod tests {
 
     #[test]
     fn pool_init_runs_ai_migrations() {
-        let dir = std::env::temp_dir().join(format!("syspulse_ai_test_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("sysora_ai_test_{}", std::process::id()));
         let path = dir.join("t.db");
         let _ = std::fs::remove_dir_all(&dir);
         let pool = init_at(&path).unwrap();

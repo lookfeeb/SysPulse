@@ -16,7 +16,7 @@ type Props = {
 };
 
 function pinStatus(id: string, managed: boolean, keep: boolean, status?: TakeoverStatus) {
-  if (id === "syspulse.exe") return ["own", "自身图标"];
+  if (id === "sysora.exe") return ["own", "自身图标"];
   if (keep) return ["kept", "由 Windows 管理"];
   if (!managed) return ["normal", "未接管"];
   if (!status) return ["normal", "检查中"];
@@ -66,7 +66,7 @@ export function IslandPins({ config, status, apps, disabled, refreshing, failed,
             const name = app?.name || id.slice(0, -4);
             const keep = config.keepTrayIcons.includes(id);
             const [state, text] = pinStatus(id, config.foldTray, keep, status);
-            const unavailable = apps && !app && id !== "syspulse.exe";
+            const unavailable = apps && !app && id !== "sysora.exe";
             return (
               <li key={id} data-pin-id={id}>
                 <span className="island-pin-icon" aria-hidden>
@@ -79,7 +79,7 @@ export function IslandPins({ config, status, apps, disabled, refreshing, failed,
                   </span>
                 </span>
                 <div className="island-pin-buttons">
-                  {id !== "syspulse.exe" && (
+                  {id !== "sysora.exe" && (
                     <Checkbox aria-label={"保留托盘 " + name} checked={keep} disabled={disabled || busy}
                       onChange={event => onKeep(id, event.target.checked)}>保留托盘</Checkbox>
                   )}

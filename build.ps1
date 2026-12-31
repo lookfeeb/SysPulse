@@ -1,7 +1,7 @@
 ﻿#!/usr/bin/env pwsh
 <#
 .SYNOPSIS
-  SysPulse 交互式编译脚本
+  Sysora 交互式编译脚本
 
 .DESCRIPTION
   1 - LTO 编译（完整优化，体积最小，速度最慢）
@@ -39,7 +39,7 @@ function Write-Header {
     $version = Get-ProjectVersion
     Write-Host ""
     Write-Host "  ╔══════════════════════════════════════╗" -ForegroundColor Cyan
-    Write-Host "  ║        SysPulse 编译工具              ║" -ForegroundColor Cyan
+    Write-Host "  ║        Sysora 编译工具              ║" -ForegroundColor Cyan
     Write-Host "  ║        版本: $($version.PadRight(24))║" -ForegroundColor Cyan
     Write-Host "  ╚══════════════════════════════════════╝" -ForegroundColor Cyan
     Write-Host ""
@@ -54,6 +54,9 @@ function Get-ProjectVersion {
     $tauriConf = Join-Path $root "src-tauri\tauri.conf.json"
     if (Test-Path $tauriConf) {
         $conf = Get-Content $tauriConf -Raw | ConvertFrom-Json
+        if ($conf.version -match '\.json$') {
+            return (Get-Content -LiteralPath (Join-Path (Split-Path $tauriConf) $conf.version) -Raw | ConvertFrom-Json).version
+        }
         return $conf.version
     }
     return "unknown"
@@ -65,8 +68,10 @@ function Set-ProjectVersion {
     # 更新 tauri.conf.json
     $tauriConf = Join-Path $root "src-tauri\tauri.conf.json"
     $conf = Get-Content $tauriConf -Raw | ConvertFrom-Json
-    $conf.version = $NewVersion
-    $conf | ConvertTo-Json -Depth 20 | Set-Content $tauriConf -Encoding UTF8
+    if ($conf.version -notmatch '\.json$') {
+        $conf.version = $NewVersion
+        $conf | ConvertTo-Json -Depth 20 | Set-Content $tauriConf -Encoding UTF8
+    }
 
     # 更新 package.json
     $pkgJson = Join-Path $root "package.json"
@@ -83,6 +88,13 @@ function Set-ProjectVersion {
         Set-Content $cargoToml $content -Encoding UTF8
     }
 
+    Push-Location $root
+    try {
+        npm install --package-lock-only --ignore-scripts --offline --no-audit
+        if ($LASTEXITCODE -ne 0) { throw "更新 package-lock.json 失败" }
+        cargo metadata --manifest-path src-tauri/Cargo.toml --format-version 1 --offline | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "更新 Cargo.lock 失败" }
+    } finally { Pop-Location }
     Write-Host "  ✓ 版本已更新为 $NewVersion" -ForegroundColor Green
 }
 
@@ -117,7 +129,7 @@ function Copy-Installers {
     $copied = 0
 
     # 查找 NSIS (.exe) 和 MSI (.msi) 安装包
-    $patterns = @("*.exe", "*.msi")
+    $patterns = @("Sysora_${version}_*-setup.exe", "Sysora_${version}_*.msi")
     foreach ($pattern in $patterns) {
         $files = Get-ChildItem -Path $bundleDir -Filter $pattern -Recurse -ErrorAction SilentlyContinue
         foreach ($file in $files) {
@@ -129,9 +141,12 @@ function Copy-Installers {
             $stem = [System.IO.Path]::GetFileNameWithoutExtension($file.Name)
             $safeStem = ($stem -replace '[^\w.-]+', '_')
             $safeBundle = ($bundleType -replace '[^\w.-]+', '_')
-            $destName = "SysPulse_v${version}_${safeBundle}_${safeStem}${ext}"
+            $destName = "Sysora_v${version}_${safeBundle}_${safeStem}${ext}"
             $destPath = Join-Path $releaseDir $destName
-            Copy-Item $file.FullName $destPath -Force
+            Copy-Item -LiteralPath $file.FullName -Destination $destPath -Force
+            if (Test-Path -LiteralPath "$($file.FullName).sig") {
+                Copy-Item -LiteralPath "$($file.FullName).sig" -Destination "$destPath.sig" -Force
+            }
             $sizeMb = [math]::Round($file.Length / 1MB, 1)
             Write-Host "    ✓ $destName ($sizeMb MB)" -ForegroundColor Green
             $copied++
@@ -257,11 +272,19 @@ function Invoke-Clean {
         Remove-Item -Recurse -Force $viteCache
     }
 
-    # hw-helper publish 目录
-    $helperPublish = Join-Path $root "hw-helper\publish"
-    if (Test-Path $helperPublish) {
-        Write-Host "  ► 清理 hw-helper/publish/..." -ForegroundColor White
-        Remove-Item -Recurse -Force $helperPublish
+    # 只清理由构建脚本生成的 Helper 文件，保留 previous、验证基线及日志。
+    $cache = & (Join-Path $root "scripts\cache-dir.ps1")
+    $helperCache = Join-Path $cache "hw-helper"
+    foreach ($relative in @("win-x64\publish", "win-x64\bundle", "win-arm64\publish", "win-arm64\bundle",
+                            "dotnet\bin\HwHelper", "dotnet\obj\HwHelper")) {
+        $output = [IO.Path]::GetFullPath((Join-Path $helperCache $relative))
+        if (-not (Test-Path -LiteralPath $output -PathType Container)) { continue }
+        if (-not $output.StartsWith("$helperCache\", [StringComparison]::OrdinalIgnoreCase)) { throw "Unexpected path: $output" }
+        for ($dir = [IO.DirectoryInfo]::new($output); $null -ne $dir; $dir = $dir.Parent) {
+            if ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Refusing reparse point: $dir" }
+        }
+        Write-Host "  ► 清理 $output" -ForegroundColor White
+        Remove-Item -LiteralPath $output -Recurse -Force
     }
 
     # hw-helper resources

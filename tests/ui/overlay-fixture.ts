@@ -7,27 +7,35 @@ const monochrome = (color: string) => "data:image/svg+xml," + encodeURIComponent
 
 let settings: Record<string, unknown> = {};
 export const overlayFixture = {
+  quiet:false,
+  usb:[] as unknown[],
+  transfers:[] as unknown[],
+  usbActions:[] as string[],
   clips: [1,2],
   clipPaused: false,
   clipActions: [] as string[],
   trafficReads: 0,
   trafficWarming: false,
   trafficDenied: false,
+  trafficExhausted: false,
   reading: (temperature:number, memory:number, sampleAgeMs=0) => Promise.all([
     emit("stats:update",{cpu:{usagePercent:11},memory:{usedPercent:memory},network:{total:{bytesSentPerSec:3,bytesRecvPerSec:4}}}),
     emit("hw:update",{sampleAgeMs,cpu:{packageTempC:temperature,frequencyMhz:3300}}),
   ]),
   codingLinks: [] as string[],
-  codingNotice: () => emit("island:notice",{kind:"coding",source:"Codex",session:"task-110003",title:"本轮回复已完成",body:"可返回查看结果"}),
-  tasks: () => {
+  codingNotice: (body = "可返回查看结果") => emit("island:notice",{kind:"coding",source:"Codex",session:"task-110003",title:"本轮回复已完成",body}),
+  tasks: (first = "running", second = "waiting") => {
     const now = Date.now();
     return emit("island:tasks", ["Codex","Claude Code","Antigravity","Gemini CLI"].map((source,i)=>({
       source, id:"task-" + (110001+i), updated:now-10000, elapsed:85100+i*31400,
-      state:["running","waiting","done","failed"][i],
+      state:[first,second,"done","failed"][i],
       quotaAt:i===0 ? now-60000 : 0, quota:i===0 ? [{minutes:300,used:24,reset:now+7200000}] : [],
     })));
   },
   mediaActions: [] as string[],
+  seeks: [] as number[],
+  previews: [] as string[],
+  canSeek: true,
   playing: false,
   mediaAvailable: true,
   mediaTitle: "晴空下的列车",
@@ -55,7 +63,7 @@ export const overlayFixture = {
   hover: (over: boolean) => emit("island:tray-hover", over),
   drop: (message: string) => emit("island:drop", message),
   returnToTray: (x: number, y: number) => emit("island:return", [x, y]),
-  island: (desktop = true, edge = "left", offset = 5000, trayPins = ["syspulse.exe","dark.exe","offline.exe"], items = ["cpu", "mem"]) => emit("overlay:config-changed", settings = {
+  island: (desktop = true, edge = "left", offset = 5000, trayPins = ["sysora.exe","dark.exe","offline.exe"], items = ["cpu", "mem"]) => emit("overlay:config-changed", settings = {
     desktop, items, trayPins, islandStyle:"classic", hoverApps:false, autoRetract:false, monitorMode:"fixed", scene:"custom", scenes:[], noticeRules:[],
     quietIsland: false, quietUntil: 0, noticeDurationMs: 4800, privatePreviews: false, mutedSources: [], hardwareAlerts:false, cpuAlertC:85, memoryAlertPct:90, bandwidthMonitor:false, clipboardHistory:false,
     windowsNotifications: true, codingNotifications: true, anchor: {edge, offset}
@@ -79,6 +87,7 @@ mockIPC((command, payload) => {
   switch (command) {
     case "island_bandwidth":
       overlayFixture.trafficReads++;
+      if (overlayFixture.trafficExhausted) throw {code:"ETW_RESOURCES",message:"Windows 跟踪资源不足。"};
       if (overlayFixture.trafficDenied) throw new Error("拒绝访问");
       return overlayFixture.trafficWarming ? null : [
         {pid:11,name:"上传.exe",uploadBytesPerSec:304502,downloadBytesPerSec:30},
@@ -99,16 +108,29 @@ mockIPC((command, payload) => {
     case "island_open_coding":
       overlayFixture.codingLinks.push((payload as {id:string}).id);
       return "session";
+    case "island_system_activity":return structuredClone({quiet:overlayFixture.quiet,color:"#2478db",operations:overlayFixture.transfers,usb:overlayFixture.usb});
+    case "island_usb_action":{
+      const {letter}=payload as {letter:string};
+      overlayFixture.usbActions.push(letter);
+      if(!letter)throw "设备正被占用，请关闭文件后重试";
+      return;
+    }
+    case "island_git":return null;
+    case "island_spectrum": return [10,30,50,70,30,80,30,10];
+    case "island_dock_preview":
+      overlayFixture.previews.push((payload as {id:string}).id);
+      return [[101,"项目窗口",true],[102,"文档窗口",true]];
     case "island_media": {
       const {source,action} = payload as {source:string;action:string};
       overlayFixture.mediaActions.push(action);
+      if (action === "seek") overlayFixture.seeks.push((payload as {position:number}).position);
       if (!overlayFixture.mediaAvailable || (action === "nowPlaying" && !source && !overlayFixture.playing)) {
         return {sources:[], selected:"", playing:false};
       }
       if (action === "toggle") overlayFixture.playing = !overlayFixture.playing;
       return {sources:["播放器 A","播放器 B"], selected:source || "播放器 A",
         title:source === "播放器 B" ? "第二个音源" : overlayFixture.mediaTitle, artist:"演示艺人",
-        elapsed:73, duration:249, playing:overlayFixture.playing,
+        elapsed:73, duration:249, canSeek:overlayFixture.canSeek, playing:overlayFixture.playing,
         canToggle:true, canNext:true, canPrevious:overlayFixture.canPrevious, cover:overlayFixture.mediaCover};
     }
     case "island_volume": {
@@ -124,7 +146,7 @@ mockIPC((command, payload) => {
       return overlayFixture.preferences(args.patch.overlay);
     }
     case "island_tray_apps": overlayFixture.trayCalls++; return [
-      {id:"syspulse.exe",name:"SysPulse",icon:"/app-icon.png"},
+      {id:"sysora.exe",name:"Sysora",icon:"/app-icon.png"},
       {id:"dark.exe",name:"Dark",icon:monochrome("gray")},
       {id:"light.exe",name:"Light",icon:monochrome("white")},
       {id:"small.exe",name:"Small",icon:monochrome("black").replaceAll("128", "20")},
@@ -132,7 +154,7 @@ mockIPC((command, payload) => {
         '<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128"><rect width="128" height="128" rx="32" fill="#04d268"/></svg>'
       )},
       ...Array.from({length:12}, (_, i) => ({id:i + ".exe",name:"App " + i,icon:"/app-icon.png"})),
-    ].filter(app => app.id === "syspulse.exe" || overlayFixture.statuses.some(s => s.id === app.id));
+    ].filter(app => app.id === "sysora.exe" || overlayFixture.statuses.some(s => s.id === app.id));
     case "island_tray_state": overlayFixture.stateCalls++; return structuredClone(overlayFixture.statuses);
     case "island_move_pin":
       overlayFixture.moves.push(payload as {id:string;target:string});
@@ -158,3 +180,6 @@ mockIPC((command, payload) => {
 const markup = new DOMParser().parseFromString(await (await fetch("/overlay/index.html")).text(), "text/html");
 document.body.append(markup.getElementById("root")!);
 await import("../../overlay/overlay");
+
+// Use the same instance when Vite adds a module timestamp.
+Object.assign(window,{overlayFixture,emitFixture:emit});

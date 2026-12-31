@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { Countdown, Threshold, leaders } from "./efficiencyState";
+import { bandwidthFailure, Countdown, Threshold, leaders } from "./efficiencyState";
 
 describe("硬件告警", () => {
   it("只在连续三次超限后提醒，恢复后清色，临界波动不重复打扰", () => {
@@ -59,4 +59,14 @@ it("按方向独立排序，忽略零流量并限制前五名", () => {
   expect(leaders(rows,"uploadBytesPerSec").map(r=>r.pid)).toEqual([7,6,5,4,3]);
   expect(leaders(rows,"downloadBytesPerSec").map(r=>r.pid)).toEqual([2]);
   expect(rows[0].pid).toBe(0);
+});
+
+it("带宽资源不足限次退避，权限或会话冲突仅手动重试", () => {
+  const error = {code:"ETW_RESOURCES", message:"Windows 跟踪资源不足。"};
+  expect([0,1,2,3].map(i=>bandwidthFailure(error,i).delay)).toEqual([5000,15000,30000,0]);
+  expect(bandwidthFailure(error,0).message).toContain("5 秒后重试");
+  for (const code of ["ETW_ACCESS","ETW_CONFLICT"]) {
+    expect(bandwidthFailure({...error,code},0).delay).toBe(0);
+  }
+  expect(bandwidthFailure(null,0).delay).toBe(0);
 });

@@ -1,4 +1,4 @@
-//! SysPulse 内置的 AI 管理后端。
+//! Sysora 内置的 AI 管理后端。
 //!
 //! 负责 MCP 配置、OAuth、本地代理、Token 刷新和多来源会话解析。
 

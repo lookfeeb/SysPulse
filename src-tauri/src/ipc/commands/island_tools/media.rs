@@ -23,6 +23,7 @@ pub struct IslandMedia {
     can_toggle: bool,
     can_next: bool,
     can_previous: bool,
+    can_seek: bool,
     elapsed: f64,
     duration: f64,
 }
@@ -69,7 +70,20 @@ fn preview_index(
         .or_else(|| preferred.filter(|&i| states[i] == Some(Status::Paused)))
 }
 
-pub(super) fn read(source: String, action: String, previous: Vec<String>) -> Result<IslandMedia> {
+fn seek_target(start: i64, end: i64, seconds: f64) -> Option<i64> {
+    let span = end.checked_sub(start)?;
+    if span <= 0 || !seconds.is_finite() || seconds < 0.0 || seconds > span as f64 / 1e7 {
+        return None;
+    }
+    start.checked_add(((seconds * 1e7).round() as i64).min(span))
+}
+
+pub(super) fn read(
+    source: String,
+    action: String,
+    previous: Vec<String>,
+    position: Option<f64>,
+) -> Result<IslandMedia> {
     struct Apartment;
     impl Drop for Apartment {
         fn drop(&mut self) {
@@ -140,8 +154,28 @@ pub(super) fn read(source: String, action: String, previous: Vec<String>) -> Res
         } else {
             controls.IsPlayEnabled()?
         };
+    result.can_seek = controls.IsPlaybackPositionEnabled().unwrap_or(false);
     if control {
         let accepted = match action.as_str() {
+            "seek" if result.can_seek => {
+                let props = session.TryGetMediaPropertiesAsync()?.get()?;
+                if previous
+                    != [
+                        result.selected.clone(),
+                        props.Title()?.to_string(),
+                        props.Artist()?.to_string(),
+                    ]
+                {
+                    return Err(AppError::Invalid("曲目已切换".into()));
+                }
+                let t = session.GetTimelineProperties()?;
+                let target = position
+                    .and_then(|p| {
+                        seek_target(t.StartTime().ok()?.Duration, t.EndTime().ok()?.Duration, p)
+                    })
+                    .ok_or_else(|| AppError::Invalid("播放位置无效".into()))?;
+                session.TryChangePlaybackPositionAsync(target)?.get()?
+            }
             "next" if result.can_next => session.TrySkipNextAsync()?.get()?,
             "previous" if result.can_previous => session.TrySkipPreviousAsync()?.get()?,
             "toggle" if toggle => session.TryTogglePlayPauseAsync()?.get()?,
@@ -167,14 +201,20 @@ pub(super) fn read(source: String, action: String, previous: Vec<String>) -> Res
             result.cover = Some(artwork(&props).unwrap_or_default());
         }
     }
-    if preview {
-        return Ok(result);
-    }
     if let Ok(t) = session.GetTimelineProperties() {
-        let start = t.StartTime()?.Duration as f64;
-        result.duration = ((t.EndTime()?.Duration as f64 - start) / 1e7).max(0.);
-        let position = (t.Position()?.Duration as f64 - start) / 1e7;
-        let updated = t.LastUpdatedTime()?.UniversalTime;
+        // A player without a valid clock still provides track and transport metadata.
+        let (Ok(start), Ok(end), Ok(position), Ok(updated)) = (
+            t.StartTime(),
+            t.EndTime(),
+            t.Position(),
+            t.LastUpdatedTime(),
+        ) else {
+            return Ok(result);
+        };
+        let start = start.Duration as f64;
+        result.duration = ((end.Duration as f64 - start) / 1e7).max(0.);
+        let position = (position.Duration as f64 - start) / 1e7;
+        let updated = updated.UniversalTime;
         let since = if result.playing && updated > 0 {
             chrono::Utc::now().timestamp_millis() as f64 / 1000. + 11644473600.
                 - updated as f64 / 1e7
@@ -207,6 +247,15 @@ mod tests {
     }
 
     #[test]
+    fn seek_validates_offset_and_duration() {
+        assert_eq!(seek_target(50, 20_000_050, 1.5), Some(15_000_050));
+        assert_eq!(seek_target(0, 0, 0.), None);
+        for bad in [-1., 3., f64::NAN, f64::INFINITY] {
+            assert_eq!(seek_target(0, 20_000_000, bad), None);
+        }
+    }
+
+    #[test]
     fn timeline_bounds_and_rates() {
         assert_eq!(progress(2., 10., 3., 1.5), 6.5);
         assert_eq!(progress(9., 10., 3., 1.), 10.);
@@ -217,7 +266,7 @@ mod tests {
     #[test]
     #[ignore = "requires interactive Windows session"]
     fn island_media_read_probe() {
-        let data = read(String::new(), "read".into(), vec![]).unwrap();
+        let data = read(String::new(), "read".into(), vec![], None).unwrap();
         println!("Media session count: {}", data.sources.len());
     }
 }

@@ -68,7 +68,7 @@ mod tests {
 
     #[test]
     fn unchanged_files_skip_parsing_and_appends_invalidate_summary() {
-        let path = std::env::temp_dir().join(format!("syspulse-summary-{}", uuid::Uuid::new_v4()));
+        let path = std::env::temp_dir().join(format!("sysora-summary-{}", uuid::Uuid::new_v4()));
         fs::write(&path, "first").unwrap();
         let cache = SummaryCache::default();
         cached_summary(&cache, &path, |_| None);

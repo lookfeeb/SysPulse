@@ -7,7 +7,6 @@ import {
   FolderOpenOutlined,
   FileTextOutlined,
   DatabaseOutlined,
-  InfoCircleOutlined,
   WindowsOutlined,
   CodeOutlined,
   FileTextFilled,
@@ -22,7 +21,7 @@ import UpdateNotesModal from "@/components/UpdateNotesModal";
 
 const { Text } = Typography;
 
-const GITHUB_REPO = "lookfeeb/SysPulse";
+const GITHUB_REPO = "lookfeeb/Sysora";
 
 /** Fetch release notes for a given version tag from GitHub API. */
 async function fetchReleaseNotes(version: string): Promise<{ body: string; date: string }> {
@@ -103,22 +102,9 @@ export default function AboutPage() {
       {/* App Identity */}
       <Card style={{ borderRadius: 10 }} styles={{ body: { padding: "20px 24px" } }}>
         <div className="about-app-identity">
-          <div
-            style={{
-              width: 48,
-              height: 48,
-              borderRadius: 12,
-              background: "linear-gradient(135deg, #3388cc, #1d4ed8)",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              flexShrink: 0,
-            }}
-          >
-            <InfoCircleOutlined style={{ fontSize: 22, color: "#fff" }} />
-          </div>
+          <img src="/app-icon.png" alt="" width={48} height={48} />
           <div style={{ flex: 1 }}>
-            <Text style={{ fontSize: 18, fontWeight: 700, display: "block" }}>{info.name}</Text>
+            <Text style={{ fontSize: 18, fontWeight: 700, display: "block" }}>{info.name} <Text type="secondary" style={{ fontSize: 13 }}>星枢</Text></Text>
             <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 4, flexWrap: "wrap" }}>
               <Tag
                 color="blue"

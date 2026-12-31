@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
-namespace SysPulse.HwHelper;
+namespace Sysora.HwHelper;
 
 public static class UsbInterfaces
 {

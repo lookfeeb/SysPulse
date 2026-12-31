@@ -71,6 +71,7 @@ unsafe extern "system" fn inspect_title(hwnd: HWND, data: LPARAM) -> BOOL {
     }) else {
         return BOOL(1);
     };
+    state.foreground |= hwnd == GetForegroundWindow();
     if GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE).0 != 0
         || GetWindow(hwnd, GW_OWNER).is_ok()
     {
@@ -97,6 +98,7 @@ pub(in super::super) fn read(pins: &[String]) -> Result<Vec<TrayState>, AppError
                 TrayState {
                     id: id.clone(),
                     snapshot: entry.app.icon.clone(),
+                    foreground: false,
                     unread: None,
                     syncing: false,
                 },

@@ -1,4 +1,4 @@
-using SysPulse.HwHelper;
+using Sysora.HwHelper;
 using System.Text;
 
 public static class UsbCapabilityTests

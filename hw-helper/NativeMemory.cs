@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 
-namespace SysPulse.HwHelper;
+namespace Sysora.HwHelper;
 
 /// Physical memory from one Windows snapshot, without LHM's float-GB conversion.
 public static class NativeMemory

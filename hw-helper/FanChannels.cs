@@ -2,7 +2,7 @@ using LibreHardwareMonitor.Hardware;
 using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 
-namespace SysPulse.HwHelper;
+namespace Sysora.HwHelper;
 
 /// <summary>One association policy for both telemetry and writes; indices are not identities.</summary>
 public static class FanChannels

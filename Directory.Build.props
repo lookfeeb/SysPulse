@@ -1,0 +1,13 @@
+<Project>
+  <!-- Scope these conventions to the two .NET projects owned by Sysora. -->
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'HwHelper' Or '$(MSBuildProjectName)' == 'HwHelper.Tests'">
+    <SysoraCacheDir>$(SYSORA_CACHE_DIR)</SysoraCacheDir>
+    <SysoraCacheDir Condition="'$(SysoraCacheDir)' == '' And '$(CARGO_TARGET_DIR)' != '' And '$(CARGO_TARGET_DIR)' != 'Z:\SysoraBuildCache\target'">$(CARGO_TARGET_DIR)\sysora-cache</SysoraCacheDir>
+    <SysoraCacheDir Condition="'$(SysoraCacheDir)' == '' And Exists('Z:\')">Z:\SysoraBuildCache</SysoraCacheDir>
+    <SysoraCacheDir Condition="'$(SysoraCacheDir)' == ''">$(MSBuildThisFileDirectory).sysora-cache</SysoraCacheDir>
+    <SysoraCacheDir>$([System.IO.Path]::GetFullPath('$(SysoraCacheDir)', '$(MSBuildThisFileDirectory)'))</SysoraCacheDir>
+    <ArtifactsPath Condition="'$(ArtifactsPath)' == '' And '$(MSBuildProjectName)' == 'HwHelper.Tests'">$(SysoraCacheDir)\tests\dotnet</ArtifactsPath>
+    <ArtifactsPath Condition="'$(ArtifactsPath)' == ''">$(SysoraCacheDir)\hw-helper\dotnet</ArtifactsPath>
+    <DefaultItemExcludes>$(DefaultItemExcludes);bin\**;obj\**;publish\**</DefaultItemExcludes>
+  </PropertyGroup>
+</Project>

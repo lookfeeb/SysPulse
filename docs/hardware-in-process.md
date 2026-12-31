@@ -4,7 +4,7 @@
 
 ## 运行时与 ABI
 
-- build-helper.ps1 打包 hw-helper.dll、依赖、hostfxr.dll 和私有 shared/Microsoft.NETCore.App 运行时，终端用户无需额外安装 .NET。
+- build-helper.ps1 打包 Sysora.HwHelper.dll、依赖、hostfxr.dll 和私有 shared/Microsoft.NETCore.App 运行时，终端用户无需额外安装 .NET。
 - UnmanagedCallersOnly / Cdecl 入口，版本为 1，参数是操作编号、UTF-8 风扇 ID、PWM 和调用方的输出缓冲区，不传递托管对象引用。
 - 操作 0 启动、1 快照、2 手动风扇、3 单风扇恢复、4 全部恢复、5 关闭。结果 0 成功、1 缓冲不足、负数表示 UTF-8 错误；只有快照允许扩大缓冲后重试。
 - 新快照以 SPW2 开头，在接口记录后增加可选 USB 拓扑及能力来源；Rust 同时兼容 SPW1，旧记录不带这些字段。原生调用入口版本仍为 1。字段为小端、u32 UTF-8 长度、单字节存在标记、64 位计数。Rust 最多接受 4 MiB / 16384 项数组，拒绝截断、非有限数字、无效 UTF-8、标记和尾部垃圾；USB 合并组最多 256 条逻辑记录。

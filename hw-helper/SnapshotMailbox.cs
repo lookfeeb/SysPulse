@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using LibreHardwareMonitor.Hardware;
 
-namespace SysPulse.HwHelper;
+namespace Sysora.HwHelper;
 
 /// Immutable publications: reading a snapshot never waits for a device query.
 public sealed class SnapshotMailbox
@@ -60,8 +60,8 @@ public sealed class HardwareSampler : IDisposable
                 if (memoryReader != null) snapshot.Memory = memoryReader(wmi);
                 mailbox.Publish(snapshot, started);
                 var elapsed = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-                if (elapsed > 2000) Console.Error.WriteLine($"[hw-helper] {Thread.CurrentThread.Name} collection took {elapsed:F0} ms");
-            } catch (Exception ex) { Console.Error.WriteLine($"[hw-helper] collector failed: {ex}"); }
+                if (elapsed > 2000) Console.Error.WriteLine($"[Sysora.HwHelper] {Thread.CurrentThread.Name} collection took {elapsed:F0} ms");
+            } catch (Exception ex) { Console.Error.WriteLine($"[Sysora.HwHelper] collector failed: {ex}"); }
             if (_stop.Wait(NextDelayMs(Stopwatch.GetElapsedTime(started), interval))) break;
         }
     }

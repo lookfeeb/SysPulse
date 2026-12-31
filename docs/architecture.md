@@ -1,10 +1,10 @@
-# SysPulse 架构
+# Sysora 架构
 
 本文描述当前源码的运行方式。开发、打包和常用命令见 [README](../README.md)；清理模块的外部方案对照见[历史研究](cleanup-research-2026-11-04.md)。
 
 ## 总览
 
-![SysPulse 架构图](architecture.svg)
+![Sysora 架构图](architecture.svg)
 
 系统由 Tauri 主进程、两个 WebView2 窗口及同进程托管的 .NET 硬件模块组成。原生悬停卡在 Rust 主进程的 UI 线程绘制，没有额外 WebView。Rust 负责采集、文件操作、持久化与进程管理；前端负责交互、状态呈现和查询调度。
 
@@ -45,7 +45,7 @@ Rust 保存最近一次基础和硬件快照，WebView 首次加载时通过命�
 
 Rust `HwClient` 使用一个专用工作线程，通过随包的 hostfxr 加载私有 .NET 8 运行时，并调用 `InProcessBridge.Call`。请求为类型化操作，队列上限 16；启动等待上限 30 秒，请求上限 3 秒。排队后已取消或过期的控制操作不执行；已经进入驱动的操作无法中断，迟到的控制结果会尝试恢复 BIOS 控制。线程独占复用缓冲区，二进制 ABI 有版本、长度和 UTF-8 校验，不再经过子进程、stdio、请求 ID 或 JSON 对象树。
 
-`scripts/build-helper.ps1` 打包 hw-helper.dll、依赖程序集、hostfxr 和 shared/Microsoft.NETCore.App 私有运行时，用户无需安装 .NET。模块架构必须与 Rust 一致。CLR 在进程结束前不会被卸载。托管异常返回错误；原生故障无法隔离，挂起的驱动不能通过另起采集器绕开。退出仍受主程序 2 秒总截止时间约束。旧 Program/JSON 入口仅用于独立诊断与历史基准，生产路径不调用它。
+`scripts/build-helper.ps1` 打包 Sysora.HwHelper.dll、依赖程序集、hostfxr 和 shared/Microsoft.NETCore.App 私有运行时，用户无需安装 .NET。模块架构必须与 Rust 一致。CLR 在进程结束前不会被卸载。托管异常返回错误；原生故障无法隔离，挂起的驱动不能通过另起采集器绕开。退出仍受主程序 2 秒总截止时间约束。旧 Program/JSON 入口仅用于独立诊断与历史基准，生产路径不调用它。
 
 .NET helper 使用 LibreHardwareMonitor 0.9.4。普通传感器与磁盘分别在线程中按 1 秒和 3 秒周期采集，周期包含采集耗时；超时跳过错过的周期，不进行追赶式突发采集。内存由 `GlobalMemoryStatusEx` 直接提供 64 位字节计数，不经过 LHM 的浮点 GB 转换。WMI 元数据另行加载。
 

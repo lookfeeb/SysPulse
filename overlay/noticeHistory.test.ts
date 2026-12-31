@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { matchesFeed, NoticeHistory, UNDO_MS } from "./noticeHistory";
+import { matchesFeed, NoticeHistory, replyExcerpt, UNDO_MS } from "./noticeHistory";
 import type { Notice } from "./noticePreferences";
 
 const message = (title: string, kind: Notice["kind"] = "windows"): Notice =>
@@ -22,6 +22,32 @@ describe("Codex completion", () => {
     expect(h.mergeCompletion(toast())).toBeUndefined();
     h.undo();
     expect(h.items).toEqual([merged, message("old")]);
+  });
+
+  it("uses the local answer when a paired system message has only a generic body", () => {
+    const h = new NoticeHistory();
+    const local = { ...coding(), body: "**修复了** [通知列表](C:/demo/project) 和历史。" };
+    h.push(local);
+    expect(h.mergeCompletion(toast())).toMatchObject({ title: "会话标题", body: "修复了 通知列表 和历史。" });
+    h.retain(n => n.kind === "windows");
+    expect(h.items).toEqual([toast()]);
+    expect(replyExcerpt("可返回查看结果")).toBe("");
+  });
+
+  it("preserves consecutive answers even for the same session and time", () => {
+    const h = new NoticeHistory();
+    h.push({ ...coding(), body: "上一轮" });
+    h.push({ ...coding(), body: "下一轮" });
+    expect(h.items.map(item => item.body)).toEqual(["下一轮", "上一轮"]);
+    expect(h.mergeCompletion(toast())).toBeUndefined();
+  });
+
+  it("drops the toast key and logo when a paired Windows source is disabled", () => {
+    const h = new NoticeHistory();
+    h.push({ ...toast(), toast: "1-100", icon: "data:image/png;base64,AA==" });
+    h.mergeCompletion(coding());
+    h.retain(n => n.kind === "coding");
+    expect(h.items).toEqual([coding()]);
   });
 
   it("does not conflate unrelated, muted, ambiguous or stale events", () => {
@@ -48,6 +74,12 @@ describe("Codex completion", () => {
 });
 
 describe("notice history", () => {
+  it("preserves distinct Windows notification IDs with identical text", () => {
+    const h = new NoticeHistory();
+    h.push({...message("同一内容"),toast:"1-10"});
+    expect(h.isDuplicate({...message("同一内容"),toast:"2-10"})).toBe(false);
+    expect(h.isDuplicate({...message("同一内容"),toast:"1-10"})).toBe(true);
+  });
   it("separates names shared by system and coding sources", () => {
     const app = message("a");
     expect(matchesFeed(app, "all", message("b", "coding"))).toBe(false);

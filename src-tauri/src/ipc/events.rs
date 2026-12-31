@@ -68,6 +68,7 @@ pub fn emit_config_changed(app: &AppHandle, cfg: &AppConfig) {
 
 pub fn emit_overlay_config_changed(app: &AppHandle, cfg: &AppConfig) {
     let overlay = active_overlay_label();
-    screens::broadcast(app, "overlay:config-changed", &cfg.overlay);
-    let _ = app.emit_to(&overlay, "overlay:config-changed", &cfg.overlay);
+    let view = super::commands::island_cmd::scene::effective(cfg.overlay.clone());
+    screens::broadcast(app, "overlay:config-changed", &view);
+    let _ = app.emit_to(&overlay, "overlay:config-changed", &view);
 }

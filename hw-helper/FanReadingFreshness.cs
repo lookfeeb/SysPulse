@@ -2,7 +2,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using LibreHardwareMonitor.Hardware;
 
-namespace SysPulse.HwHelper;
+namespace Sysora.HwHelper;
 
 /// <summary>Guard LHM 0.9.4 NVIDIA reads that retain Value when a driver query fails.</summary>
 public static class FanReadingFreshness

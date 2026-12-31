@@ -1,7 +1,7 @@
 //! Explorer owns third-party icons. Read its snapshots for running processes
 //! and restore their main windows or invoke a matching shell button. Never launch a registry path.
 use super::*;
-mod activation;
+pub(super) mod activation;
 mod app_icon;
 pub(super) mod status;
 pub(super) fn activate(app: &AppHandle, id: &str, menu: bool) -> Result<(), AppError> {
@@ -60,7 +60,7 @@ fn entries() -> Result<BTreeMap<String, Entry>, AppError> {
             continue;
         };
         let id = file.to_lowercase();
-        if !id.ends_with(".exe") || id == "syspulse.exe" {
+        if !id.ends_with(".exe") || crate::is_self_exe(&id) {
             continue;
         }
         let pids: Vec<_> = system
@@ -97,8 +97,8 @@ fn entries() -> Result<BTreeMap<String, Entry>, AppError> {
 
 pub(super) fn list(pins: &[String]) -> Result<Vec<IslandApp>, AppError> {
     let own = IslandApp {
-        id: "syspulse.exe".into(),
-        name: "SysPulse".into(),
+        id: "sysora.exe".into(),
+        name: "Sysora".into(),
         icon: png(include_bytes!("../../../../icons/128x128.png")).unwrap_or_default(),
     };
     let mut apps = entries()?;
@@ -256,8 +256,11 @@ unsafe fn visit_shell_elements(
 }
 
 fn unique_id(entries: &BTreeMap<String, Entry>, name: &str) -> Option<String> {
-    if first_line(name).eq_ignore_ascii_case("SysPulse") {
-        return Some("syspulse.exe".into());
+    if ["Sysora", "SysPulse"]
+        .iter()
+        .any(|title| first_line(name).eq_ignore_ascii_case(title))
+    {
+        return Some("sysora.exe".into());
     }
     let mut matches = entries
         .iter()
@@ -368,9 +371,10 @@ mod tests {
         let mut apps = BTreeMap::from([("app.exe".into(), entry)]);
         assert_eq!(unique_id(&apps, "APP\n42").as_deref(), Some("app.exe"));
         assert_eq!(
-            unique_id(&apps, "SysPulse\nCPU 1%").as_deref(),
-            Some("syspulse.exe")
+            unique_id(&apps, "Sysora\nCPU 1%").as_deref(),
+            Some("sysora.exe")
         );
+        assert_eq!(unique_id(&apps, "SysPulse").as_deref(), Some("sysora.exe"));
         apps.insert(
             "other.exe".into(),
             Entry {

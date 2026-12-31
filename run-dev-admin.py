@@ -58,11 +58,14 @@ def dev_command(pwsh_path: str, target_path: str) -> str:
     target_dir = ps_quote(target_path)
     # 透传当前用户的 PATH（含 node/npm/cargo/rustup 等），避免提权后 Administrator 账户找不到
     current_path = ps_quote(os.path.dirname(pwsh_path) + os.pathsep + os.environ.get("PATH", ""))
+    cache = os.environ.get("SYSORA_CACHE_DIR")
+    cache_override = [f"$env:SYSORA_CACHE_DIR = {ps_quote(cache)}"] if cache else []
     return "; ".join(
         [
             f"$env:Path = {current_path} + ';' + $env:Path",
             f"Set-Location -LiteralPath {project_dir}",
             f"$env:CARGO_TARGET_DIR = {target_dir}",
+            *cache_override,
             "$targetPrefix = $env:CARGO_TARGET_DIR.TrimEnd('\\') + '\\'",
             "$project = (Get-Location).Path",
             (
@@ -78,7 +81,7 @@ def dev_command(pwsh_path: str, target_path: str) -> str:
                 "}"
             ),
             (
-                "Get-Process syspulse -ErrorAction SilentlyContinue | "
+                "Get-Process sysora -ErrorAction SilentlyContinue | "
                 "Where-Object { Test-ProjectProcess $_.Id } | "
                 "Stop-Process -Force -ErrorAction SilentlyContinue "
             ),

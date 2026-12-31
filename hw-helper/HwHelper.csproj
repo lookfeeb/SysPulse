@@ -3,8 +3,12 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net8.0-windows</TargetFramework>
-    <RootNamespace>SysPulse.HwHelper</RootNamespace>
-    <AssemblyName>hw-helper</AssemblyName>
+    <RootNamespace>Sysora.HwHelper</RootNamespace>
+    <AssemblyName>Sysora.HwHelper</AssemblyName>
+    <Product>Sysora</Product>
+    <Company>Sysora</Company>
+    <Description>Sysora Hardware Monitor</Description>
+    <ApplicationIcon>../src-tauri/icons/icon.ico</ApplicationIcon>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>

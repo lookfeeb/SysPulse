@@ -315,6 +315,7 @@ export async function checkCodingTasks() {
   try {
     for (const edge of ["top","left","right"]) {
       await fixture.island(true,edge);
+      await fixture.preferences({islandOptions:{errors:"0"}});
       await fixture.input("toggle");
       click(".tool-coding");
       if (document.querySelector(".coding-task")) throw new Error("Stale coding tasks");
@@ -372,6 +373,128 @@ export async function checkCodingTasks() {
     await fixture.island(false);
   }
   return result;
+}
+
+/** The playing strip should open transport controls even with unread messages. */
+export async function checkMusicHover() {
+  const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+  const strip = document.querySelector<HTMLElement>(".ov-strip")!;
+  const panel = document.querySelector<HTMLElement>(".island-panel")!;
+  const click = (key: string) => panel.querySelector<HTMLButtonElement>(key)!.click();
+  const pointer = (node: Element, type: string) => node.dispatchEvent(new PointerEvent("pointer" + type, { bubbles: type === "over" }));
+  const { playing, mediaAvailable, mediaTitle, mediaCover, canPrevious } = fixture;
+  const results: string[] = [];
+  try {
+    for (const islandStyle of ["adaptive", "classic"]) {
+      for (const edge of ["top", "left", "right"]) {
+        const check = (ok: unknown, why: string) => {
+          if (!ok) throw new Error([islandStyle, edge, why].join(" "));
+        };
+        fixture.playing = fixture.mediaAvailable = fixture.canPrevious = true;
+        fixture.mediaTitle = mediaTitle.repeat(20);
+        fixture.mediaCover = "/brands/codex.svg";
+        await fixture.island(true, edge);
+        await fixture.preferences({ islandStyle, hoverTrends: edge !== "left", hoverApps: edge === "left" });
+        await fixture.notify("保持未读", "windows", "ChatGPT");
+        click(".island-dismiss");
+        await wait(90);
+        check(strip.dataset.activity === "music", "missing activity");
+        pointer(strip, "enter");
+        await wait(250);
+        const player = panel.querySelector<HTMLElement>(".hover-player")!;
+        check(player?.querySelector(".player-cover img") && player.querySelector(".player-text strong")?.textContent === fixture.mediaTitle &&
+          player.querySelector(".player-text span")?.textContent === "演示艺人" && player.querySelector("[data-icon=pause]") &&
+          player.scrollWidth === player.clientWidth && panel.querySelector(".trend-card") &&
+          panel.querySelectorAll(".app-grid .app-pin").length === 2 && panel.querySelectorAll(".hover-unread .inbox-entry").length === 1,
+          "combined music preview");
+        pointer(strip, "leave");
+        await wait(100);
+        pointer(panel, "enter");
+        await wait(300);
+        await fixture.notify("播放中收到消息", "windows", "日历");
+        check(player.isConnected && panel.querySelectorAll(".hover-unread .inbox-entry").length === 2 && strip.dataset.unread === "2", "notification interruption");
+        click(".player-toggle");
+        await wait(320);
+        check(!fixture.playing && !strip.dataset.activity && player.querySelector("[data-icon=play]"), "pause");
+        click(".player-toggle");
+        await wait(320);
+        fixture.mediaTitle = "切换后的曲目";
+        click("[data-icon=next]");
+        await wait(320);
+        check(fixture.playing && player.querySelector(".player-text strong")?.textContent === fixture.mediaTitle &&
+          strip.querySelector(".soundtrack strong")?.textContent === fixture.mediaTitle, "track change");
+        if (islandStyle === "adaptive") {
+          pointer(strip.querySelector(".unread-inbox")!, "enter");
+          await wait(230);
+          check(panel.querySelectorAll(".inbox-entry").length === 2 && !player.isConnected, "inbox");
+          pointer(strip.querySelector("[data-metric]")!, "over");
+          await wait(230);
+          check(panel.querySelector(".hover-player strong")?.textContent === fixture.mediaTitle, "return to music");
+        }
+        if (edge === "right") {
+          await fixture.preferences({ trayPins: Array.from({length: 12}, (_, i) => i + ".exe") });
+          await wait(60);
+          for (let i = 0; i < 100; i++) await fixture.notify("消息 " + i);
+          const grid = panel.querySelector<HTMLElement>(".app-grid")!;
+          const list = panel.querySelector<HTMLElement>(".hover-unread-list")!;
+          check(grid.childElementCount === 12 && grid.scrollHeight > grid.clientHeight &&
+            list.childElementCount === 100 && list.scrollHeight > list.clientHeight &&
+            panel.scrollWidth === panel.clientWidth && panel.offsetHeight < 480, "bounded lists");
+          grid.scrollTop = grid.scrollHeight;
+          check(grid.scrollTop && !list.scrollTop, "independent app scrolling");
+          list.scrollTop = 300;
+          const offset = list.children[5].getBoundingClientRect().top;
+          await fixture.notify("最新消息", "windows", "日历");
+          check(Math.abs(list.children[6].getBoundingClientRect().top - offset) <= 1 &&
+            list.childElementCount === 100 && grid.scrollTop > 0, "reading position");
+          await fixture.preferences({ trayPins: [], privatePreviews: true });
+          check(!panel.querySelector(".app-grid") && panel.querySelector(".hover-player .player-toggle") &&
+            !panel.textContent?.includes("最新消息"), "empty pins and privacy");
+          click(".player-track");
+          await wait(80);
+          check(panel.querySelector(".tools-card .player-time"), "full player");
+          await fixture.input("dismiss");
+        } else if (edge === "left") {
+          fixture.mediaAvailable = false;
+          await wait(1250);
+          check(!player.offsetHeight && panel.querySelector(".trend-card") && panel.querySelector(".app-pin"), "session ended");
+          click(".hover-unread .inbox-read");
+          check(!panel.querySelector(".hover-unread") && strip.dataset.unread === "0", "read in overview");
+          click(".app-pin");
+          await wait(60);
+          check(!panel.childElementCount && fixture.opened.at(-1) === "sysora.exe", "launch from overview");
+        } else {
+          pointer(panel, "leave");
+          await wait(450);
+          check(!panel.childElementCount && strip.dataset.activity === "music", "leave");
+          const reads = fixture.mediaActions.length;
+          await wait(1150);
+          check(fixture.mediaActions.length === reads, "hover timer leaked");
+        }
+        await fixture.island(false);
+        results.push(islandStyle + " " + edge);
+      }
+    }
+    await fixture.island(true, "right");
+    await wait(90);
+    pointer(strip, "enter");
+    await wait(520);
+    if (panel.childElementCount) throw new Error("Classic hover disabled");
+    await fixture.preferences({ hoverTrends: true });
+    pointer(strip, "enter");
+    await wait(250);
+    await fixture.input("drag");
+    if (panel.childElementCount) throw new Error("Drag failed to dismiss player");
+    fixture.playing = false;
+    await wait(1600);
+    pointer(strip, "enter");
+    await wait(520);
+    if (!panel.querySelector(".trend-card")) throw new Error("No monitoring after playback");
+    return results;
+  } finally {
+    Object.assign(fixture, { playing, mediaAvailable, mediaTitle, mediaCover, canPrevious });
+    await fixture.island(false);
+  }
 }
 
 /** Exercise the app-card player with simulated Windows media sessions. */
@@ -707,11 +830,11 @@ export async function checkIslandPanel() {
   const icons = [...panel.querySelectorAll<HTMLImageElement>(".app-pin img")];
   await Promise.all(icons.map(img => img.decode()));
   await wait();
-  const tiles = icons.map(img => img.parentElement!);
+  const tiles = icons.map(img => img.closest<HTMLElement>(".app-pin")!);
   verify(icons.length === 3 && icons.slice(0, 2).every(img => img.width >= 34 && !img.draggable) &&
     tiles.every(tile => !tile.title && !tile.textContent && !!tile.getAttribute("aria-label")), "Icon-only tray layout");
   verify(tiles[0].classList.contains("light-tile") && !tiles[1].classList.contains("light-tile") &&
-    getComputedStyle(tiles[0]).backgroundColor !== getComputedStyle(tiles[1]).backgroundColor, "Tray contrast");
+    getComputedStyle(icons[0].parentElement!).backgroundColor !== getComputedStyle(icons[1].parentElement!).backgroundColor, "Tray contrast");
   verify(icons[2].getBoundingClientRect().width * devicePixelRatio <= 20.1 &&
     tiles[2].getBoundingClientRect().width === tiles[0].getBoundingClientRect().width, "Upscaled small icon or resized drag target");
   verify(tiles.every(tile => tile.offsetTop === tiles[0].offsetTop), "Three pins should fit on one row");
@@ -789,9 +912,9 @@ export async function checkIslandPanel() {
   verify(expanded() && !!panel.querySelector(".drop-result")?.textContent?.includes("已退出") &&
     !panel.querySelector('[data-pin="dark.exe"], .pin-letter'), "Exited pin still visible");
   fixture.openError = "";
-  click('[data-pin="syspulse.exe"]');
+  click('[data-pin="sysora.exe"]');
   await wait();
-  verify(!expanded() && fixture.opened.at(-1) === "syspulse.exe", "Activation failed");
+  verify(!expanded() && fixture.opened.at(-1) === "sysora.exe", "Activation failed");
   await fixture.notify("本轮回复已完成");
   await fixture.notify("<img src=x>", "windows");
   await fixture.notify("<img src=x>", "windows");
@@ -1122,7 +1245,7 @@ export async function checkNoticePreferences() {
     verify(!panel.children.length, "Pending queue not dropped");
     await fixture.notify("勿扰消息", "coding");
     verify(!panel.children.length, "Quiet mode banner shown");
-    await fixture.notify("通知预览", "preview", "SysPulse");
+    await fixture.notify("通知预览", "preview", "Sysora");
     verify(find(".notice-open")?.textContent?.includes("通知预览"), "Manual preview suppressed");
     await click(".island-dismiss");
     await fixture.input("toggle");
@@ -1337,7 +1460,7 @@ async function checkUnreadInbox(edge: string) {
     target.dispatchEvent(new PointerEvent("pointer" + type, { bubbles: type !== "enter", screenX: x, button: 0 }));
   const dismiss = () => panel.querySelector<HTMLButtonElement>(".island-dismiss")!.click();
   await fixture.island(true, edge);
-  await fixture.preferences({islandStyle:"adaptive", privatePreviews:true});
+  await fixture.preferences({islandStyle:"adaptive", privatePreviews:true,islandOptions:{groups:"0"}});
   const empty = strip.querySelector<HTMLElement>(".compact-strip")!;
   const original = [empty.offsetWidth, empty.offsetHeight].join();
   await fixture.notify("机密标题", "windows", "测试", "机密正文");
@@ -1430,7 +1553,8 @@ export async function checkCompactStyles() {
       check(up.textContent === "0 B/s" && down.textContent === "1024.00 MB/s" &&
         [up, down].every(el => el.scrollWidth <= el.clientWidth + 1), edge + " speed update or overflow");
       check(fixture.sizes.at(-1)?.side?.[3] === (top ? 6 : 12) && panel.clientWidth === panel.scrollWidth, "Panel geometry");
-      if (top) check(rows.every(r => r.offsetTop === rows[0].offsetTop) && panel.offsetHeight <= 100, "Oversized notch");
+      check(panel.querySelectorAll(".app-pin").length === 2 && !panel.querySelector(".hover-unread"), "overview apps");
+      if (top) check(rows.every(r => r.offsetTop === rows[0].offsetTop) && panel.offsetHeight <= 150, "Oversized notch");
       check(panel.querySelector(".island-dismiss svg")!.getBoundingClientRect().height <= 16, "Oversized close glyph");
       window.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape"}));
       await fixture.notify("隐藏标题", "windows", "日历", "隐藏正文");
@@ -1443,23 +1567,27 @@ export async function checkCompactStyles() {
         await wait(350);
       };
       await hover();
-      check(panel.querySelector(".hover-notice")?.textContent?.includes("2 条未读") &&
+      check(panel.querySelector(".hover-unread")?.textContent?.includes("2 条未读") &&
         !panel.textContent?.includes("隐藏") && !panel.textContent?.includes("第二条"), "Hover privacy");
       await fixture.preferences({privatePreviews:false});
-      check(panel.textContent?.includes("第二条") && panel.textContent.includes("隐藏正文") &&
-        !panel.textContent.includes("隐藏标题"), "Latest unread missing");
+      const unread = panel.querySelectorAll(".hover-unread .inbox-entry");
+      check(unread[0]?.textContent?.includes("第二条") && unread[0]?.textContent?.includes("隐藏正文") &&
+        unread[1]?.textContent?.includes("隐藏标题"), "Unread list order");
       strip.dispatchEvent(new PointerEvent("pointerleave"));
       await wait(410);
       check(!panel.childElementCount && strip.dataset.unread === "2", "Hover marked read");
       await hover();
       await fixture.notify("更新预览", "windows", "邮件", "新消息");
-      check(panel.querySelector(".hover-notice")?.textContent?.includes("更新预览") &&
+      check(panel.querySelector(".hover-unread")?.textContent?.includes("更新预览") &&
         panel.querySelector(".trend-card") && strip.dataset.unread === "3", "Live hover notice missing");
       await fixture.preferences({mutedSources:["windows:邮件"]});
       check(!panel.textContent?.includes("更新预览") && panel.textContent?.includes("第二条") &&
         strip.dataset.unread === "2", "Muted source stayed visible");
-      click(".hover-notice");
-      check(strip.dataset.unread === "0" && panel.textContent?.includes("隐藏正文"), "History missing");
+      click(".hover-unread .inbox-entry");
+      check(strip.dataset.unread === "1" && panel.textContent?.includes("隐藏正文"), "History or single read missing");
+      click(".history-back");
+      click(".open-history");
+      check(strip.dataset.unread === "0", "All history did not mark read");
       await fixture.input("dismiss");
       await fixture.preferences({privatePreviews:true});
       await fixture.notify("第三条", "windows", "日历");
@@ -1474,7 +1602,7 @@ export async function checkCompactStyles() {
       check(panel.querySelectorAll(".island-tools button[aria-label][title] svg").length === 3 &&
         !panel.querySelector(".island-tools")?.textContent, "Tool icons or labels missing");
       const pin = panel.querySelector<HTMLElement>(".app-pin")!;
-      if (!top) check([...panel.querySelectorAll(".app-pin")].every(el =>
+      if (!top) check([...panel.querySelectorAll(".app-pin .pin-art")].every(el =>
         getComputedStyle(el).backgroundColor === "rgba(0, 0, 0, 0)" && getComputedStyle(el).boxShadow === "none"),
         "Dock added a second tile behind an app");
       pin.dispatchEvent(new MouseEvent("contextmenu", {bubbles:true, cancelable:true}));
@@ -1504,4 +1632,229 @@ export async function checkCompactStyles() {
     await fixture.island(false);
   }
   return "top/left/right, combined speeds, unread, privacy, pins, classic, taskbar";
+}
+
+/** With a simulated player, verify priority, stable hit areas and reduced motion. */
+export async function checkIslandActivity() {
+  const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+  const strip = document.querySelector<HTMLElement>(".ov-strip")!;
+  const activity = strip.querySelector<HTMLElement>(".strip-activity")!;
+  const panel = document.querySelector<HTMLElement>(".island-panel")!;
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const { mediaTitle, mediaCover, playing } = fixture;
+  const results = [];
+  try {
+    for (const islandStyle of ["classic", "adaptive"]) {
+      for (const edge of ["top", "left", "right"]) {
+        const check = (ok: unknown, why: string) => {
+          if (!ok) throw new Error([islandStyle, edge, why].join(" "));
+        };
+        fixture.playing = true;
+        fixture.mediaTitle = mediaTitle.repeat(20);
+        fixture.mediaCover = "/brands/codex.svg";
+        await fixture.island(true, edge, 5000, ["dark.exe", "light.exe", "solid.exe"]);
+        await fixture.preferences({ islandStyle });
+        await wait(240);
+        check(strip.dataset.activity === "music" && activity.querySelector("strong")?.textContent === fixture.mediaTitle &&
+          activity.querySelector("img") && activity.scrollWidth <= activity.clientWidth + 1 &&
+          activity.scrollHeight <= activity.clientHeight + 1, "music layout");
+        const size = fixture.sizes.at(-1);
+        await fixture.preferences({islandOptions:{errors:"0"}});
+        await fixture.tasks();
+        await wait(80);
+        check(activity.hasAttribute("data-waiting") && strip.dataset.activity==="dual" && activity.querySelector(".compiler strong")?.textContent === "Claude Code" &&
+          activity.querySelector("time")?.textContent === "待确认", "waiting priority");
+        await fixture.tasks("running","done");
+        await wait(80);
+        check(strip.dataset.activity === "dual" && activity.querySelector(".compiler strong")?.textContent === "Codex · 运行中" &&
+          activity.querySelector("time")?.textContent?.startsWith("1:3"), "coding priority");
+        await fixture.tasks("done","done");
+        await wait(80);
+        check(strip.dataset.activity === "music" && fixture.sizes.at(-1)?.width===size?.width && fixture.sizes.at(-1)?.height===size?.height, "restore dimensions");
+        await fixture.input("toggle");
+        await wait(50);
+        check(!strip.dataset.activity && (panel.getAnimations().length > 0) === !reduced, "panel motion");
+        await wait(340);
+        const pins = [...panel.querySelectorAll<HTMLElement>(".app-pin")];
+        const rect = pins[1].getBoundingClientRect();
+        const grid = panel.querySelector<HTMLElement>(".app-grid")!;
+        pins[1].dispatchEvent(new PointerEvent("pointermove", {
+          clientX: rect.x + rect.width / 2, clientY: rect.y + rect.height / 2, bubbles: true,
+        }));
+        await wait(240);
+        const width = (pin: HTMLElement) => pin.querySelector(".pin-art")!.getBoundingClientRect().width;
+        check(reduced ? width(pins[1]) === rect.width :
+          width(pins[1]) > width(pins[0]) && width(pins[0]) > rect.width, "distance zoom");
+        check(pins[1].getBoundingClientRect().width === rect.width &&
+          grid.getBoundingClientRect().top <= pins[1].querySelector(".pin-art")!.getBoundingClientRect().top,
+          "fixed hit area and unclipped artwork");
+        grid.dispatchEvent(new PointerEvent("pointerleave"));
+        await wait(200);
+        check(width(pins[1]) === rect.width, "zoom reset");
+        await fixture.island(false);
+        check(!strip.dataset.activity && !activity.textContent, "taskbar cleanup");
+        results.push(islandStyle + " " + edge);
+      }
+    }
+    await fixture.island(true, "top");
+    await fixture.preferences({islandOptions:{errors:"0"}});
+    await fixture.tasks();
+    await fixture.preferences({ codingNotifications: false });
+    await wait(80);
+    if (strip.dataset.activity !== "music") throw new Error("Coding preference ignored");
+    fixture.playing = false;
+    await wait(1550);
+    if (strip.dataset.activity) throw new Error("Paused session masked metrics");
+    return results;
+  } finally {
+    Object.assign(fixture, { playing, mediaTitle, mediaCover });
+    await fixture.island(false);
+  }
+}
+
+export async function checkCodexReplies() {
+  const panel = document.querySelector<HTMLElement>(".island-panel")!;
+  const click = (key: string) => panel.querySelector<HTMLButtonElement>(key)!.click();
+  const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+  const results: string[] = [];
+  try {
+    for (const islandStyle of ["adaptive", "classic"]) {
+      for (const edge of ["top", "left", "right"]) {
+        await fixture.island(true, edge);
+        await fixture.preferences({ islandStyle, windowsNotifications: false });
+        await fixture.codingNotice("**第一轮回复**，已完成检查。");
+        await fixture.codingNotice("第二轮回复，修复了 [通知列表](C:/demo/project)。\n" + "长消息".repeat(55) + "结尾");
+        if (!panel.querySelector(".notice-open .reply-excerpt")?.textContent?.startsWith("第二轮回复") ||
+            !panel.querySelector(".notice-count")?.textContent?.startsWith("2 条")) throw new Error("Missing banner excerpt");
+        click(".island-dismiss");
+        if (islandStyle === "adaptive") {
+          document.querySelector(".ov-strip")!.dispatchEvent(new PointerEvent("pointerenter"));
+          await wait(340);
+          if (!panel.querySelector(".hover-unread .reply-excerpt")?.textContent?.startsWith("第二轮回复")) throw new Error("Hover excerpt");
+          await fixture.preferences({ privatePreviews: true });
+          if (panel.textContent?.includes("第二轮回复")) throw new Error("Private hover");
+          await fixture.preferences({ privatePreviews: false });
+          click(".hover-unread .inbox-entry");
+          if (!panel.querySelector(".detailed .reply-excerpt")?.textContent?.endsWith("结尾")) throw new Error("Hover detail");
+          await fixture.input("dismiss");
+        }
+        await fixture.input("toggle");
+        await wait(390);
+        const recent = panel.querySelectorAll<HTMLElement>(".recent-open .reply-excerpt");
+        if (recent.length !== 2 || !recent[0].innerText.startsWith("第二轮回复，修复了 通知列表") ||
+            !recent[1].innerText.startsWith("第一轮回复") || panel.innerText.includes("本轮回复已完成") ||
+            recent[0].clientHeight > 31 || recent[0].clientHeight < 14) throw new Error("Missing excerpts " + edge);
+        click(".recent-open");
+        const list = panel.querySelector<HTMLElement>(".recent-list")!;
+        if (!panel.querySelector(".detailed .reply-excerpt")?.textContent?.endsWith("结尾") ||
+            !panel.querySelector(".detailed .notice-launch") || list.scrollWidth > list.clientWidth) {
+          throw new Error("Reply detail or link missing " + edge);
+        }
+        click(".history-back");
+        await fixture.preferences({ privatePreviews: true });
+        if (panel.textContent?.includes("回复，") || panel.querySelector(".reply-excerpt")) throw new Error("Private recent");
+        click(".open-history");
+        if (panel.querySelectorAll(".reply-excerpt").length !== 2) throw new Error("Missing private history");
+        await fixture.input("dismiss");
+        await fixture.codingNotice("私密摘录");
+        if (panel.textContent?.includes("私密摘录")) throw new Error("Private banner");
+        click(".island-dismiss");
+        await fixture.input("toggle");
+        await fixture.preferences({ privatePreviews: false });
+        await fixture.codingNotice();
+        if (!panel.querySelector(".recent-open")?.textContent?.includes("未提供回复正文")) throw new Error("Missing fallback");
+        await fixture.island(false);
+
+        await fixture.island(true, edge);
+        await fixture.preferences({ islandStyle });
+        const toast = () => fixture.notify("会话标题", "windows", "ChatGPT", "系统简讯");
+        if (edge === "left") await toast();
+        await fixture.codingNotice("**配对后的正文**");
+        if (edge === "top") await toast();
+        if (!panel.querySelector(".notice-open .reply-excerpt")?.textContent?.includes("配对后的正文")) throw new Error("Merged banner");
+        click(".notice-open");
+        if (edge === "right") await toast();
+        if (panel.querySelectorAll(".notice-row").length !== 1 ||
+            !panel.querySelector(".detailed")?.textContent?.includes("会话标题") ||
+            !panel.querySelector(".detailed .reply-excerpt")?.textContent?.includes("配对后的正文")) throw new Error("Merged detail");
+        click(".history-back");
+        await fixture.preferences({ privatePreviews: true });
+        if (/会话标题|配对后的正文|系统简讯/.test(panel.textContent ?? "")) throw new Error("Merged privacy");
+        await fixture.preferences({ privatePreviews: false, codingNotifications: false });
+        if (!panel.textContent?.includes("系统简讯") || panel.textContent.includes("配对后的正文")) throw new Error("Retained excerpt");
+        await fixture.island(false);
+        results.push(islandStyle + " " + edge);
+      }
+    }
+    return results;
+  } finally {
+    await fixture.island(false);
+  }
+}
+
+export async function checkIslandEnhancements() {
+  const wait = (ms:number) => new Promise(resolve=>setTimeout(resolve,ms));
+  const strip = document.querySelector<HTMLElement>(".ov-strip")!;
+  const panel = document.querySelector<HTMLElement>(".island-panel")!;
+  const enter = () => strip.dispatchEvent(new PointerEvent("pointerenter"));
+  const click = (key:string) => panel.querySelector<HTMLButtonElement>(key)!.click();
+  const {playing, mediaCover, canSeek} = fixture;
+  try {
+    for (const edge of ["top","left","right"]) {
+      const check = (condition:unknown, message:string) => {
+        if (!condition) throw new Error(edge + " " + message);
+      };
+      fixture.playing = fixture.canSeek = true;
+      fixture.mediaCover = "/app-icon.png";
+      fixture.previews.length = fixture.seeks.length = 0;
+      await fixture.island(true,edge);
+      const order = ["coding","music","apps","unread"];
+      await fixture.preferences({islandStyle:"adaptive",musicSpectrum:true,dockPreview:true,overviewSections:order,islandOptions:{errors:"0"}});
+      await fixture.tasks();
+      enter();
+      await wait(590);
+      await fixture.notify("未读提醒","windows","系统");
+      const sections = [...panel.querySelectorAll<HTMLElement>("[data-section]")].map(node=>node.dataset.section);
+      check(order.join()===sections.join() && !panel.querySelector(".trend-card"),"order");
+      check(panel.scrollWidth===panel.clientWidth && panel.querySelector(".summary-open")?.textContent?.includes("等待确认"),"summary");
+      const player = panel.querySelector<HTMLElement>(".mini-player")!;
+      check(player.style.getPropertyValue("--art-color"),"cover tint");
+      check(!!player.querySelector(".player-spectrum.live")!==matchMedia("(prefers-reduced-motion: reduce)").matches,"spectrum");
+      const seek = player.querySelector<HTMLInputElement>(".player-time input")!;
+      seek.value = "110.5";
+      seek.dispatchEvent(new Event("input"));
+      await wait(1150);
+      check(seek.value==="110.5" && fixture.seeks.length===0,"drag without commit");
+      fixture.canSeek=false;
+      seek.dispatchEvent(new Event("change"));
+      await wait(350);
+      check(fixture.seeks.join()==="110.5" && seek.disabled,"seek and read only");
+      const pin = panel.querySelector<HTMLElement>('[data-pin="dark.exe"]')!;
+      const hover = () => pin.dispatchEvent(new PointerEvent("pointerover",{bubbles:true}));
+      hover();
+      await wait(500);
+      check(fixture.previews.at(-1)==="dark.exe" && panel.querySelectorAll(".dock-peek div button").length===2
+        && panel.querySelector(".dock-peek")?.textContent?.includes("文档窗口"),"multiple previews");
+      pin.dispatchEvent(new PointerEvent("pointerout",{bubbles:true}));
+      await wait(50);
+      check(fixture.previews.at(-1)==="" && !panel.querySelector(".dock-peek"),"preview release");
+      await fixture.preferences({privatePreviews:true});
+      hover();
+      await wait(500);
+      check(fixture.previews.length===2 && panel.querySelector<HTMLDivElement>(".dock-peek div")?.hidden,"privacy");
+      click(".summary-next");
+      check(panel.querySelector(".summary-open")?.textContent?.includes("Codex"),"switch task");
+      click(".summary-open");
+      await wait(80);
+      check(fixture.codingLinks.at(-1)==="task-110001","jump to session");
+      await fixture.input("toggle");
+      click(".tool-coding");
+      click(".coding-tabs button:nth-child(2)");
+      check(panel.querySelectorAll(".coding-task[data-state=waiting]").length===1 && panel.querySelectorAll(".coding-task").length===1,"waiting filter");
+      await fixture.island(false);
+    }
+  } finally {
+    Object.assign(fixture,{playing,mediaCover,canSeek});
+    await fixture.island(false);
+  }
 }

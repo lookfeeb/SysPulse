@@ -23,7 +23,7 @@ pub(super) async fn register_client_with_cancel(
     cancelled: Option<&AtomicBool>,
 ) -> Result<String, String> {
     let body = serde_json::json!({
-        "client_name": "SysPulse MCP",
+        "client_name": "Sysora MCP",
         "redirect_uris": [redirect_uri],
         "grant_types": ["authorization_code", "refresh_token"],
         "response_types": ["code"],

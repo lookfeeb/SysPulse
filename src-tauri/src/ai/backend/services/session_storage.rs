@@ -866,7 +866,7 @@ mod session_storage_tests {
     #[test]
     fn export_streams_to_atomic_json_and_markdown_files() {
         let dir =
-            std::env::temp_dir().join(format!("syspulse-session-export-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("sysora-session-export-{}", uuid::Uuid::new_v4()));
         let base = dir.join("sessions");
         let workspace = base.join("workspace");
         fs::create_dir_all(&workspace).unwrap();

@@ -267,7 +267,7 @@ mod tests {
                 CreateWindowExW(
                     ex,
                     w!("STATIC"),
-                    w!("SysPulse menu test"),
+                    w!("Sysora menu test"),
                     WS_POPUP | WS_VISIBLE,
                     -30000,
                     -30000,
@@ -343,6 +343,7 @@ mod tests {
 
     #[test]
     fn ignores_existing_windows_and_consumes_the_click_once() {
+        let _desktop = crate::windows_api::taskbar::WINDOW_TEST_LOCK.lock();
         unsafe {
             let island = Fixture::new(true);
             DESKTOP.set(island.0 .0 as isize);
@@ -369,6 +370,7 @@ mod tests {
 
     #[test]
     fn menu_survives_shell_reorder_and_resize_then_island_recovers() {
+        let _desktop = crate::windows_api::taskbar::WINDOW_TEST_LOCK.lock();
         unsafe {
             for topmost in [true, false] {
                 let popup = Fixture::new(topmost);

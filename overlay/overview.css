@@ -1,0 +1,97 @@
+/* Keep the player stationary while the application and unread lists scroll independently. */
+body.vertical.expanded #root .island-panel[data-view=overview] { width: 304px; }
+.island-panel[data-view=overview] {
+  --divider: 1px solid color-mix(in srgb, var(--muted) 22%, transparent);
+  border-radius: 20px;
+  background: var(--glass);
+  box-shadow: var(--edge);
+  color: var(--ink);
+}
+.hover-player:has(.mini-player[hidden]),
+[data-view=overview] .app-grid:not(:has(.app-pin)),
+[data-view=overview]:has(.mini-player:not([hidden])) .trend-card header { display: none; }
+.hover-player { border-bottom: var(--divider); }
+.vertical.compact [data-view=overview] .trend-card { padding: 6px 10px; }
+.vertical.compact [data-view=overview] .trend-card [data-metric] {
+  height: 39px;
+  grid-template-columns: 25px 36px minmax(0, 1fr) auto;
+  border-radius: 11px;
+  font-size: 12px;
+}
+.vertical.compact [data-view=overview] .trend-card [data-metric]::before,
+.vertical.compact [data-view=overview] .trend-card [data-metric]::after {
+  width: 25px;
+  height: 25px;
+  border-radius: 8px;
+}
+.vertical.compact [data-view=overview] .trend-card [data-direction] { line-height: 16px; }
+.vertical.compact [data-view=overview] .trend-card [data-metric=down] { grid-template-rows: repeat(2, 17px); }
+body:not(.compact) [data-view=overview] .trend-card {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 14px;
+  padding: 10px 16px;
+  border-radius: 0;
+  box-shadow: none;
+  background: none;
+  color: var(--ink);
+}
+body:not(.compact) [data-view=overview] .trend-card div svg { height: 19px; margin-top: 1px; }
+body:not(.compact) [data-view=overview] .trend-card div span { color: var(--muted); }
+#root [data-view=overview] .app-grid {
+  margin: 0 10px;
+  padding: 9px 4px;
+  grid-template-columns: repeat(auto-fit, 36px);
+  grid-auto-rows: 36px;
+  gap: 12px 10px;
+  max-height: 36px;
+  box-sizing: content-box;
+  border-top: var(--divider);
+}
+#root [data-view=overview] .app-pin { width: 36px; height: 36px; }
+.hover-unread { margin: 0 10px; border-top: var(--divider); padding: 4px 0 8px; }
+.hover-unread .inbox-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 6px;
+  font-size: 12px;
+}
+.hover-unread .open-history { font-weight: 600; }
+.hover-unread .inbox-read { color: var(--accent); min-height: 28px; }
+.hover-unread .inbox-heading button:hover { text-decoration: underline; }
+.hover-unread-list {
+  max-height: 120px;
+  overflow: auto;
+  overflow-anchor: none;
+  scrollbar-width: none;
+  overscroll-behavior: contain;
+  scroll-snap-type: y proximity;
+}
+.island-panel .hover-unread .inbox-entry {
+  display: block;
+  width: 100%;
+  height: 60px;
+  padding: 4px 6px;
+  border-radius: 12px;
+  scroll-snap-align: start;
+}
+.hover-unread .inbox-entry:hover { background: var(--hover); }
+.hover-unread .inbox-entry .notice-copy { line-height: 15px; }
+.hover-unread .notice-row { gap: 10px; }
+.hover-unread .notice-meta span { min-width: 0; }
+
+.overview-empty { color:var(--muted); font-size:12px; padding:14px; text-align:center; }
+[data-view=overview]:has(.mini-player:not([hidden]),.trend-card,.app-pin,.hover-unread,.task-summary:not([hidden])) .overview-empty { display:none; }
+.dock-peek {
+  position:absolute; z-index:20; transform:translateX(-50%); pointer-events:none;
+  padding:4px 6px; max-width:146px; box-sizing:border-box; text-align:center;
+  border-radius:11px; background:#191c25f5;
+  color:#fff; box-shadow:0 4px 14px #0002; font:600 11px/16px "Segoe UI","Microsoft YaHei UI",sans-serif;
+}
+.dock-peek span { display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.dock-peek div { width:134px; background:#161923; border-radius:6px; margin-bottom:3px; }
+@media (prefers-reduced-motion: no-preference) {
+  .dock-peek { animation:dock-fade .15s ease-out; }
+  @keyframes dock-fade { from { opacity:0; } }
+  .app-pin:active .pin-art { scale:.91; }
+}

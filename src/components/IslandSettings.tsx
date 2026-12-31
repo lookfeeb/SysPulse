@@ -1,19 +1,27 @@
+import "./IslandSettings.css";
+import { enabled, features, type Feature } from "@/utils/islandOptions";
 import { islandStyle } from "@/utils/islandAppearance";
-import { App, Button, Segmented, Select, Switch, Tabs } from "antd";
+import { App, Button, Input, Segmented, Select, Switch, Tabs } from "antd";
 import { isQuiet, quietEnd, quietOptions, timedQuiet, watchQuietEnd } from "@/utils/islandTiming";
 import {
-  AppstoreFilled, ExportOutlined, BellFilled, CodeOutlined, MoonFilled,
-  PlayCircleFilled, RollbackOutlined, CheckCircleFilled, InfoCircleOutlined, SafetyOutlined,
+  AppstoreFilled, AppstoreOutlined, BellFilled, BellOutlined, CodeOutlined,
+  CustomerServiceOutlined, DesktopOutlined, ExportOutlined, MoonFilled,
+  ProfileOutlined, RollbackOutlined, SettingOutlined, SkinOutlined, SwitcherOutlined, ThunderboltOutlined,
+  PlayCircleFilled, CheckCircleFilled, InfoCircleOutlined, SafetyOutlined,
 } from "@ant-design/icons";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { commands, type IslandApp, type OverlayConfig, type TakeoverStatus } from "@/bindings";
 import { IslandPins } from "./IslandPins";
 import { IslandControls } from "./IslandControls";
-
-import { IslandScenes } from "./IslandScenes";
-import { changeDuration, durations } from "@/utils/islandScenes";
+import { IslandDisplaySettings } from "./IslandDisplay";
+import { changeDuration, durations } from "@/utils/islandSettings";
 
 const MAX_PINS = 12;
+const symbols: Partial<Record<Feature, ReactNode>> = {
+  dynamic: <SwitcherOutlined />, glass: <SkinOutlined />, music: <CustomerServiceOutlined />,
+  phase: <ProfileOutlined />, dots: <AppstoreOutlined />, copy: <DesktopOutlined />,
+  groups: <BellOutlined />, eco: <ThunderboltOutlined />,
+};
 
 interface Props {
   config: OverlayConfig;
@@ -56,7 +64,7 @@ export function IslandSettings({ config, save, saving, children }: Props) {
   const { message } = App.useApp();
   const [tab, setTab] = useState("general");
   const notifications = tab === "notifications";
-  const managing = notifications || tab === "apps";
+  const managing = notifications || tab === "apps" || tab === "ai";
   const [visible, setVisible] = useState(!document.hidden);
   useEffect(() => {
     const sync = () => setVisible(!document.hidden);
@@ -136,7 +144,7 @@ export function IslandSettings({ config, save, saving, children }: Props) {
   const settings = (notifications: boolean) =>
     void commands.islandSystemSettings(notifications).catch(() => message.error("打开系统设置失败"));
 
-  const managed = config.trayPins.filter(id => id !== "syspulse.exe" && !config.keepTrayIcons.includes(id));
+  const managed = config.trayPins.filter(id => id !== "sysora.exe" && !config.keepTrayIcons.includes(id));
   const unconfirmed = managed.filter(id => !status?.folded.includes(id));
   const foldedOnly = managed.filter(id => status?.folded.includes(id) && !status.hidden.includes(id));
   const locked = saving || checking;
@@ -144,6 +152,41 @@ export function IslandSettings({ config, save, saving, children }: Props) {
   const hiddenCount = managed.filter(id => status?.hidden.includes(id)).length;
   const edge = { top: "顶部", left: "左侧", right: "右侧" }[config.anchor?.edge ?? "top"];
   const controls = { config, disabled: locked, update: (changes: Partial<OverlayConfig>) => void update(changes) };
+  function advanced(title:string,keys:Feature[],hint:string,extra?:ReactNode,defaults?:Partial<OverlayConfig>){
+    const options=config.islandOptions??{};
+    return <div className="island-group island-advanced">
+      <span className="island-symbol" aria-hidden>{symbols[keys[0]] ?? <SettingOutlined />}</span>
+      <div className="island-row"><strong>{title}</strong>
+        <Button size="small" type="link" icon={<RollbackOutlined />} disabled={locked} onClick={()=>{
+          const restored={...options};
+          for(const key of keys) restored[key]=enabled(undefined,key)?"1":"0";
+          if(keys.includes("glass"))restored.theme="auto";
+          if(keys.includes("smart")) {
+            restored.exceptions="";
+            for(const key of Object.keys(restored))if(key.startsWith("priority."))restored[key]="";
+          }
+          void update({...defaults,islandOptions:restored});
+        }}>恢复本组默认</Button></div>
+      <div className="overlay-hint">{hint}</div>
+      {extra}
+      <div className="island-switches">
+        {keys.map(key => {
+          const checked = enabled(config, key);
+          const initial = enabled(undefined, key);
+          return <div className="island-row" key={key}>
+            <span>{features[key]}
+              {checked !== initial &&
+                <Button size="small" type="link" disabled={locked} aria-label={"恢复默认 · " + features[key]}
+                  onClick={() => option(key, initial ? "1" : "0")}>恢复默认</Button>}
+            </span>
+            <Switch aria-label={features[key]} checked={checked} disabled={locked}
+              onChange={value => option(key, value ? "1" : "0")} />
+          </div>;
+        })}
+      </div>
+    </div>;
+  }
+  const option=(key:string,value:string)=>void update({islandOptions:{...config.islandOptions,[key]:value}});
   const appsPage = (
     <div className="island-group">
       <span className="island-symbol apps" aria-hidden><AppstoreFilled /></span>
@@ -180,6 +223,25 @@ export function IslandSettings({ config, save, saving, children }: Props) {
         onRefresh={() => setRefresh(n => n + 1)} />}
     </div>
   );
+  const codingPage = (
+      <div className="island-group">
+        <span className="island-symbol coding" aria-hidden><CodeOutlined /></span>
+        <div className="island-row">
+          <strong>编程完成提醒</strong>
+          <Switch aria-label="编程完成提醒" checked={config.codingNotifications} disabled={locked}
+            onChange={enabled => void update(enabled ? { codingNotifications: true } : { codingNotifications: false, codingHooks: false })} />
+        </div>
+        <div className="overlay-hint">读取 Codex、Claude Code、Gemini CLI 和 Antigravity 的本地完成事件。Codex 通知包含最终回复摘录，关闭后清空记录。</div>
+        {config.codingNotifications && (
+          <DetailSwitch label="原生完成回调" checked={config.codingHooks} disabled={locked}
+            hint="保留已有通知命令。Codex 若已有 notify，请在 /hooks 中审核 Stop 回调。部分客户端需重启。"
+            result={status && (status.hooks.length
+              ? <ResultText>已配置 {status.hooks.join("、")}</ResultText>
+              : <span className="overlay-hint">未配置回调</span>)}
+            onChange={codingHooks => void update({ codingHooks })} />
+        )}
+      </div>
+  );
   const notificationPage = (
     <>
       <div className="island-group">
@@ -192,7 +254,7 @@ export function IslandSettings({ config, save, saving, children }: Props) {
               loading={checking} onChange={value => void toggleWindows(value)} />
           </div>
         </div>
-        <div className="overlay-hint">仅在内存中保留最近 100 条，可从详情打开匹配的固定应用。</div>
+          <div className="overlay-hint">最近 100 条保存在内存中。手动设置的稍后提醒会在本机加密保存。可从详情打开匹配的来源应用。</div>
         {access === false && <div className="island-warning">请检查 Windows 通知访问权限后重试。</div>}
         {config.windowsNotifications && (
           <DetailSwitch label="接管通知横幅" checked={config.manageBanners}
@@ -205,23 +267,6 @@ export function IslandSettings({ config, save, saving, children }: Props) {
         )}
       </div>
 
-      <div className="island-group">
-        <span className="island-symbol coding" aria-hidden><CodeOutlined /></span>
-        <div className="island-row">
-          <strong>编程完成提醒</strong>
-          <Switch aria-label="编程完成提醒" checked={config.codingNotifications} disabled={locked}
-            onChange={enabled => void update(enabled ? { codingNotifications: true } : { codingNotifications: false, codingHooks: false })} />
-        </div>
-        <div className="overlay-hint">读取 Codex、Claude Code、Gemini CLI 和 Antigravity 的本地完成事件。关闭后清空记录。</div>
-        {config.codingNotifications && (
-          <DetailSwitch label="原生完成回调" checked={config.codingHooks} disabled={locked}
-            hint="保留已有通知命令。Codex 若已有 notify，请在 /hooks 中审核 Stop 回调。部分客户端需重启。"
-            result={status && (status.hooks.length
-              ? <ResultText>已配置 {status.hooks.join("、")}</ResultText>
-              : <span className="overlay-hint">未配置回调</span>)}
-            onChange={codingHooks => void update({ codingHooks })} />
-        )}
-      </div>
       <div className="island-group">
         <span className="island-symbol quiet" aria-hidden><MoonFilled /></span>
         <div className="island-row">
@@ -265,7 +310,7 @@ export function IslandSettings({ config, save, saving, children }: Props) {
             </div>)}
         </details>
         <DetailSwitch label="隐藏消息预览" checked={config.privatePreviews} disabled={locked}
-          hint="横幅、悬停预览和最近通知会隐藏 Windows 消息的标题和正文。进入通知中心后可查看。"
+          hint="横幅、悬停预览和最近通知会隐藏 Windows 消息内容和 Codex 回复摘录。进入通知中心后可查看。"
           onChange={privatePreviews => void update({ privatePreviews })} />
         <details className="island-muted">
           <summary>已静音来源（{config.mutedSources.length}）</summary>
@@ -284,35 +329,64 @@ export function IslandSettings({ config, save, saving, children }: Props) {
     </>
   );
   return (
-    <section className="overlay-settings island-settings" aria-labelledby="island-title">
+    <section className="overlay-settings island-settings" aria-labelledby="island-title" data-section={tab}>
       <header className="overlay-heading">
-        <h3 id="island-title">
-          <svg className="island-mark" viewBox="0 0 40 20" aria-hidden="true">
-            <rect width="40" height="20" rx="10" fill="#172539" />
-            <circle cx="9" cy="10" r="2.5" fill="#54ebc7" />
-            <path d="M17 10h3l2-4 3 8 2-6 2 2h4" stroke="#b3e6ff" strokeWidth="1.6"
-              strokeLinecap="round" strokeLinejoin="round" fill="none" />
+        <div className="island-scenery" aria-hidden="true">
+          <svg viewBox="0 0 500 82" preserveAspectRatio="none">
+            <circle cx="315" cy="38" r="23" fill="#fff" opacity=".78"/>
+            <path fill="#d7dcff" d="M0 82 134 49 165 57 211 35 234 40 267 23 339 53 401 27 500 56V82Z"/>
+            <path fill="#afcaff" d="M0 75Q92 25 185 57T359 49T500 42V82H0Z"/>
+            <path fill="#80b6fb" d="M0 82Q65 51 149 70T320 63T500 56V82Z"/>
+            <path fill="#699df3" d="M210 82Q300 74 351 59T500 66V82Z"/>
           </svg>
+          <svg className="island-mark" viewBox="0 0 92 28">
+            <rect width="92" height="28" rx="14" fill="#142037" />
+            <circle cx="15" cy="14" r="4" fill="#54ebc7" />
+            <path d="M49 13v2m5-5v8m5-12v16m5-12v8m5-10v12m5-8v4m5-3v2"
+              stroke="#9edaff" strokeWidth="2.5" strokeLinecap="round" />
+          </svg>
+        </div>
+        <h3 id="island-title">
           灵动岛<span className="island-edge">{edge}吸附</span>
         </h3>
-        <Button size="small" color="primary" variant="filled" icon={<PlayCircleFilled aria-hidden />}
+        <Button size="small" type="default" icon={<PlayCircleFilled aria-hidden />}
           onClick={() => void commands.islandPreview().catch(() => message.error("发送预览失败"))}>
           预览通知
         </Button>
       </header>
       <Tabs className="island-tabs" activeKey={tab} onChange={setTab} tabBarGutter={0}
         items={[
-          { key: "general", label: "常用", children: <>
-            <IslandScenes {...controls} />
-            <IslandControls page="general" {...controls} />
-          </> },
-          { key: "appearance", label: "外观", children: <>
-            <IslandControls page="appearance" {...controls} />
-            {islandStyle(config) === "classic" && <div className="island-metrics">{children}</div>}
-          </> },
-          { key: "apps", label: "应用", children: appsPage },
-          { key: "notifications", label: "通知", children: notificationPage },
-          { key: "tools", label: "工具", children: <IslandControls page="tools" {...controls} /> },
+          { key:"general",icon:<SettingOutlined/>,label:"基础与布局",children:<>
+            <IslandDisplaySettings {...controls}/><IslandControls page="general" {...controls}/>
+            {advanced("活动布局",["dynamic","dual"],"自动适应办公、编程和全屏游戏。音乐和编程并存时，顶部左右排列，侧边上下排列。")}
+          </>},
+          { key:"appearance",icon:<SkinOutlined/>,label:"外观与动画",children:<>
+            <IslandControls page="appearance" {...controls}/>
+            {advanced("面板材质",["glass"],"顶部刘海保留深色，面板跟随 Windows 强调色。",<div className="island-row">
+              <span>主题</span><Segmented size="small" aria-label="面板主题" value={config.islandOptions?.theme??"auto"}
+              disabled={locked} onChange={v=>option("theme",v)}
+              options={[{value:"auto",label:"自动"},{value:"light",label:"浅色"},{value:"dark",label:"深色"}]}/></div>)}
+            {islandStyle(config)==="classic" && <div className="island-metrics">{children}</div>}
+          </>},
+          {key:"music",icon:<CustomerServiceOutlined/>,label:"音乐与媒体",children:advanced("播放展示",["music","spin","vinyl"],"暂停保持角度，遵循系统减少动画设置。",<IslandControls page="music" {...controls}/>,{musicSpectrum:false})},
+          {key:"ai",icon:<CodeOutlined/>,label:"AI 编程助手",children:<>{codingPage}
+            {advanced("任务详情",["phase","taskMotion","changes","tokens","context","builds","errors","git"],"收起和悬停时，运行中的任务显示动效，遵循系统减少动画设置。统计仅使用客户端上报的事件，Git 仅在展开时查询。")}</>},
+          {key:"apps",icon:<AppstoreOutlined/>,label:"应用与 Dock",children:<>{appsPage}
+            {advanced("运行状态",["dots","bounce"],"前台使用短线，后台使用圆点，未读标红。",<IslandControls page="dock" {...controls}/>,{dockPreview:false})}</>},
+          {key:"system",icon:<DesktopOutlined/>,label:"系统活动",children:<>
+            {advanced("文件与设备",["copy","usb"],"按需检查资源管理器和 USB 磁盘。操作窗口关闭不代表成功，安全弹出须手动点击。")}
+            <IslandControls page="tools" {...controls}/></>},
+          { key:"notifications",icon:<BellOutlined/>,label:"通知与隐私",children:<>{notificationPage}
+            {advanced("通知处理",["groups","priority","launch","smart","snooze"],"在消息详情设置优先级和稍后提醒。提醒加密保存在本机，关闭后暂停。Windows 不开放第三方直接回复。",<>
+              <details className="island-muted"><summary>自动勿扰例外与优先级</summary>
+              <div className="overlay-hint">填写应用显示名，逗号分隔。手动勿扰始终优先。</div>
+              <Input key={config.islandOptions?.exceptions??""} defaultValue={config.islandOptions?.exceptions} disabled={locked} maxLength={300} placeholder="例如 日历，Teams"
+              onBlur={e=>{if(e.target.value!==(config.islandOptions?.exceptions??""))option("exceptions",e.target.value);}}/>
+              {Object.entries(config.islandOptions??{}).filter(([k,v])=>k.startsWith("priority.")&&v).map(([k,v])=><div key={k} className="island-row">
+                <span>{k.slice(k.indexOf(":")+1)} · {["低","普通","重要","紧急"][Number(v)]}</span>
+                <Button size="small" disabled={locked} onClick={()=>option(k,"")}>恢复自动</Button></div>)}</details></>)}
+          </>},
+          {key:"performance",icon:<ThunderboltOutlined/>,label:"性能与兼容性",children:advanced("采样频率",["eco"],"降低收起时的媒体与系统活动检查频率。若显卡兼容性不佳，可在外观中关闭玻璃材质，在 Dock 中关闭窗口缩略图。")},
         ]} />
       {managing && status?.warnings.map(warning => <div className="island-warning" role="status" key={warning}>{warning}</div>)}
       {managing && <footer className="island-footer">

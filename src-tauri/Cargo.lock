@@ -4161,8 +4161,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "syspulse"
-version = "0.1.42"
+name = "sysora"
+version = "0.1.43"
 dependencies = [
  "anyhow",
  "axum",

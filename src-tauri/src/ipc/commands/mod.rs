@@ -20,6 +20,11 @@ pub fn export_bindings() {
     builder()
         .export(typescript, &bindings_path)
         .expect("failed to export TypeScript IPC bindings");
+    // Specta emits a space before newlines that precede a field comment.
+    let source = std::fs::read_to_string(&bindings_path).expect("read exported bindings");
+    if source.contains(" \n") {
+        std::fs::write(&bindings_path, source.replace(" \n", "\n")).expect("normalize bindings");
+    }
 }
 
 // Keep runtime IPC registration and test handlers on the same command list.
@@ -75,9 +80,15 @@ register_commands![
     window_cmd::resize_overlay,
     window_cmd::island_displays,
     island_cmd::island_takeover_status,
+    island_cmd::island_usb_action,
+    island_cmd::island_system_activity,
+    island_cmd::island_open_notice,
+    island_cmd::island_git,
     island_cmd::island_volume,
     island_cmd::island_open_coding,
     island_tools::island_media,
+    island_tools::island_spectrum,
+    island_cmd::island_dock_preview,
     island_tools::island_bandwidth,
     island_tools::island_clipboard_history,
     island_cmd::island_tray_apps,

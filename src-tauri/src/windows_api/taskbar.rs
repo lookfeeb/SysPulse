@@ -451,6 +451,10 @@ pub fn dock_size(layout: &TaskbarLayout, content_w: i32, content_h: i32) -> (i32
     }
 }
 
+// Off-screen Win32 fixtures still share the desktop's Z order and shell events.
+#[cfg(test)]
+static WINDOW_TEST_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
 #[cfg(test)]
 mod z_order_tests {
     use super::*;
@@ -471,7 +475,7 @@ mod z_order_tests {
                 CreateWindowExW(
                     WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                     w!("STATIC"),
-                    w!("SysPulse Z order regression"),
+                    w!("Sysora Z order regression"),
                     WS_POPUP | WS_VISIBLE,
                     -32000,
                     -32000,
@@ -512,6 +516,7 @@ mod z_order_tests {
 
     #[test]
     fn repairs_occlusion_without_activation_or_unnecessary_raising() {
+        let _desktop = crate::windows_api::taskbar::WINDOW_TEST_LOCK.lock();
         let foreground = unsafe { GetForegroundWindow() };
         let overlay = TestWindow::new();
         let taskbar = TestWindow::new();
@@ -550,6 +555,7 @@ mod z_order_tests {
 
     #[test]
     fn shell_reordering_is_repaired_by_events_without_a_polling_timer() {
+        let _desktop = crate::windows_api::taskbar::WINDOW_TEST_LOCK.lock();
         let overlay = TestWindow::new();
         let taskbar = TestWindow::new();
         overlay.raise();

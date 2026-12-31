@@ -1,5 +1,5 @@
 flowchart TB
-    accTitle: SysPulse 应用架构
+    accTitle: Sysora 应用架构
     accDescr: 两个 WebView2 窗口通过 Tauri 命令和事件访问 Rust 服务；Rust 连接原生悬停卡、硬件 helper、流量 Writer、本地文件及 AI 客户端。
 
     Main["主窗口 · WebView2<br/>React / Ant Design / Zustand"]
@@ -15,7 +15,7 @@ flowchart TB
     Writer["流量 Writer<br/>串行查询与落盘<br/>合并数据库与待写增量"]
     Local["本地文件与系统<br/>config.toml / 日志<br/>清理目标 / Windows 集成"]
     Clients["AI 客户端与服务<br/>客户端配置 / 会话文件<br/>凭据存储 / MCP 远端"]
-    DB[("traffic.db<br/>SQLite WAL")]
+    DB[("sysora.db<br/>SQLite WAL")]
 
     Main <-->|"命令 / 事件"| IPC
     Overlay <-->|"命令 / 事件"| IPC

@@ -363,7 +363,7 @@ mod tests {
     use super::*;
     #[test]
     fn completion_signal_resets_after_delivery() {
-        let name = HSTRING::from(format!(r"Local\SysPulse.Test.{}", uuid::Uuid::new_v4()));
+        let name = HSTRING::from(format!(r"Local\Sysora.Test.{}", uuid::Uuid::new_v4()));
         let s = Signal(1, unsafe {
             CreateEventW(None, false, false, &name).unwrap()
         });
@@ -377,7 +377,7 @@ mod tests {
         Installed {
             applied: true,
             codex_stop: false,
-            exe: r"C:\Program Files\SysPulse\syspulse.exe".into(),
+            exe: r"C:\Program Files\Sysora\sysora.exe".into(),
             home: PathBuf::new(),
             absent: false,
             new_hooks: true,

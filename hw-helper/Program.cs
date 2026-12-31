@@ -1,9 +1,9 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using SysPulse.HwHelper;
+using Sysora.HwHelper;
 
 // =============================================================================
-// hw-helper.exe — bridges Rust ↔ LibreHardwareMonitor via JSON-line over stdio.
+// Sysora.HwHelper.exe — bridges Rust ↔ LibreHardwareMonitor via JSON-line over stdio.
 //
 // Protocol:
 //   stdin :  one Request JSON object per line
@@ -105,7 +105,7 @@ return 0;
 string? ReadRequestLine()
 {
     try { return ProtocolReader.ReadLine(stdin); }
-    catch (IOException ex) { Console.Error.WriteLine($"[hw-helper] invalid input: {ex.Message}"); return null; }
+    catch (IOException ex) { Console.Error.WriteLine($"[Sysora.HwHelper] invalid input: {ex.Message}"); return null; }
 }
 
 // -----------------------------------------------------------------------------
@@ -131,7 +131,7 @@ Response HandleRequest(Request req, ComputerHost h)
     }
     catch (Exception ex)
     {
-        Console.Error.WriteLine($"[hw-helper] op={req.Op} threw: {ex}");
+        Console.Error.WriteLine($"[Sysora.HwHelper] op={req.Op} threw: {ex}");
         return Err(req.Id, ErrorCodes.Internal, ex.Message);
     }
 }
@@ -159,6 +159,6 @@ void EmitEvent(string name, object? data)
 
 void EmitFatal(string msg)
 {
-    Console.Error.WriteLine($"[hw-helper] FATAL: {msg}");
+    Console.Error.WriteLine($"[Sysora.HwHelper] FATAL: {msg}");
     EmitEvent("fatal", new { message = msg });
 }

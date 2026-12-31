@@ -1,6 +1,6 @@
 using LibreHardwareMonitor.Hardware;
 
-namespace SysPulse.HwHelper;
+namespace Sysora.HwHelper;
 
 public static class FanControl
 {
@@ -73,7 +73,7 @@ public static class FanControl
             catch (Exception ex)
             {
                 failed++;
-                Console.Error.WriteLine($"[hw-helper] reset fan control failed: {ex.Message}");
+                Console.Error.WriteLine($"[Sysora.HwHelper] reset fan control failed: {ex.Message}");
                 // Keep reset_all best-effort. A single bad controller should not
                 // prevent other fans from returning to firmware control.
             }

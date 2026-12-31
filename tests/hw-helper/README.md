@@ -12,11 +12,13 @@ dotnet run --project tests/hw-helper/HwHelper.Tests.csproj -c Release
 
 ~~~powershell
 npm run build:helper
-$env:HW_ABI_FIXTURE = Join-Path $PWD 'target/hw-inprocess-build/abi-fixture.bin'
+$cache = & ./scripts/cache-dir.ps1
+New-Item -ItemType Directory -Force -Path (Join-Path $cache 'tests') | Out-Null
+$env:HW_ABI_FIXTURE = Join-Path $cache 'tests/abi-fixture.bin'
 dotnet run --project tests/hw-helper/HwHelper.Tests.csproj -c Release
 cargo test --manifest-path src-tauri/Cargo.toml --lib hw::
 $env:HW_NATIVE_DIR = Join-Path $PWD 'src-tauri/resources/hw-helper'
-$env:HW_NATIVE_JSON = Join-Path $PWD 'target/hw-inprocess-build/native-snapshot-final.json'
+$env:HW_NATIVE_JSON = Join-Path $cache 'tests/native-snapshot-final.json'
 cargo test --manifest-path src-tauri/Cargo.toml --lib hw::client::tests::real_worker_snapshot_and_shutdown -- --ignored --nocapture --test-threads=1
 ~~~
 
@@ -37,10 +39,11 @@ dotnet run --project tests/hw-helper/HwHelper.Tests.csproj -c Release -- --bench
 ## 真实 helper 只读探针
 
 ```powershell
-python tests/hw-helper/probe.py <独立发布目录>/hw-helper.exe --output-dir target/hw-validation/run --burst 500
+$cache = & ./scripts/cache-dir.ps1
+python tests/hw-helper/probe.py (Join-Path $cache 'hw-helper/win-x64/publish/Sysora.HwHelper.exe') --burst 500
 ```
 
-探针只发送 `snapshot` / `shutdown`。默认观测 22 秒，前 5 秒作为预热，稳态 CPU 百分比按单个逻辑核心计算。记录延迟分位数、实际发布间隔、工作集、私有内存和 helper 文件 SHA-256；二进制在测量期间被修改会使测量失败。`--burst` 在预热后追加指定数量的串行请求；它测量缓存 IPC，不能提高硬件采样频率。
+探针默认将结果写入缓存根目录下的 `tests/hw-validation/run`，可用 `--output-dir` 覆盖。探针只发送 `snapshot` / `shutdown`。默认观测 22 秒，前 5 秒作为预热，稳态 CPU 百分比按单个逻辑核心计算。记录延迟分位数、实际发布间隔、工作集、私有内存和 helper 文件 SHA-256；二进制在测量期间被修改会使测量失败。`--burst` 在预热后追加指定数量的串行请求；它测量缓存 IPC，不能提高硬件采样频率。
 
 `baseline`、`load`、`recovery` 是探针阶段名；只有显式传入 `--stress` 才会启动有界 CPU / 磁盘负载。不要把未启用该参数的结果当作压力测试。比较前后版本时使用两个独立发布目录，避免开发启动脚本刷新 `src-tauri/resources/hw-helper/` 后混淆版本。
 

@@ -1,7 +1,7 @@
 using System.Buffers.Binary;
 using System.Text;
 
-namespace SysPulse.HwHelper;
+namespace Sysora.HwHelper;
 
 public static class UsbTopology
 {

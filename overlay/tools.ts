@@ -1,9 +1,11 @@
+import { recordCover } from "./recordCover";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { installEfficiency } from "./efficiency";
 import { button, el } from "./toolElements";
 import type { OverlayConfig, IslandMedia } from "@/bindings";
 import "./tools.css";
+
 import { islandStyle } from "@/utils/islandAppearance";
 import { codingView, type CodingTask } from "./coding";
 
@@ -45,8 +47,11 @@ function setButtonIcon(node: HTMLButtonElement, d: string) {
   node.replaceChildren(svg);
 }
 
+export type MusicHover = { track?: IslandMedia; onTrack: (data?: IslandMedia) => void };
+
 function mediaView(body: HTMLElement, refit: () => void, initial: string,
-  remember: (data: IslandMedia) => void, openMusic?: () => void) {
+  remember: (data: IslandMedia) => void, openMusic?: () => void,
+  hover?: MusicHover) {
   const mini = !!openMusic;
   const message = el("div", "tool-note", mini ? "" : "正在读取播放器…");
   const player = el("div", mini ? "mini-player" : "island-player");
@@ -58,11 +63,39 @@ function mediaView(body: HTMLElement, refit: () => void, initial: string,
   const title = el("strong");
   const artist = el("span");
   text.append(title, artist);
-  track.append(cover, text);
+  const spectrum = el("span", "player-spectrum");
+  spectrum.setAttribute("aria-hidden", "true");
+  for (let i = 0; i < 8; i++) spectrum.append(el("i"));
+  track.append(cover, text, spectrum);
   const timeline = el("div", "player-time");
   const start = el("span");
   const end = el("span");
-  const progress = el("progress");
+  const progress = el("input");
+  progress.type = "range";
+  progress.min = "0";
+  progress.step = "0.1";
+  progress.disabled = true;
+  let editing = false;
+  let dragging = false;
+  progress.onpointerdown = () => { dragging = true; };
+  progress.onpointerup = () => { dragging = false; };
+  progress.onlostpointercapture = () => { dragging = false; };
+  function position(value: number) {
+    start.textContent = clock(value);
+    progress.valueAsNumber = value;
+    progress.style.setProperty("--played", (100 * progress.valueAsNumber / Number(progress.max)) + "%");
+    progress.setAttribute("aria-valuetext", clock(value) + " / " + end.textContent);
+  }
+  progress.oninput = () => {
+    editing = true;
+    position(progress.valueAsNumber);
+  };
+  progress.onchange = () => {
+    if (!editing || progress.disabled) return;
+    editing = false;
+    void refresh("seek", undefined, progress.valueAsNumber);
+  };
+  progress.onpointercancel = progress.onblur = () => { editing = dragging = false; };
   progress.setAttribute("aria-label", "播放进度");
   timeline.append(start, progress, end);
   const transport = el("div", "transport");
@@ -72,7 +105,8 @@ function mediaView(body: HTMLElement, refit: () => void, initial: string,
   setTransportIcon(prev, "previous");
   setTransportIcon(next, "next");
   transport.append(prev, toggle, next);
-  if (mini) player.append(track, transport);
+  if (hover) player.append(track, timeline, transport);
+  else if (mini) player.append(track, transport);
   else player.append(source, track, timeline, transport);
   player.hidden = true;
   body.append(player, message);
@@ -87,19 +121,22 @@ function mediaView(body: HTMLElement, refit: () => void, initial: string,
     message.textContent = "正在切换音源…";
     void refresh();
   };
-  async function refresh(action = "read") {
+  async function refresh(action = "read", snapshot?: IslandMedia, target?: number) {
     const current = ++request;
     window.clearTimeout(timer);
     if (action !== "read") {
       transport.setAttribute("aria-busy", "true");
+      editing = false;
+      progress.disabled = true;
       prev.disabled = toggle.disabled = next.disabled = source.disabled = true;
     }
     let delay = 1100;
     const hidden = player.hidden;
     const note = message.textContent;
     try {
-      const data = await invoke<IslandMedia>("island_media", {
-        source: selected, action: mini && action === "read" ? "nowPlaying" : action, previous,
+      // Paint the strip's track synchronously, then verify it with the player.
+      const data = snapshot ?? await invoke<IslandMedia>("island_media", {
+        source: selected, action: mini && action === "read" ? "nowPlaying" : action, previous, position: target ?? null,
       });
       if (stopped || current !== request) return;
       if (action !== "read") {
@@ -110,8 +147,11 @@ function mediaView(body: HTMLElement, refit: () => void, initial: string,
       selected = data.selected;
       remember(data);
       player.hidden = !selected;
+      player.dataset.playing = String(!!selected && data.playing);
       message.textContent = selected || mini ? "" : "暂无媒体会话，请先在播放器中播放。";
       if (!selected) {
+        editing = false;
+        if (hover) hover.track = undefined;
         if (previous.length) {
           cover.textContent = "♫";
           title.textContent = title.title = artist.textContent = artist.title = "";
@@ -129,29 +169,27 @@ function mediaView(body: HTMLElement, refit: () => void, initial: string,
         source.disabled = data.sources.length < 2;
       }
       const changed = selected !== previous[0] || data.title !== previous[1] || data.artist !== previous[2];
+      // Retain the current cover and controls when moving to the inbox and back.
+      if (hover) hover.track = !changed && data.cover == null && hover.track ? { ...data, cover: hover.track.cover } : data;
       if (changed) {
+        // Invalidate a drag that began on the preceding track.
+        if (dragging || editing) progress.disabled = true;
+        editing = dragging = false;
         title.textContent = title.title = data.title || "未提供曲名";
         artist.textContent = artist.title = data.artist || "未知艺人";
         if (mini) track.setAttribute("aria-label", "打开音乐，" + title.title + "，" + artist.title);
       }
-      if (data.cover != null || changed) {
-        cover.textContent = "♫";
-        if (data.cover) {
-          const image = el("img");
-          image.alt = "";
-          image.draggable = false;
-          image.onerror = () => { if (cover.contains(image)) cover.textContent = "♫"; };
-          image.src = data.cover;
-          cover.replaceChildren(image);
-        }
-      }
+      if (data.cover != null || changed) recordCover(cover,player,data.cover,data.playing);
+      else cover.dataset.spin=String(data.playing);
       previous = [selected, data.title, data.artist];
       timeline.hidden = !(data.duration > 0);
-      if (!timeline.hidden) {
-        start.textContent = clock(data.elapsed);
+      progress.disabled = !data.canSeek || timeline.hidden;
+      if (progress.disabled) editing = false;
+      if (!timeline.hidden && !editing && !dragging) {
         end.textContent = clock(data.duration);
-        progress.max = data.duration;
-        progress.value = data.elapsed;
+        progress.max = String(data.duration);
+        position(data.elapsed);
+        progress.title = data.canSeek ? "调整播放位置" : "播放器不支持调整进度";
       }
       setTransportIcon(toggle, data.playing ? "pause" : "play");
       toggle.disabled = !data.canToggle;
@@ -161,6 +199,7 @@ function mediaView(body: HTMLElement, refit: () => void, initial: string,
       if (stopped || current !== request) return;
       transport.removeAttribute("aria-busy");
       if (action === "read") {
+        if (hover) hover.track = undefined;
         player.hidden = true;
         message.textContent = mini ? "" : "读取媒体会话失败，稍后重试";
       } else {
@@ -169,27 +208,35 @@ function mediaView(body: HTMLElement, refit: () => void, initial: string,
       delay = 2300;
     } finally {
       if (!stopped && current === request) {
-        if (!mini || player.hidden !== hidden || note !== message.textContent) refit();
-        timer = window.setTimeout(() => void refresh(), delay);
+        if (hover && !snapshot && action === "read") hover.onTrack(hover.track);
+        if (!snapshot && (hover || !mini || player.hidden !== hidden || note !== message.textContent)) refit();
+        if(!document.hidden) timer = window.setTimeout(() => void refresh(), snapshot ? 0 : delay);
       }
     }
   }
-  void refresh();
-  return () => { stopped = true; window.clearTimeout(timer); };
+  const visibility=()=>{clearTimeout(timer); if(!document.hidden)void refresh();};
+  document.addEventListener("visibilitychange",visibility);
+  void refresh("read", hover?.track);
+  return () => { stopped = true; window.clearTimeout(timer); document.removeEventListener("visibilitychange",visibility); };
 }
 
 export async function installTools(panel: HTMLElement, refit: () => void, hooks: {
   desktop: () => boolean;
   coding: () => boolean;
+  onTasks: (tasks: CodingTask[]) => void;
   config: () => OverlayConfig | undefined;
   notify: (source:string,title:string,body:string) => void;
   enter: () => void; back: () => void; close: () => void;
 }) {
   const efficiency = installEfficiency(hooks,refit);
   let active: Tool | undefined;
+  let gitEnabled = true;
   let tasks: CodingTask[] = [];
   await listen<CodingTask[]>("island:tasks", ({payload}) => {
-    if (hooks.desktop() && hooks.coding()) tasks = payload;
+    if (hooks.desktop() && hooks.coding()) {
+      tasks = payload;
+      hooks.onTasks(tasks);
+    }
   });
   let stop = () => {};
   let source = "";
@@ -220,34 +267,39 @@ export async function installTools(panel: HTMLElement, refit: () => void, hooks:
       source = data.selected;
       if (data.playing) playingSource = source;
     });
-    if (tool === "coding") stop = codingView(body, () => tasks, refit, hooks.close);
+    if (tool === "coding") gitEnabled = hooks.config()?.islandOptions?.git !== "0";
+    if (tool === "coding") stop = codingView(body, () => tasks, refit, hooks.close, hooks.config);
     if (tool === "efficiency") stop = efficiency.view(body);
     refit();
   }
   return {
     reset,
+    showCoding: () => show("coding"),
     configure() {
       const rebuild = efficiency.configure();
       if (!hooks.desktop() || !hooks.coding()) {
         tasks = [];
+        hooks.onTasks(tasks);
         if (active === "coding") hooks.close();
       }
       if (!hooks.desktop()) {
         source = playingSource = "";
         reset();
+      } else if(active==="coding" && gitEnabled!==(hooks.config()?.islandOptions?.git!=="0")) {
+        show(active);
       } else if (active === "efficiency") {
         if (rebuild) show(active);
         else refit();
       }
     },
-    musicPreview() {
+    musicPreview(hover?: MusicHover) {
       // Notification updates rebuild the card. Move the same controls and keep one timer.
       if (!preview) {
         preview = el("div", "apps-music");
-        stop = mediaView(preview, refit, playingSource, data => {
+        stop = mediaView(preview, refit, hover ? hover.track?.selected ?? "" : playingSource, data => {
           playingSource = data.selected;
           if (playingSource) source = playingSource;
-        }, () => show("music"));
+        }, () => show("music"), hover);
       }
       return preview;
     },

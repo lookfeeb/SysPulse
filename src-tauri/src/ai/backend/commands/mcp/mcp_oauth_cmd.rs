@@ -256,7 +256,7 @@ async fn recover_proxy_endpoint(
 ) -> Result<String, String> {
     let current_proxy = parse_mcp_oauth_proxy_url(current_url)
         .filter(|proxy| proxy.server_name == server_name)
-        .ok_or_else(|| "当前地址不是该服务器的 SysPulse OAuth 代理 URL".to_string())?;
+        .ok_or_else(|| "当前地址不是该服务器的 Sysora OAuth 代理 URL".to_string())?;
     let current_origin = current_proxy.credential_key.clone();
 
     let mut hints = ProxyRecoveryHints::default();
@@ -986,7 +986,7 @@ pub async fn mcp_oauth_revoke_for_client(
     Ok("当前客户端没有本地 OAuth 绑定，已完成配置清理".to_string())
 }
 
-/// 启动时修复所有 SysPulse OAuth 代理配置：
+/// 启动时修复所有 Sysora OAuth 代理配置：
 /// - 凭据仍存在时刷新端口/secret，并升级为自描述 v2 URL；
 /// - 凭据丢失时从 v2、其他客户端或 RFC 9728 元数据恢复真实端点。
 pub async fn reconcile_mcp_oauth_proxy_configs() -> Result<usize, String> {

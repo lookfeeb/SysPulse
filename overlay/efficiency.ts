@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { BandwidthProcess, ClipboardPage, OverlayConfig } from "@/bindings";
 import { fmtSpeed } from "@/utils/format";
 import { button, el } from "./toolElements";
-import { Countdown, leaders, type Direction } from "./efficiencyState";
+import { bandwidthFailure, Countdown, leaders, type Direction } from "./efficiencyState";
 
 const tabs = { timer:"计时器", bandwidth:"带宽", clipboard:"剪贴板" };
 type Tab = keyof typeof tabs;
@@ -21,13 +21,13 @@ function disabledPane(body: HTMLElement, name: string, close: () => void) {
 function bandwidthView(body: HTMLElement, refit: () => void) {
   let rows: BandwidthProcess[] | null = null;
   let direction: Direction = "downloadBytesPerSec";
-  let stopped = false, timeout = 0;
+  let stopped = false, timeout = 0, attempts = 0;
   const list = el("div","traffic-list");
   const note = el("div","tool-note");
   const menu = el("div","traffic-switch");
   const down = button("↓ 下载", () => { direction = "downloadBytesPerSec"; render(); });
   const up = button("↑ 上传", () => { direction = "uploadBytesPerSec"; render(); });
-  const retry = button("重试", () => { retry.hidden = true; void sample(); }, "tool-link");
+  const retry = button("重试", () => { retry.hidden = true; attempts = 0; void sample(); }, "tool-link");
   retry.hidden = true;
   menu.append(down, up);
   body.append(menu, list, note, retry);
@@ -54,14 +54,20 @@ function bandwidthView(body: HTMLElement, refit: () => void) {
       const latest = await invoke<BandwidthProcess[] | null>("island_bandwidth");
       if (stopped) return;
       rows = latest;
+      if (rows) attempts = 0;
       if (!rows) note.textContent = "正在获取首秒流量…";
       render();
       timeout = window.setTimeout(sample, rows ? 1000 : 200);
-    } catch {
+    } catch (error) {
       if (stopped) return;
       rows = null;
-      note.textContent = "无法采集进程流量，请检查管理员权限和系统跟踪服务。";
-      retry.hidden = false;
+      const { message, delay } = bandwidthFailure(error, attempts);
+      note.textContent = message;
+      retry.hidden = delay > 0;
+      if (delay) {
+        attempts++;
+        timeout = window.setTimeout(sample, delay);
+      }
       render();
     }
   }
@@ -156,6 +162,9 @@ export function installEfficiency(hooks: Options, refit: () => void) {
     return () => { paintTimer = undefined; };
   }
 
+  window.addEventListener("storage",event=>{
+    if(event.key==="island.clipboard.change" && enabled){paused=false;generation++;schedule();}
+  });
   // Skip clipboard IPC while paused. Ignore late replies after changing settings.
   function schedule() {
     window.clearTimeout(polling);
@@ -189,14 +198,17 @@ export function installEfficiency(hooks: Options, refit: () => void) {
     const pane = el("div","clipboard-pane");
     pane.append(bar,list,note);
     body.append(pane);
-    let last = "", busy = false, stopped = false;
+    let last = "", busy = false, stopped = false, reading=false, seq=0;
     async function request(action = "list", id?:number) {
-      if (busy || stopped) return;
-      busy = true;
+      if (busy || stopped || (reading && action==="list")) return;
+      const current=++seq;
+      busy=action!=="list";
+      reading=!busy;
       window.clearTimeout(polling);
       try {
         const page = await clipboard(action,id);
-        if (stopped) return;
+        if(action==="pause"||action==="resume")localStorage.setItem("island.clipboard.change",String(Date.now()));
+        if (stopped || current!==seq) return;
         paused = page.paused;
         pause.textContent = paused ? "恢复记录" : "暂停记录";
         clear.disabled = !page.items.length;
@@ -223,7 +235,8 @@ export function installEfficiency(hooks: Options, refit: () => void) {
       } catch {
         if (!stopped) note.textContent = "剪贴板暂不可用，请重试";
       } finally {
-        busy = false;
+        if(current!==seq)return;
+        reading=busy=false;
         if (!stopped) { refit(); schedule(); }
       }
     }

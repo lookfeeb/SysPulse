@@ -13,7 +13,7 @@ pub struct McpConfig {
     pub mcp_servers: HashMap<String, McpServer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub powers: Option<PowersMcpConfig>,
-    /// 保留 Kiro 后续版本或插件写入的未知根字段，避免 SysPulse 保存时丢失。
+    /// 保留 Kiro 后续版本或插件写入的未知根字段，避免 Sysora 保存时丢失。
     #[serde(flatten, default)]
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -117,7 +117,7 @@ mod tests {
 
     #[test]
     fn kiro_save_preserves_unknown_root_power_and_server_fields() {
-        let dir = std::env::temp_dir().join(format!("syspulse-kiro-mcp-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("sysora-kiro-mcp-{}", uuid::Uuid::new_v4()));
         let path = dir.join("mcp.json");
         fs::create_dir_all(&dir).unwrap();
         fs::write(

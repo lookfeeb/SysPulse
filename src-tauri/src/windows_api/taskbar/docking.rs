@@ -217,7 +217,7 @@ mod tests {
                 CreateWindowExW(
                     WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                     w!("STATIC"),
-                    w!("SysPulse taskbar docking regression"),
+                    w!("Sysora taskbar docking regression"),
                     WS_VISIBLE | if parent.is_some() { WS_CHILD } else { WS_POPUP },
                     -32000,
                     -32000,
@@ -265,6 +265,7 @@ mod tests {
 
     #[test]
     fn island_drag_uses_release_point_and_preserves_pending_resize() {
+        let _desktop = crate::windows_api::taskbar::WINDOW_TEST_LOCK.lock();
         use super::super::island;
         use crate::config::{schema::IslandEdge, ConfigManager};
         use windows::Win32::UI::WindowsAndMessaging::{
@@ -281,7 +282,7 @@ mod tests {
                 .unwrap();
         }
         let path =
-            std::env::temp_dir().join(format!("syspulse-island-{}.toml", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("sysora-island-{}.toml", uuid::Uuid::new_v4()));
         let manager = ConfigManager::load(path.clone()).unwrap();
         let overlay = manager
             .apply_patch(serde_json::json!({"overlay":{"desktop":true}}))
@@ -468,6 +469,7 @@ mod tests {
 
     #[test]
     fn expanded_strip_drags_without_moving_the_panel_or_losing_the_grab_point() {
+        let _desktop = crate::windows_api::taskbar::WINDOW_TEST_LOCK.lock();
         use super::super::island;
         use crate::config::{schema::IslandEdge, ConfigManager};
         use windows::Win32::UI::WindowsAndMessaging::{
@@ -584,6 +586,7 @@ mod tests {
 
     #[test]
     fn desktop_round_trip_detaches_and_redocks_without_losing_the_webview() {
+        let _desktop = crate::windows_api::taskbar::WINDOW_TEST_LOCK.lock();
         let bar = Window::new(None);
         let popup = Window::new(None);
         let webview = Window::new(Some(popup.0));
@@ -602,6 +605,7 @@ mod tests {
 
     #[test]
     fn child_docking_keeps_screen_coordinates_and_does_not_repaint_or_activate() {
+        let _desktop = crate::windows_api::taskbar::WINDOW_TEST_LOCK.lock();
         let foreground = unsafe { GetForegroundWindow() };
         let taskbar = Window::new(None);
         let overlay = Window::new(None);
@@ -646,6 +650,7 @@ mod tests {
 
     #[test]
     fn repairs_child_order_and_accepts_only_overlay_descendants_for_hover() {
+        let _desktop = crate::windows_api::taskbar::WINDOW_TEST_LOCK.lock();
         let taskbar = Window::new(None);
         let overlay = Window::new(None);
         let layout = taskbar.layout();
@@ -675,6 +680,7 @@ mod tests {
 
     #[test]
     fn webview_mouse_activation_does_not_let_the_shell_eat_clicks() {
+        let _desktop = crate::windows_api::taskbar::WINDOW_TEST_LOCK.lock();
         unsafe extern "system" fn shell_activation(
             window: HWND,
             message: u32,
@@ -750,6 +756,7 @@ mod tests {
 
     #[test]
     fn failed_attachment_preserves_popup_and_replacement_windows_can_dock() {
+        let _desktop = crate::windows_api::taskbar::WINDOW_TEST_LOCK.lock();
         let overlay = Window::new(None);
         let style = unsafe { GetWindowLongPtrW(overlay.0, GWL_STYLE) };
         let ex_style = unsafe { GetWindowLongPtrW(overlay.0, GWL_EXSTYLE) };

@@ -6,8 +6,10 @@ use crate::{
 use tauri::{AppHandle, Manager};
 
 mod bandwidth;
+pub(super) use bandwidth::process_name;
 mod clipboard;
 mod media;
+mod spectrum;
 
 #[derive(Debug, Clone, serde::Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -91,11 +93,21 @@ pub async fn island_media(
     source: String,
     action: String,
     previous: Vec<String>,
+    position: Option<f64>,
 ) -> Result<media::IslandMedia, IpcError> {
     desktop(&app)?;
-    Ok(
-        tauri::async_runtime::spawn_blocking(move || media::read(source, action, previous))
-            .await
-            .map_err(AppError::Tauri)??,
-    )
+    Ok(tauri::async_runtime::spawn_blocking(move || {
+        media::read(source, action, previous, position)
+    })
+    .await
+    .map_err(AppError::Tauri)??)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn island_spectrum(app: AppHandle) -> Result<Option<Vec<u8>>, IpcError> {
+    if !desktop(&app)?.music_spectrum {
+        return Ok(None);
+    }
+    Ok(spectrum::sample())
 }

@@ -410,7 +410,7 @@ fn read(key: &RegKey, name: &str) -> io::Result<Option<u32>> {
 fn tray_id(key: &RegKey) -> Option<String> {
     let path: String = key.get_value("ExecutablePath").ok()?;
     let id = Path::new(&path).file_name()?.to_str()?.to_lowercase();
-    (id.ends_with(".exe") && id != "syspulse.exe").then_some(id)
+    (id.ends_with(".exe") && !crate::is_self_exe(&id)).then_some(id)
 }
 
 fn eligible(key: &RegKey) -> bool {
@@ -637,7 +637,7 @@ struct Store {
 fn manages_icon(cfg: &OverlayConfig, id: &str) -> bool {
     cfg.desktop
         && cfg.fold_tray
-        && id != "syspulse.exe"
+        && !crate::is_self_exe(id)
         && cfg.tray_pins.iter().any(|pin| pin == id)
         && !cfg.keep_tray_icons.iter().any(|pin| pin == id)
 }
@@ -872,7 +872,7 @@ mod tests {
     }
     impl Sandbox {
         fn new() -> Self {
-            let id = format!("SysPulse-Island-Test-{}", uuid::Uuid::new_v4());
+            let id = format!("Sysora-Island-Test-{}", uuid::Uuid::new_v4());
             let name = format!(r"Software\{id}");
             let root = RegKey::predef(HKEY_CURRENT_USER)
                 .create_subkey(&name)
@@ -962,7 +962,7 @@ mod tests {
         let other = s.icon(3, "other.exe", Some(1));
         let mut cfg = config();
         cfg.tray_pins
-            .extend(["other.exe".into(), "syspulse.exe".into()]);
+            .extend(["other.exe".into(), "sysora.exe".into()]);
         assert_eq!(s.sync(&cfg, false).folded, ["demo.exe", "other.exe"]);
         cfg.keep_tray_icons.push("demo.exe".into());
         for _ in 0..2 {
@@ -1040,7 +1040,7 @@ mod tests {
                 }
             }
         }
-        let label = format!("SysPulse-test-{}", guid);
+        let label = format!("Sysora-test-{}", guid);
         let mut tip = [0u16; 128];
         for (to, from) in tip.iter_mut().zip(label.encode_utf16()) {
             *to = from;
@@ -1054,7 +1054,7 @@ mod tests {
                 CreateWindowExW(
                     Default::default(),
                     w!("STATIC"),
-                    w!("SysPulse test"),
+                    w!("Sysora test"),
                     WS_POPUP,
                     0,
                     0,

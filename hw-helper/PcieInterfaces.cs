@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Text;
-namespace SysPulse.HwHelper;
+namespace Sysora.HwHelper;
 
 /// Windows PCI bus properties describe device links, not the maximum rating
 /// or presence of an otherwise unidentified motherboard socket.

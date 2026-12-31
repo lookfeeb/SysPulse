@@ -12,6 +12,7 @@ pub fn normalize(cfg: &mut AppConfig) -> bool {
     cfg.general.sample_interval_ms = cfg.general.sample_interval_ms.clamp(500, 5000);
     cfg.history.retain_days = cfg.history.retain_days.clamp(31, 3650);
 
+    retire_manual_scene(&mut cfg.overlay);
     if cfg.overlay.items.is_empty() {
         cfg.overlay.items = AppConfig::default().overlay.items;
     }
@@ -20,14 +21,26 @@ pub fn normalize(cfg: &mut AppConfig) -> bool {
     if !matches!(o.island_style.as_str(), "classic" | "adaptive") {
         o.island_style = "classic".into();
     }
+    let mut sections = std::collections::HashSet::new();
+    o.island_options
+        .retain(|key, value| key.len() <= 200 && !value.is_empty() && value.len() <= 1024);
+    while o.island_options.len() > 256 {
+        o.island_options.pop_last();
+    }
+    o.overview_sections.retain(|key| {
+        matches!(
+            key.as_str(),
+            "music" | "coding" | "metrics" | "apps" | "unread"
+        ) && sections.insert(key.clone())
+    });
+    if o.overview_sections.is_empty() {
+        o.overview_sections = vec!["metrics".into()];
+    }
     if o.hover_apps {
         o.hover_trends = false;
     }
     if !matches!(o.monitor_mode.as_str(), "fixed" | "follow" | "all") {
         o.monitor_mode = "fixed".into();
-    }
-    if !matches!(o.scene.as_str(), "custom" | "office" | "game" | "coding") {
-        o.scene = "custom".into();
     }
     let mut names = std::collections::HashSet::new();
     o.scenes.retain(|p| {
@@ -54,6 +67,12 @@ pub fn normalize(cfg: &mut AppConfig) -> bool {
         o.island_palette = "midnight".into();
     }
     let mut seen = std::collections::HashSet::new();
+    // Canonicalize before deduplication and truncation so the original position wins.
+    for id in &mut cfg.overlay.tray_pins {
+        if crate::is_self_exe(id) {
+            *id = "sysora.exe".into();
+        }
+    }
     cfg.overlay.tray_pins.retain(|id| {
         id.ends_with(".exe")
             && id.len() <= 256
@@ -65,7 +84,7 @@ pub fn normalize(cfg: &mut AppConfig) -> bool {
     let pins = &cfg.overlay.tray_pins;
     cfg.overlay
         .keep_tray_icons
-        .retain(|id| id != "syspulse.exe" && pins.contains(id) && seen.insert(id.clone()));
+        .retain(|id| id != "sysora.exe" && pins.contains(id) && seen.insert(id.clone()));
 
     // Names are scoped by feed so muting a Windows app cannot silence a coding hook.
     seen.clear();
@@ -85,6 +104,56 @@ pub fn normalize(cfg: &mut AppConfig) -> bool {
     }
 
     *cfg != original
+}
+
+// A legacy preset was copied into the top-level fields. Save its final edits
+// before restoring the personal baseline. Keep all permissions and anchors global.
+fn retire_manual_scene(o: &mut super::OverlayConfig) {
+    if o.scene == "custom" {
+        return;
+    }
+    let name = std::mem::replace(&mut o.scene, "custom".into());
+    if !matches!(name.as_str(), "office" | "game" | "coding") {
+        return;
+    }
+    let Some(mut personal) = o.scenes.iter().find(|s| s.name == "custom").cloned() else {
+        // Missing snapshot: no reliable way to distinguish user choices from defaults.
+        return;
+    };
+    personal.name = name;
+    macro_rules! transfer {
+        ($($field:ident),*) => { $(std::mem::swap(&mut o.$field, &mut personal.$field);)* };
+    }
+    transfer!(
+        items,
+        island_font,
+        island_font_size,
+        island_icon_size,
+        island_opacity,
+        island_radius,
+        island_palette,
+        hide_fullscreen,
+        quiet_island,
+        quiet_until,
+        notice_duration_ms,
+        private_previews,
+        muted_sources,
+        notice_rules
+    );
+    // Migration must never reveal content that the active profile protected.
+    // Only the old game preset enabled permanent quiet automatically.
+    if personal.name != "game" {
+        o.quiet_island |= personal.quiet_island;
+    }
+    o.quiet_until = o.quiet_until.max(personal.quiet_until);
+    o.private_previews |= personal.private_previews;
+    for key in &personal.muted_sources {
+        if !o.muted_sources.contains(key) {
+            o.muted_sources.push(key.clone());
+        }
+    }
+    o.scenes.retain(|s| s.name != personal.name);
+    o.scenes.push(personal);
 }
 
 fn valid_source(key: &str) -> bool {
@@ -196,6 +265,60 @@ mod tests {
     }
 
     #[test]
+    fn legacy_manual_quiet_preferences_survive_scene_retirement() {
+        for (name, permanent, until) in [
+            ("office", true, 0),
+            ("coding", false, u32::MAX),
+            ("game", false, u32::MAX),
+        ] {
+            let mut cfg = AppConfig::default();
+            let mut snapshot = serde_json::to_value(&cfg.overlay).unwrap();
+            snapshot["name"] = "custom".into();
+            cfg.overlay
+                .scenes
+                .push(serde_json::from_value(snapshot).unwrap());
+            cfg.overlay.scene = name.into();
+            cfg.overlay.quiet_island = permanent;
+            cfg.overlay.quiet_until = until;
+            normalize(&mut cfg);
+            assert_eq!(cfg.overlay.quiet_island, permanent);
+            assert_eq!(cfg.overlay.quiet_until, until);
+        }
+    }
+
+    #[test]
+    fn legacy_game_restores_personal_settings_once() {
+        let mut cfg = AppConfig::default();
+        let mut snapshot = serde_json::to_value(&cfg.overlay).unwrap();
+        snapshot["name"] = "custom".into();
+        cfg.overlay
+            .scenes
+            .push(serde_json::from_value(snapshot).unwrap());
+        cfg.overlay.scene = "game".into();
+        cfg.overlay.quiet_island = true;
+        cfg.overlay.private_previews = true;
+        cfg.overlay.hide_fullscreen = true;
+        cfg.overlay.island_font_size = 17;
+        cfg.overlay.monitor_mode = "follow".into();
+        assert!(normalize(&mut cfg));
+        let o = &cfg.overlay;
+        assert_eq!(o.scene, "custom");
+        assert!(!o.quiet_island && !o.hide_fullscreen && o.private_previews);
+        assert_eq!(o.monitor_mode, "follow");
+        assert_eq!(
+            o.scenes
+                .iter()
+                .find(|s| s.name == "game")
+                .unwrap()
+                .island_font_size,
+            17
+        );
+        let mut reloaded: AppConfig = toml::from_str(&toml::to_string(&cfg).unwrap()).unwrap();
+        assert!(!normalize(&mut reloaded));
+        assert_eq!(reloaded, cfg);
+    }
+
+    #[test]
     fn efficiency_defaults_and_bounds() {
         let mut cfg = AppConfig {
             overlay: serde_json::from_str(r#"{"cpuAlertC":250,"memoryAlertPct":2}"#).unwrap(),
@@ -233,4 +356,30 @@ mod tests {
             ]
         );
     }
+}
+
+#[test]
+fn overview_order_ignores_unknown_and_duplicate_sections() {
+    let mut cfg = AppConfig::default();
+    cfg.overlay.overview_sections = ["coding", "apps", "apps", "invalid"]
+        .map(String::from)
+        .to_vec();
+    normalize(&mut cfg);
+    assert_eq!(cfg.overlay.overview_sections, ["coding", "apps"]);
+    cfg.overlay.overview_sections.clear();
+    normalize(&mut cfg);
+    assert_eq!(cfg.overlay.overview_sections, ["metrics"]);
+    assert!(!cfg.overlay.dock_preview && !cfg.overlay.music_spectrum);
+}
+
+#[cfg(test)]
+#[test]
+fn island_phase3_migration() {
+    let mut cfg:AppConfig=serde_json::from_str(r#"{"overlay":{"desktop":true,"islandStyle":"adaptive","trayPins":["demo.exe"],"musicSpectrum":true}}"#).unwrap();
+    normalize(&mut cfg);
+    assert!(cfg.overlay.music_spectrum && cfg.overlay.island_options.is_empty());
+    assert_eq!(cfg.overlay.island_style, "adaptive");
+    cfg.overlay.island_options.insert("spin".into(), "0".into());
+    let value = serde_json::to_value(&cfg).unwrap();
+    assert_eq!(value["overlay"]["islandOptions"]["spin"], "0");
 }

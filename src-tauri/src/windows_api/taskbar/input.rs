@@ -115,13 +115,13 @@ pub fn watch(overlay: HWND, open: impl Fn(OverlayAction) + 'static) -> Result<()
     }
     stop();
     let message = *OPEN_MESSAGE
-        .get_or_init(|| unsafe { RegisterWindowMessageW(w!("SysPulse.OverlayDoubleClick")) });
+        .get_or_init(|| unsafe { RegisterWindowMessageW(w!("Sysora.OverlayDoubleClick")) });
     let drag_message =
-        *DRAG_MESSAGE.get_or_init(|| unsafe { RegisterWindowMessageW(w!("SysPulse.IslandPress")) });
+        *DRAG_MESSAGE.get_or_init(|| unsafe { RegisterWindowMessageW(w!("Sysora.IslandPress")) });
     let release_message = *RELEASE_MESSAGE
-        .get_or_init(|| unsafe { RegisterWindowMessageW(w!("SysPulse.IslandRelease")) });
-    let tray_message = *TRAY_MESSAGE
-        .get_or_init(|| unsafe { RegisterWindowMessageW(w!("SysPulse.TrayTransfer")) });
+        .get_or_init(|| unsafe { RegisterWindowMessageW(w!("Sysora.IslandRelease")) });
+    let tray_message =
+        *TRAY_MESSAGE.get_or_init(|| unsafe { RegisterWindowMessageW(w!("Sysora.TrayTransfer")) });
     if tray_message == 0 || message == 0 || drag_message == 0 || release_message == 0 {
         return Err(windows::core::Error::from_win32());
     }

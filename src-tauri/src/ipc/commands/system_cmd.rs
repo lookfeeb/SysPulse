@@ -20,7 +20,11 @@ pub struct AppInfo {
 pub fn get_app_info(app: AppHandle) -> Result<AppInfo, IpcError> {
     let pkg = app.package_info();
     Ok(AppInfo {
-        name: pkg.name.clone(),
+        name: app
+            .config()
+            .product_name
+            .clone()
+            .unwrap_or_else(|| pkg.name.clone()),
         version: pkg.version.to_string(),
         os: os_name(),
         arch: std::env::consts::ARCH.into(),

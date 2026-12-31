@@ -1,7 +1,7 @@
 using System.Management;
 using System.Diagnostics;
 
-namespace SysPulse.HwHelper;
+namespace Sysora.HwHelper;
 
 /// <summary>
 /// Caches WMI query results that rarely change (memory modules, disk metadata).

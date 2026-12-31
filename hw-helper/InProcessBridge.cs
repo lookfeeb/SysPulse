@@ -1,7 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
-namespace SysPulse.HwHelper;
+namespace Sysora.HwHelper;
 
 /// Versioned unmanaged entry point loaded with hostfxr. Called by one Rust worker.
 /// Operations: 0 start, 1 snapshot, 2 manual fan, 3 reset fan, 4 reset all, 5 close.

@@ -27,3 +27,16 @@ body,
   width: 0;
   height: 0;
 }
+
+/* Keep category accents local to the active navigation item. */
+:root {
+  --sysora-blue: #267bff;
+  --sysora-mint: #12c7a5;
+  --sysora-violet: #7355ff;
+  --sysora-orange: #ff963d;
+}
+.brand-section { display: inline-flex; align-items: center; }
+.ant-menu-item-selected .brand-section { color: var(--sysora-blue); }
+.ant-menu-item-selected .brand-cleanup { color: var(--sysora-mint); }
+.ant-menu-item-selected .brand-ai-management { color: var(--sysora-violet); }
+.ant-menu-item-selected .brand-general { color: var(--sysora-orange); }

@@ -26,6 +26,25 @@ impl TrayState {
     }
 }
 
+fn tray_image(dpi: u32) -> &'static [u8] {
+    match dpi {
+        0..=107 => include_bytes!("../icons/16x16.png"),
+        108..=131 => include_bytes!("../icons/20x20.png"),
+        132..=155 => include_bytes!("../icons/24x24.png"),
+        156..=215 => include_bytes!("../icons/32x32.png"),
+        216..=299 => include_bytes!("../icons/48x48.png"),
+        _ => include_bytes!("../icons/64x64.png"),
+    }
+}
+
+#[test]
+fn tray_png_matches_windows_scale() {
+    for (dpi, px) in [(96, 16), (120, 20), (144, 24), (192, 32)] {
+        let img = tauri::image::Image::from_bytes(tray_image(dpi)).unwrap();
+        assert_eq!((img.width(), img.height()), (px, px));
+    }
+}
+
 pub fn build(app: &AppHandle) -> Result<()> {
     let state = Arc::new(TrayState::new());
     app.manage(state.clone());
@@ -33,9 +52,13 @@ pub fn build(app: &AppHandle) -> Result<()> {
     let menu = build_menu(app)?;
 
     let app_for_tray_events = app.clone();
+    #[cfg(windows)]
+    let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForSystem() };
+    #[cfg(not(windows))]
+    let dpi = 96;
     let _tray = TrayIconBuilder::with_id(TRAY_ID)
-        .icon(app.default_window_icon().cloned().unwrap())
-        .tooltip("SysPulse")
+        .icon(tauri::image::Image::from_bytes(tray_image(dpi))?)
+        .tooltip("Sysora")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_tray_icon_event(move |_tray, event| {
@@ -48,7 +71,7 @@ pub fn build(app: &AppHandle) -> Result<()> {
 }
 
 pub fn sync_visibility(app: &AppHandle, overlay: &crate::config::OverlayConfig) -> Result<()> {
-    let hidden = overlay.desktop && overlay.tray_pins.iter().any(|id| id == "syspulse.exe");
+    let hidden = overlay.desktop && overlay.tray_pins.iter().any(|id| crate::is_self_exe(id));
     let Some(state) = app.try_state::<Arc<TrayState>>() else {
         return Ok(());
     };
@@ -137,13 +160,13 @@ pub fn maybe_update_tray_stats(app: &AppHandle, snap: &crate::monitor::Snapshot)
 ///
 /// Layout:
 /// ```text
-/// SysPulse
+/// Sysora
 /// CPU 46°C 27% | 内存 14.2/32.0GB
 /// ↓ 1.2 MB/s ↑ 80 KB/s
 /// ```
 fn build_tooltip(snap: &crate::monitor::Snapshot, hw: Option<&crate::hw::HwSnapshot>) -> String {
     let mut lines: Vec<String> = Vec::with_capacity(3);
-    lines.push("SysPulse".into());
+    lines.push("Sysora".into());
 
     // Line 2: CPU + Memory
     if let Some(h) = hw {

@@ -9,6 +9,10 @@ fn main() {
     println!("cargo:rerun-if-changed=.cargo/config.toml");
 
     if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
+        // embed_manifest sets link arguments on bins only. The bindings example
+        // also links Tauri and needs TaskDialogIndirect from Common Controls v6.
+        println!("cargo:rustc-link-arg-examples=/MANIFEST:EMBED");
+        println!("cargo:rustc-link-arg-examples=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'");
         if std::env::var_os("CARGO_FEATURE_DESKTOP_TESTS").is_some() {
             // embed_manifest targets application bins, not lib test harnesses.
             // Tauri's TaskDialogIndirect import needs Common Controls v6 even
@@ -21,7 +25,7 @@ fn main() {
         } else {
             ExecutionLevel::AsInvoker
         };
-        let manifest = new_manifest("SysPulse").requested_execution_level(level);
+        let manifest = new_manifest("Sysora").requested_execution_level(level);
         if let Err(e) = embed_manifest(manifest) {
             println!("cargo:warning=embed_manifest failed: {e}");
         }

@@ -1,15 +1,17 @@
 use std::path::PathBuf;
 
-const APP_DIR: &str = "SysPulse";
+pub(crate) const TRAFFIC_DB: &str = "sysora.db";
+pub(crate) const AI_DB: &str = "sysora-ai.db";
+const APP_DIR: &str = "Sysora";
 
-/// %APPDATA%\SysPulse\
+/// %APPDATA%\Sysora\
 pub fn config_dir() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(std::env::temp_dir)
         .join(APP_DIR)
 }
 
-/// %LOCALAPPDATA%\SysPulse\
+/// %LOCALAPPDATA%\Sysora\
 pub fn data_local_dir() -> PathBuf {
     dirs::data_local_dir()
         .unwrap_or_else(std::env::temp_dir)
@@ -21,7 +23,7 @@ pub fn config_file() -> PathBuf {
 }
 
 pub fn db_file() -> PathBuf {
-    config_dir().join("traffic.db")
+    config_dir().join(TRAFFIC_DB)
 }
 
 pub fn logs_dir() -> PathBuf {

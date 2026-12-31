@@ -45,7 +45,7 @@ export default function App() {
       locale={zhCN}
       theme={{
         token: {
-          colorPrimary: "#3388cc",
+          colorPrimary: "#267BFF",
           borderRadius: 8,
           colorBgContainer: "#ffffff",
           colorBgLayout: "#f0f2f5",

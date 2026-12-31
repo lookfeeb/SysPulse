@@ -3,9 +3,9 @@ use std::{env, fs, process::Command, time::Instant};
 use uuid::Uuid;
 
 const DRIVER: &str = "ipc::commands::island_cmd::takeover::tests::recovery::process_driver";
-const SANDBOX: &str = "SYSPULSE_TEST_RECOVERY_ID";
-const PARENT: &str = "SYSPULSE_TEST_RECOVERY_PARENT";
-const TOKEN: &str = "SYSPULSE_TEST_RECOVERY_TOKEN";
+const SANDBOX: &str = "SYSORA_TEST_RECOVERY_ID";
+const PARENT: &str = "SYSORA_TEST_RECOVERY_PARENT";
+const TOKEN: &str = "SYSORA_TEST_RECOVERY_TOKEN";
 
 fn driver(command: &mut Command, store: &Store) {
     command
@@ -40,7 +40,7 @@ fn runtime(home: &Path) -> Runtime {
 #[ignore = "isolated subprocess entry point"]
 fn process_driver() {
     let id = env::var(SANDBOX).unwrap();
-    Uuid::parse_str(id.strip_prefix("SysPulse-Island-Test-").unwrap()).unwrap();
+    Uuid::parse_str(id.strip_prefix("Sysora-Island-Test-").unwrap()).unwrap();
     let home = env::temp_dir().join(&id);
     let root = RegKey::predef(HKEY_CURRENT_USER)
         .open_subkey(format!(r"Software\{id}"))

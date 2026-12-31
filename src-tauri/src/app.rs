@@ -34,6 +34,11 @@ pub fn setup(app: &mut App) -> std::result::Result<(), Box<dyn std::error::Error
     }
 
     ai::setup(app)?;
+    tauri::async_runtime::spawn_blocking(|| {
+        if let Err(err) = crate::ipc::commands::autostart_cmd::migrate_startup() {
+            tracing::warn!(?err, "startup migration deferred");
+        }
+    });
 
     // 1. Config
     let config = ConfigManager::load(paths::config_file())?;
@@ -139,7 +144,7 @@ pub fn setup(app: &mut App) -> std::result::Result<(), Box<dyn std::error::Error
     // Subscribe to status and snapshots before a fast helper can publish ready.
     hw_client.start();
 
-    if !helper_path.join("hw-helper.dll").exists() {
+    if !helper_path.join("Sysora.HwHelper.dll").exists() {
         tracing::warn!(path = %helper_path.display(),
             "in-process hardware module not found; run scripts/build-helper.ps1 first");
     }
@@ -220,15 +225,15 @@ fn spawn_retention_cleanup(pool: storage::store::DbPool, config: Arc<ConfigManag
 /// `src-tauri/resources/hw-helper/` produced by `scripts/build-helper.ps1`.
 fn resolve_helper_path(app: &App) -> PathBuf {
     if let Ok(resource_dir) = app.path().resource_dir() {
-        let p = resource_dir.join("hw-helper");
-        if p.join("hw-helper.dll").exists() {
+        let p = resource_dir.join("sysora-hw");
+        if p.join("Sysora.HwHelper.dll").exists() {
             return p;
         }
     }
     // dev fallback: walk up from CARGO_MANIFEST_DIR
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let p = manifest_dir.join("resources").join("hw-helper");
-    if p.join("hw-helper.dll").exists() {
+    if p.join("Sysora.HwHelper.dll").exists() {
         return p;
     }
     // Last resort: workspace root + resources/...
@@ -309,6 +314,8 @@ pub async fn quit_gracefully(app: AppHandle) {
 
 pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
     if matches!(event, WindowEvent::Destroyed) {
+        #[cfg(windows)]
+        crate::ipc::commands::island_cmd::dock::prune();
         #[cfg(windows)]
         if crate::ipc::commands::window_cmd::is_active_overlay_label(window.label()) {
             crate::ipc::commands::window_cmd::clear_active_overlay_hwnd();

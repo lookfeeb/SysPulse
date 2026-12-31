@@ -66,9 +66,35 @@ body.vertical.expanded #root .island-panel[data-view=tools] { width: 272px; }
 .player-text strong { font-size:15px; }
 .player-text span { color:var(--muted); font-size:12px; margin-top:3px; }
 .player-time { font:11px "Segoe UI",sans-serif; font-variant-numeric:tabular-nums; color:var(--muted); }
-.player-time progress { flex:1; width:0; height:5px; appearance:none; }
-.player-time progress::-webkit-progress-bar { background:#8795af44; border-radius:5px; }
-.player-time progress::-webkit-progress-value { background:var(--accent); border-radius:5px; }
+.player-time[hidden] { display:none; }
+.player-time input {
+  flex:1; width:0; height:16px; appearance:none; margin:0; cursor:pointer;
+  background:transparent; --progress-color:color-mix(in srgb,var(--art-color,var(--accent)) 65%,var(--ink));
+}
+.player-time input::-webkit-slider-runnable-track {
+  height:4px; border-radius:6px;
+  background:linear-gradient(to right,var(--progress-color) var(--played),#8795af44 var(--played));
+}
+.player-time input::-webkit-slider-thumb {
+  appearance:none; width:10px; height:10px; border-radius:50%; margin-top:-3px;
+  background:var(--progress-color); opacity:0;
+}
+.player-time input:disabled { cursor:default; }
+.player-time input:enabled:is(:hover,:focus-visible,:active)::-webkit-slider-thumb { opacity:1; }
+.island-player, .hover-player .mini-player:not([hidden]) {
+  background:radial-gradient(ellipse at 0% 0%, color-mix(in srgb, var(--art-color,transparent) 19%,transparent), transparent 84%);
+  border-radius:14px;
+}
+.island-player .transport .player-toggle, .mini-player .transport .player-toggle {
+  background:color-mix(in srgb,var(--art-color,#3282fa) 74%,#10234b);
+}
+.player-spectrum { display:none; }
+.player-spectrum.live {
+  display:flex; flex:none; align-items:center; margin-left:auto; gap:2px;
+  color:color-mix(in srgb,var(--art-color,var(--accent)) 60%,var(--ink));
+}
+.player-spectrum i { width:2px; height:19px; background:currentColor; border-radius:2px; transition:transform 90ms linear; }
+.app-card:not(.tools-card) .player-spectrum { display:none; }
 .transport { justify-content:center; gap:16px; margin-top:10px; }
 .transport button { display:grid; place-items:center; width:34px; height:34px; border-radius:50%; }
 .transport button svg { width:19px; height:19px; fill:currentColor; stroke:none; }
@@ -100,3 +126,44 @@ body.vertical.expanded #root .island-panel[data-view=tools] { width: 272px; }
 .vertical:not(.compact) .mini-player:not([hidden]) { flex-direction:column; padding:7px; }
 .vertical:not(.compact) .mini-player .player-track { width:100%; }
 .vertical:not(.compact) .mini-player .transport { gap:8px; }
+
+/* Music hover uses the same controls as the app card, with room for long titles. */
+
+.hover-player { position: relative; padding: 12px 16px 8px; }
+.hover-player .island-dismiss { position: absolute; top: 12px; right: 12px; }
+.hover-player .mini-player:not([hidden]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  background: none;
+  box-shadow: none;
+}
+.hover-player .mini-player .player-track {
+  padding-right: 30px;
+  width: 100%;
+  box-sizing: border-box;
+  gap: 12px;
+}
+.hover-player .player-cover {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  font-size: 24px;
+  box-shadow: 0 3px 8px #11193924;
+}
+.hover-player .player-text { line-height: 19px; }
+.hover-player .player-text strong { font-size: 14px; }
+.hover-player .player-text span { font-size: 12px; margin-top: 2px; }
+.island-panel .hover-player .mini-player .transport { gap: 18px; }
+.hover-player .mini-player .transport button { width: 36px; height: 36px; }
+.hover-player .mini-player .transport .player-toggle { width: 40px; height: 40px; }
+.hover-player .mini-player .transport svg { width: 20px; height: 20px; }
+.hover-player .mini-player .player-toggle svg { width: 22px; height: 22px; }
+
+.hover-player .mini-player:not([hidden]) {
+  background:linear-gradient(114deg,color-mix(in srgb,var(--art-color,transparent) 14%,transparent),transparent 82%);
+  margin:-6px -8px -2px;
+  padding:6px 8px 2px;
+}

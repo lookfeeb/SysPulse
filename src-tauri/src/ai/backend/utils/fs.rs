@@ -98,7 +98,7 @@ mod tests {
     #[test]
     fn failed_atomic_write_keeps_target_and_removes_temporary_file() {
         let dir =
-            std::env::temp_dir().join(format!("syspulse-atomic-write-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("sysora-atomic-write-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
         let target = dir.join("export.md");
         fs::write(&target, "stable").unwrap();

@@ -1,6 +1,6 @@
 using System.Text.Json.Serialization;
 
-namespace SysPulse.HwHelper;
+namespace Sysora.HwHelper;
 
 // ---------------------------------------------------------------------------
 // Wire format. Fields are camelCase via JsonSerializerOptions.PropertyNamingPolicy.

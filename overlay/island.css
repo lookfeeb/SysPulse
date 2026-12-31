@@ -112,8 +112,8 @@ body.vertical.expanded #root .island-panel[data-view=trends] { width: 244px; }
   display: grid;
   /* Let shadows extend into the card padding without moving the pins.
      Keep the content centered and capped at 272px (six columns). */
-  padding: 4px 6px 6px;
-  margin-block: 6px -6px;
+  padding: 9px 6px;
+  margin-block: 1px -9px;
   margin-inline: calc(max(0px, (100% - 272px) / 2) - 6px);
   grid-template-columns: repeat(auto-fit, 38px);
   justify-content: center;
@@ -124,7 +124,7 @@ body.vertical.expanded #root .island-panel[data-view=trends] { width: 244px; }
   overflow-y: auto;
   overscroll-behavior: contain;
   scroll-snap-type: y proximity;
-  scroll-padding-block: 4px 6px;
+  scroll-padding-block: 9px;
   scrollbar-width: none;
 }
 .app-grid::-webkit-scrollbar { display: none; }
@@ -137,16 +137,36 @@ body.vertical.expanded #root .island-panel[data-view=trends] { width: 244px; }
   border-radius: 11px;
   scroll-snap-align: start;
   color: #fff;
-  background: #303643;
-  box-shadow: inset 0 1px 0 #ffffff25, inset 0 0 0 1px #ffffff15, 0 2px 4px #0003;
   cursor: grab;
   touch-action: none;
 }
-.island-panel .app-pin.light-tile { background: #f5f6fa; }
-.app-pin:hover { outline: 1px solid #a8ceff; outline-offset: -1px; }
-.app-pin > * { transition: transform .15s ease-out; }
-.app-pin:hover > * { transform: translateY(-1px); }
-.app-pin:active > * { transform: scale(.91); }
+.pin-art {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  background: #303643;
+  box-shadow: inset 0 1px 0 #ffffff25, inset 0 0 0 1px #ffffff15, 0 2px 4px #0003;
+  pointer-events: none;
+}
+.app-pin.light-tile .pin-art { background: #f5f6fa; }
+.app-pin:hover { z-index: 1; }
+.app-pin:hover .pin-art { outline: 1px solid #a8ceff; outline-offset: -1px; }
+@media (prefers-reduced-motion: no-preference) {
+  .pin-art {
+    transition: transform .16s cubic-bezier(.2,.8,.36,1.12);
+  }
+  #root:not(.returning) .app-pin:not(:active) .pin-art {
+    --weight: var(--proximity, 0);
+    transform: translateY(calc(-2px * var(--weight))) scale(calc(1 + .2 * var(--weight)));
+  }
+  #root:not(.returning) .app-pin.small-snapshot .pin-art {
+    transform: translateY(calc(-3px * var(--proximity, 0)));
+  }
+  .app-pin:active .pin-art { transform: scale(.94); }
+  .returning .pin-art { transition: none; }
+}
 .pins-empty {
   grid-column: 1 / -1;
   align-self: center;
@@ -156,7 +176,7 @@ body.vertical.expanded #root .island-panel[data-view=trends] { width: 244px; }
 }
 .app-pin img, .pin-letter { width: 36px; height: 36px; pointer-events: none; }
 .app-pin img { width: 34px; height: 34px; object-fit: contain; border-radius: 8px; }
-.island-panel .app-pin.full-tile { background: transparent; box-shadow: none; }
+.app-pin.full-tile .pin-art { background: transparent; box-shadow: none; }
 .app-pin.full-tile img {
   width: 100%;
   height: 100%;
@@ -298,6 +318,15 @@ body.vertical.expanded #root .island-panel[data-view=trends] { width: 244px; }
 .notice-meta time { flex: none; margin-left: auto; color: #afb8c9; font-weight: 400; font-variant-numeric: tabular-nums; }
 .notice-copy strong, .notice-copy small { display: block; margin-top: 2px; }
 .notice-copy small { color: #c6ccda; font-size: 12px; }
+.notice-row:not(.detailed) .notice-copy .reply-excerpt {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  line-height: 15px;
+}
+.vertical:not(.compact) [data-view=apps] .notice-copy .reply-excerpt { line-height: 14px; }
 .vertical .island-empty { flex-direction: column; text-align: center; padding: 14px 4px 0; }
 .vertical .app-grid {
   grid-template-columns: repeat(auto-fit, 36px);
@@ -455,12 +484,6 @@ body.expanded .island-control:focus-visible { opacity: 1; }
   padding: 3px 8px;
   border-radius: 12px;
   background: var(--chip);
-}
-@media (prefers-reduced-motion: no-preference) {
-  .app-card, [data-view=apps] .recent-heading, [data-view=apps] .recent-list {
-    animation: glass-appear .14s ease-out;
-  }
-  @keyframes glass-appear { from { filter: brightness(1.08); } }
 }
 /* A quiet opaque surface keeps desktop edges out of the notification list. */
 body.expanded .island-panel[data-view=history] {

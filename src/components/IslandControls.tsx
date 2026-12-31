@@ -1,9 +1,12 @@
 import { Button, Segmented, Select, Switch } from "antd";
-import { ControlOutlined, ToolOutlined } from "@ant-design/icons";
+import { defaultSections, overviewSections, sectionNames } from "@/utils/islandSections";
+import { ArrowUpOutlined, ArrowDownOutlined, ControlOutlined, ToolOutlined } from "@ant-design/icons";
 import type { OverlayConfig } from "@/bindings";
 import { appearance, defaultAppearance, compactMetrics, islandStyle } from "@/utils/islandAppearance";
 
 const toggles = [
+  ["musicSpectrum", "实时频谱", "播放时分析默认输出设备的系统混音，仅显示频段强度，不保存音频。"],
+  ["dockPreview", "窗口缩略图", "悬停固定应用时预览窗口。开启「隐藏消息预览」后自动隐藏。"],
   ["hideFullscreen", "全屏时隐藏", "退出游戏或视频全屏后自动恢复。"],
   ["wheelVolume", "滚轮调节音量", "每格调节 2%，中键切换静音。"],
   ["autoRetract", "边缘自动收纳", "闲置 4 秒缩成细条，移入恢复。"],
@@ -21,7 +24,7 @@ const controls = [
 ] as const;
 
 export function IslandControls({ page, config, disabled, update }: {
-  page: "general" | "appearance" | "tools";
+  page: "general" | "appearance" | "tools" | "music" | "dock";
   config: OverlayConfig;
   disabled: boolean;
   update: (changes: Partial<OverlayConfig>) => void;
@@ -29,8 +32,14 @@ export function IslandControls({ page, config, disabled, update }: {
   const values = { ...defaultAppearance, ...config };
   const style = islandStyle(config);
   const compact = style !== "classic";
+  const sections = overviewSections(config.overviewSections);
   const general = page === "general";
   const hover = config.hoverApps ? "apps" : config.hoverTrends ? "trends" : "off";
+  if(page==="music"||page==="dock"){
+    const [key,label,hint]=toggles[page==="music"?0:1];
+    return <div className="island-row island-option"><div>{label}<div className="overlay-hint">{hint}</div></div>
+      <Switch checked={!!config[key]} disabled={disabled} aria-label={label} onChange={v=>update({[key]:v})}/></div>;
+  }
   if (page === "appearance") return (
     <div className="island-look">
       <div className="island-row">
@@ -78,10 +87,37 @@ export function IslandControls({ page, config, disabled, update }: {
         options={[{label:"不展开",value:"off"}, {label:"性能曲线",value:"trends"}, {label:"应用面板",value:"apps"}]}
         onChange={mode => update({hoverApps: mode === "apps", hoverTrends: mode === "trends"})} />
     </div>}
-    {general && <div className="overlay-hint">{compact ? "悬停查看近 60 秒的 CPU、内存和上下行网速，单击打开应用和通知。" : hover === "trends"
-      ? "展示近 60 秒的 CPU、内存与网速。单击打开应用。"
-      : hover === "apps" ? "移开自动收起，单击保持展开。" : "单击监控条打开应用和通知。"}</div>}
-    {(general ? toggles : tools).map(([key, label, hint]) => <div className="island-row island-option" key={key}>
+    {general && <div className="overlay-hint">{compact ? "悬停查看音乐、编程任务、系统概览、固定应用和未读消息。悬停铃铛可单独查看未读消息。" : hover === "trends"
+      ? "展示近 60 秒的 CPU、内存与网速。播放音乐时同时显示播放控制、固定应用和未读消息。"
+      : hover === "apps" ? "移开自动收起，单击保持展开。播放音乐时悬停可直接控制播放。" : "单击监控条打开应用和通知。"}</div>}
+    {general && (compact || hover !== "off") && <details className="island-appearance">
+      <summary>悬停面板 · 排序与显示</summary>
+      {[...sections, ...defaultSections.filter(key => !sections.includes(key))].map((key,index) => {
+        const name = sectionNames[key];
+        const visible = sections.includes(key);
+        function move(delta: number) {
+          const next = [...sections];
+          next.splice(index,1);
+          next.splice(index+delta,0,key);
+          update({overviewSections:next});
+        }
+        return <div className="island-row island-option" key={key}>
+          <span>{name}</span>
+          <div>
+            {visible && <>
+              <Button type="text" size="small" disabled={disabled || index === 0} aria-label={"上移"+name}
+                icon={<ArrowUpOutlined/>} onClick={() => move(-1)} />
+              <Button type="text" size="small" disabled={disabled || index === sections.length - 1} aria-label={"下移"+name}
+                icon={<ArrowDownOutlined/>} onClick={() => move(1)} />
+            </>}
+            <Switch checked={visible} disabled={disabled || (visible && sections.length === 1)}
+              aria-label={"悬停显示"+name} onChange={on => update({overviewSections:on ? [...sections,key] : sections.filter(x=>x!==key)})}/>
+          </div>
+        </div>;
+      })}
+      <Button size="small" disabled={disabled} onClick={() => update({overviewSections:defaultSections})}>恢复默认顺序</Button>
+    </details>}
+    {(general ? toggles.slice(2) : tools).map(([key, label, hint]) => <div className="island-row island-option" key={key}>
       <div>{label}<div className="overlay-hint">{hint}</div></div>
       <Switch checked={!!config[key]} disabled={disabled} aria-label={label} onChange={v => update({[key]: v})} />
     </div>)}

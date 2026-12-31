@@ -1,0 +1,71 @@
+/* Keep the icon and its hit target still. Only the small highlight layers move. */
+.task-orbit {
+  display: grid;
+  place-items: center;
+  flex: none;
+  position: relative;
+  isolation: isolate;
+}
+.summary-open .task-orbit { margin-right: 9px; }
+/* Reserve the 3px halo plus rounding room before the flex label gets ellipsized. */
+.compiler .task-orbit { margin-left: 4px; }
+.vertical .compiler .task-orbit { margin: 4px 0 0; }
+.summary-open .task-orbit .coding-icon { margin: 0; }
+.task-summary, .compiler { position: relative; }
+.task-summary { overflow: hidden; }
+.compiler time[hidden] { display: none; }
+.task-summary .summary-status { overflow: hidden; text-overflow: ellipsis; }
+
+@media (prefers-reduced-motion: no-preference) {
+  #root[data-task-motion] :is(.task-summary[data-state=running]:not([hidden]),.strip-activity:not([data-waiting]) .compiler:not([hidden])) {
+    --task-blue: #256bff;
+    --task-cyan: #04cfc2;
+    --task-violet: #9161ff;
+    & .task-orbit > span { border-radius: 50%; }
+    & .task-orbit::before {
+      content: "";
+      position: absolute;
+      inset: -3px;
+      z-index: -1;
+      border-radius: 50%;
+      background: conic-gradient(transparent 5%,var(--task-violet) 29%,var(--task-blue) 49%,transparent 51%,var(--task-blue) 75%,var(--task-cyan) 99%,transparent);
+      mask: radial-gradient(closest-side,transparent calc(100% - 2.5px),black calc(100% - 2px));
+      animation: task-orbit 1.65s linear infinite;
+    }
+    &::after {
+      content: "";
+      position: absolute;
+      pointer-events: none;
+      left: 0;
+      bottom: 0;
+      height: 2px;
+      width: 42%;
+      background: linear-gradient(to right,transparent,var(--task-violet),var(--task-blue),var(--task-cyan),transparent);
+      animation: task-sweep 1.65s ease-in-out infinite alternate;
+    }
+  }
+  #root[data-task-motion] .strip-activity:not([data-waiting]) .compiler:not([hidden])::after {
+    bottom: -4px;
+  }
+  body.vertical #root[data-task-motion] .strip-activity:not([data-waiting]) .compiler:not([hidden])::after {
+    left: -4px;
+    top: 0;
+    width: 2px;
+    height: 42%;
+    background: linear-gradient(transparent,var(--task-violet),var(--task-blue),var(--task-cyan),transparent);
+    animation-name: task-sweep-down;
+  }
+  body.vertical[data-edge=right] #root[data-task-motion] .strip-activity:not([data-waiting]) .compiler:not([hidden])::after {
+    left: auto;
+    right: -4px;
+  }
+  @keyframes task-orbit { to { transform: rotate(1turn); } }
+  @keyframes task-sweep {
+    from { transform: translateX(0); }
+    to { transform: translateX(138%); }
+  }
+  @keyframes task-sweep-down {
+    from { transform: translateY(0); }
+    to { transform: translateY(138%); }
+  }
+}

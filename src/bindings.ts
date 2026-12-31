@@ -107,6 +107,18 @@ async islandDisplays() : Promise<IslandDisplay[]> {
 async islandTakeoverStatus() : Promise<TakeoverStatus> {
     return await TAURI_INVOKE("island_takeover_status");
 },
+async islandUsbAction(key: string, letter: string) : Promise<null> {
+    return await TAURI_INVOKE("island_usb_action", { key, letter });
+},
+async islandSystemActivity() : Promise<JsonValue> {
+    return await TAURI_INVOKE("island_system_activity");
+},
+async islandOpenNotice(key: string) : Promise<boolean> {
+    return await TAURI_INVOKE("island_open_notice", { key });
+},
+async islandGit(id: string) : Promise<[string, string, number, number, number, number | null] | null> {
+    return await TAURI_INVOKE("island_git", { id });
+},
 /**
  * Zero toggles mute. Signed wheel steps adjust the default render endpoint.
  */
@@ -116,8 +128,14 @@ async islandVolume(steps: number) : Promise<[number, boolean]> {
 async islandOpenCoding(source: string, id: string, onlyTool: boolean) : Promise<string> {
     return await TAURI_INVOKE("island_open_coding", { source, id, onlyTool });
 },
-async islandMedia(source: string, action: string, previous: string[]) : Promise<IslandMedia> {
-    return await TAURI_INVOKE("island_media", { source, action, previous });
+async islandMedia(source: string, action: string, previous: string[], position: number | null) : Promise<IslandMedia> {
+    return await TAURI_INVOKE("island_media", { source, action, previous, position });
+},
+async islandSpectrum() : Promise<number[] | null> {
+    return await TAURI_INVOKE("island_spectrum");
+},
+async islandDockPreview(id: string, bounds: [number, number, number, number] | null, activate: number | null, page: number | null) : Promise<([number, string, boolean])[]> {
+    return await TAURI_INVOKE("island_dock_preview", { id, bounds, activate, page });
 },
 async islandBandwidth() : Promise<BandwidthProcess[] | null> {
     return await TAURI_INVOKE("island_bandwidth");
@@ -258,7 +276,7 @@ export type FanControlMode = "bios" | "manual" | "curve"
 export type FanControlStatus = { fuseHold: boolean; fuseReason: string | null; maxTempC: number | null; entries: FanControlEntry[] }
 export type FanCurvePoint = { tempC: number; pwm: number }
 export type FanHw = { id: string; name: string; rpm: number | null; pwmPercent: number | null; controllable: boolean }
-export type GeneralConfig = { sampleIntervalMs: number; 
+export type GeneralConfig = { sampleIntervalMs: number;
 /**
  * When true, the sampler dynamically adjusts the interval based on system activity.
  * Active (CPU>50% or net>1MB/s) → 500ms, idle → 2000ms.
@@ -278,7 +296,7 @@ export type IslandAnchor = { edge: IslandEdge; monitorX: number; monitorY: numbe
 export type IslandApp = { id: string; name: string; icon: string }
 export type IslandDisplay = { name: string; x: number; y: number; scale: number; width: number; height: number }
 export type IslandEdge = "top" | "left" | "right"
-export type IslandMedia = { sources: string[]; selected: string; title: string; artist: string; cover: string | null; playing: boolean; canToggle: boolean; canNext: boolean; canPrevious: boolean; elapsed: number; duration: number }
+export type IslandMedia = { sources: string[]; selected: string; title: string; artist: string; cover: string | null; playing: boolean; canToggle: boolean; canNext: boolean; canPrevious: boolean; canSeek: boolean; elapsed: number; duration: number }
 export type IslandRule = { source: string; durationMs: number }
 export type IslandScene = { name: string; items: OverlayItem[]; islandFont: string; islandFontSize: number; islandIconSize: number; islandOpacity: number; islandRadius: number; islandPalette: string; hideFullscreen: boolean; quietIsland: boolean; quietUntil: number; noticeDurationMs: number; privatePreviews: boolean; mutedSources: string[]; noticeRules: IslandRule[] }
 export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
@@ -294,15 +312,15 @@ export type NetworkConfig = { monitorMode: NetworkMonitorMode; monitorInterfaces
 export type NetworkMonitorMode = "all" | "specified"
 export type NetworkSnapshot = { interfaces: InterfaceStats[]; total: InterfaceStats; sampleIntervalMs: number }
 export type OpenPathArgs = { path: string }
-export type OverlayConfig = { desktop: boolean; hideFullscreen: boolean; wheelVolume: boolean; hoverTrends: boolean; hoverApps: boolean; autoRetract: boolean; islandStyle: string; monitorMode: string; scene: string; scenes: IslandScene[]; noticeRules: IslandRule[]; 
+export type OverlayConfig = { desktop: boolean; hideFullscreen: boolean; wheelVolume: boolean; hoverTrends: boolean; hoverApps: boolean; overviewSections: string[]; musicSpectrum: boolean; islandOptions?: Partial<{ [key in string]: string }>; dockPreview: boolean; autoRetract: boolean; islandStyle: string; monitorMode: string; scene: string; scenes: IslandScene[]; noticeRules: IslandRule[];
 /**
  * Enable threshold-based hardware notices in the overlay.
  */
-hardwareAlerts: boolean; cpuAlertC: number; memoryAlertPct: number; 
+hardwareAlerts: boolean; cpuAlertC: number; memoryAlertPct: number;
 /**
  * Explicit opt-in for local clipboard history.
  */
-clipboardHistory: boolean; bandwidthMonitor: boolean; islandFont: string; islandFontSize: number; islandIconSize: number; islandOpacity: number; islandRadius: number; islandPalette: string; foldTray: boolean; manageBanners: boolean; codingHooks: boolean; trayPins: string[]; 
+clipboardHistory: boolean; bandwidthMonitor: boolean; islandFont: string; islandFontSize: number; islandIconSize: number; islandOpacity: number; islandRadius: number; islandPalette: string; foldTray: boolean; manageBanners: boolean; codingHooks: boolean; trayPins: string[];
 /**
  * Leave these pinned apps in their original Windows tray positions.
  */
@@ -312,7 +330,7 @@ export type OverlayTooltipRegion = { key: string; left: number; top: number; rig
 export type OverlayTooltipRegionsArgs = { regions: OverlayTooltipRegion[] }
 export type PathDetail = { path: string; sizeBytes: number; fileCount: number; matchedRule: string; source: string; volumeSerial: number | null; fileId: number | null }
 export type ResetFanControlArgs = { fanId: string }
-export type ResizeArgs = { width: number; height: number; expanded: boolean | null; 
+export type ResizeArgs = { width: number; height: number; expanded: boolean | null;
 /**
  * Logical strip width, strip height, panel height and gap for a split window region.
  */
@@ -325,7 +343,7 @@ export type SetFanManualArgs = { fanId: string; pwm: number }
 export type Snapshot = { timestampMs: number; cpu: CpuSnapshot; memory: MemorySnapshot; network: NetworkSnapshot }
 export type TAURI_CHANNEL<TSend> = null
 export type TakeoverStatus = { folded: string[]; hidden: string[]; banners: number; hooks: string[]; warnings: string[] }
-export type TrayState = { id: string; snapshot: string; unread: number | null; syncing: boolean }
+export type TrayState = { id: string; snapshot: string; foreground: boolean; unread: number | null; syncing: boolean }
 export type UpdateDownloadEvent = { event: "Started"; data: { contentLength: number | null } } | { event: "Progress"; data: { downloaded: number; contentLength: number | null } } | { event: "Verifying" } | { event: "Installing" }
 export type UsbInterfaceDetails = { logicalPortCount: number; userConnectable: boolean | null; maximumSpeedSource: string | null; deviceCapability: string | null; deviceCapabilitySource: string | null; topologyNote: string | null }
 

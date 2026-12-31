@@ -1,7 +1,7 @@
 """Read-only helper protocol probe with optional bounded CPU/disk load.
 
 Only snapshot/shutdown requests are sent; no fan writes or real cache cleanup.
-Outputs measurements under target/hw-validation. Run explicitly, not in CI.
+Outputs measurements under the Sysora tests cache. Run explicitly, not in CI.
 """
 import argparse
 import ctypes
@@ -12,10 +12,14 @@ import multiprocessing as mp
 import os
 from pathlib import Path
 import queue
+import sys
 import subprocess
 import threading
 import time
 import uuid
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from cache_paths import cache_dir
 
 
 class ProcessMemory(ctypes.Structure):
@@ -80,7 +84,7 @@ def main():
         with helper_path.open("rb") as binary:
             return hashlib.file_digest(binary, "sha256").hexdigest()
     binary_hash = helper_hash()
-    folder = args.output_dir or Path(__file__).resolve().parents[2] / "target" / "hw-validation"
+    folder = args.output_dir or cache_dir() / "tests" / "hw-validation" / "run"
     folder.mkdir(parents=True, exist_ok=True)
     messages = queue.Queue()
     samples = []

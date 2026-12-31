@@ -4,7 +4,7 @@ using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text;
 using LibreHardwareMonitor.Hardware;
-using SysPulse.HwHelper;
+using Sysora.HwHelper;
 
 if (args.Contains("--benchmark")) { HelperBenchmarks.Run(); return; }
 

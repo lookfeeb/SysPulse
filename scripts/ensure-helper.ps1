@@ -12,16 +12,16 @@
 $ErrorActionPreference = "Stop"
 
 $root = Split-Path -Parent $PSScriptRoot
-$assembly = Join-Path $root "src-tauri\resources\hw-helper\hw-helper.dll"
+$assembly = Join-Path $root "src-tauri\resources\hw-helper\Sysora.HwHelper.dll"
 $helperDir = Join-Path $root "hw-helper"
 
 function Test-ModuleBundle {
     $directory = Split-Path $assembly
-    foreach ($file in @("hw-helper.dll", "hw-helper.deps.json", "hw-helper.runtimeconfig.json", "hostfxr.dll", "LibreHardwareMonitorLib.dll")) {
+    foreach ($file in @("Sysora.HwHelper.dll", "Sysora.HwHelper.deps.json", "Sysora.HwHelper.runtimeconfig.json", "hostfxr.dll", "LibreHardwareMonitorLib.dll")) {
         if (-not (Test-Path -LiteralPath (Join-Path $directory $file) -PathType Leaf)) { return $false }
     }
     try {
-        $config = Get-Content -LiteralPath (Join-Path $directory "hw-helper.runtimeconfig.json") -Raw | ConvertFrom-Json
+        $config = Get-Content -LiteralPath (Join-Path $directory "Sysora.HwHelper.runtimeconfig.json") -Raw | ConvertFrom-Json
         $version = $config.runtimeOptions.framework.version
         return $version -match '^\d+\.\d+\.\d+$' -and (Test-Path -LiteralPath (Join-Path $directory "shared\Microsoft.NETCore.App\$version\coreclr.dll"))
     } catch { return $false }
@@ -41,9 +41,9 @@ function Get-LatestSourceWriteTime {
 }
 
 if (Test-ModuleBundle) {
-    $assemblyTime = (Get-Item -LiteralPath (Join-Path (Split-Path $assembly) "hw-helper.runtimeconfig.json")).LastWriteTimeUtc
+    $assemblyTime = (Get-Item -LiteralPath (Join-Path (Split-Path $assembly) "Sysora.HwHelper.runtimeconfig.json")).LastWriteTimeUtc
     $sourceTime = Get-LatestSourceWriteTime
-    foreach ($script in @($PSCommandPath, (Join-Path $PSScriptRoot "build-helper.ps1"))) {
+    foreach ($script in @($PSCommandPath, (Join-Path $root "src-tauri/icons/icon.ico"), (Join-Path $PSScriptRoot "build-helper.ps1"), (Join-Path $PSScriptRoot "cache-dir.ps1"), (Join-Path $root "Directory.Build.props"))) {
         $time = (Get-Item -LiteralPath $script).LastWriteTimeUtc
         if ($time -gt $sourceTime) { $sourceTime = $time }
     }
@@ -53,7 +53,7 @@ if (Test-ModuleBundle) {
     }
     Write-Host ">>> hw-helper sources changed; rebuilding..." -ForegroundColor Yellow
 } else {
-    Write-Host ">>> hw-helper.dll missing; running build-helper.ps1..." -ForegroundColor Yellow
+    Write-Host ">>> Sysora.HwHelper.dll missing; running build-helper.ps1..." -ForegroundColor Yellow
 }
 
 & (Join-Path $PSScriptRoot "build-helper.ps1")

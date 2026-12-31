@@ -126,6 +126,13 @@ export async function checkIslandSettings() {
     await new Promise(resolve => setTimeout(resolve, 320));
   };
   const before = pinsFixture.checks;
+  await toggle("双活动分区");
+  check(config().islandOptions?.dual === "0", "Dual activity toggle was not persisted");
+  await toggle("动态伸缩");
+  await click('[aria-label="恢复默认 · 双活动分区"]');
+  check(config().islandOptions?.dual === "1" && config().islandOptions?.dynamic === "0",
+    "Restoring dual activity changed another preference");
+  await click('[aria-label="恢复默认 · 动态伸缩"]');
   await toggle("滚轮调节音量");
   await toggle("边缘自动收纳");
   await hover("trends");
@@ -137,7 +144,7 @@ export async function checkIslandSettings() {
   check(!config().hoverTrends && config().hoverApps, "Expected apps only");
   await hover("off");
   check(!config().hoverApps && !config().hoverTrends, "Hover not disabled");
-  await tab("tools");
+  await tab("system");
   await toggle("硬件异常提醒");
   check(config().hardwareAlerts && panel.querySelector(".alert-thresholds"), "Thresholds missing");
   await tab("appearance");
@@ -172,7 +179,7 @@ export async function checkIslandSettings() {
   check(pinsFixture.checks === before && !pinsFixture.permissions, "Unexpected takeover check");
   await tab("apps");
   const groups = panel.querySelectorAll(".ant-tabs-tabpane-active .island-group");
-  check(groups.length === 1 && groups[0].querySelector(".island-symbol.apps"), "Expected only tray app management");
+  check(groups.length >= 1 && groups[0].querySelector(".island-symbol.apps") && panel.querySelector('[aria-label="运行指示点"]'), "Expected tray management and Dock indicators");
   check(pinsFixture.checks > before && !pinsFixture.scans, "Collapsed pins scanned");
   await click(".island-pins summary");
   check(pinsFixture.scans > 0, "Expanded pins not scanned");
@@ -197,7 +204,7 @@ export async function checkIslandPins() {
   const check = (ok: unknown, reason: string) => { if (!ok) throw new Error(reason); };
   const order = () => [...document.querySelectorAll<HTMLElement>("[data-pin-id]")].map(e => e.dataset.pinId);
   const click = (selector: string) => document.querySelector<HTMLElement>(selector)!.click();
-  const original = ["syspulse.exe", "example.exe", "music.exe", "offline.exe"];
+  const original = ["sysora.exe", "example.exe", "music.exe", "offline.exe"];
   await pinsFixture.replace(original);
   await wait();
   click('.island-tabs [data-node-key="apps"] .ant-tabs-tab-btn');
@@ -210,13 +217,13 @@ export async function checkIslandPins() {
   for (const state of ["自身图标", "已隐藏", "仅折叠到 ∧", "未确认隐藏", "未检测到应用"]) {
     check(text.includes(state), "Missing " + state);
   }
-  check(document.querySelector('[aria-label="上移 SysPulse"]')!.hasAttribute("disabled"), "Up boundary");
+  check(document.querySelector('[aria-label="上移 Sysora"]')!.hasAttribute("disabled"), "Up boundary");
   check(document.querySelector('[aria-label="下移 offline"]')!.hasAttribute("disabled"), "Down boundary");
   const keep = (id: string) => document.querySelector<HTMLInputElement>(
     '[data-pin-id="' + id + '.exe"] input[type=checkbox]');
   const state = (id: string) => document.querySelector<HTMLElement>(
     '[data-pin-id="' + id + '.exe"] .island-pin-status')?.dataset.state;
-  check(!keep("syspulse"), "Own icon must not offer exceptions");
+  check(!keep("sysora"), "Own icon must not offer exceptions");
   fixture.failNext = true;
   keep("example")!.click();
   await wait(290);
@@ -241,12 +248,12 @@ export async function checkIslandPins() {
   await wait(290);
   check(state("offline") === "kept", "Offline preference");
   const before = pinsFixture.edits;
-  click('[aria-label="下移 SysPulse"]');
+  click('[aria-label="下移 Sysora"]');
   await wait(25);
   click('[aria-label="取消固定 offline"]');
   await wait();
-  check(pinsFixture.edits === before + 1 && order()[1] === "syspulse.exe", "Concurrent edits");
-  click('[aria-label="上移 SysPulse"]');
+  check(pinsFixture.edits === before + 1 && order()[1] === "sysora.exe", "Concurrent edits");
+  click('[aria-label="上移 Sysora"]');
   await wait();
   check(order().join() === original.join(), "Wrong order");
   pinsFixture.failEdit = true;

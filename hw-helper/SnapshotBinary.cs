@@ -1,5 +1,5 @@
 using System.Text;
-namespace SysPulse.HwHelper;
+namespace Sysora.HwHelper;
 
 /// SPW2 snapshot: little endian, u32 byte-length UTF-8, one-byte presence flags.
 /// Only the ABI worker owns this reusable buffer. No JSON or managed references cross FFI.

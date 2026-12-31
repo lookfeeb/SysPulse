@@ -53,6 +53,12 @@ pub struct OverlayConfig {
     pub wheel_volume: bool,
     pub hover_trends: bool,
     pub hover_apps: bool,
+    pub overview_sections: Vec<String>,
+    pub music_spectrum: bool,
+    #[serde(default)]
+    #[specta(optional)]
+    pub island_options: std::collections::BTreeMap<String, String>,
+    pub dock_preview: bool,
     pub auto_retract: bool,
     pub island_style: String,
     pub monitor_mode: String,
@@ -143,6 +149,12 @@ impl Default for OverlayConfig {
             wheel_volume: false,
             hover_trends: false,
             hover_apps: false,
+            overview_sections: ["music", "coding", "metrics", "apps", "unread"]
+                .map(String::from)
+                .to_vec(),
+            music_spectrum: false,
+            island_options: Default::default(),
+            dock_preview: false,
             auto_retract: false,
             island_style: "classic".into(),
             monitor_mode: "fixed".into(),

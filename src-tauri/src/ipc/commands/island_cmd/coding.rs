@@ -1,4 +1,5 @@
-//! Monitor changed files only. Never send prompts or replies to the overlay.
+//! Only monitor changed files. Codex notifications may include a bounded final-answer excerpt.
+mod insights;
 pub(super) mod tasks;
 use super::*;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -99,6 +100,11 @@ impl Tool {
 }
 
 fn records(path: &Path) -> Option<Vec<Value>> {
+    read_batch(path, &mut 0)
+}
+
+// Retain only byte offsets. JSON snapshots can be rewritten in place.
+fn read_batch(path: &Path, cursor: &mut u64) -> Option<Vec<Value>> {
     let mut f = File::open(path).ok()?;
     let len = f.metadata().ok()?.len();
     let json = path.extension()?.to_str()? == "json";
@@ -106,14 +112,20 @@ fn records(path: &Path) -> Option<Vec<Value>> {
     if json && len > limit {
         return None;
     }
-    f.seek(SeekFrom::Start(len.saturating_sub(limit))).ok()?;
+    let offset = if !json && *cursor <= len { *cursor } else { 0 };
+    let start = offset.max(len.saturating_sub(limit));
+    f.seek(SeekFrom::Start(start)).ok()?;
     let mut bytes = Vec::new();
-    f.take(limit).read_to_end(&mut bytes).ok()?;
+    f.take(len - start).read_to_end(&mut bytes).ok()?;
     if json {
         let mut v: Value = serde_json::from_slice(&bytes).ok()?;
         let rows = v["messages"].as_array_mut()?;
         return Some(rows.split_off(rows.len().saturating_sub(256)));
     }
+    *cursor = bytes
+        .iter()
+        .rposition(|b| *b == b'\n')
+        .map_or(start, |i| start + i as u64 + 1);
     let mut rows: Vec<Value> = bytes
         .rsplit(|c| *c == b'\n')
         .filter(|line| !line.is_empty())
@@ -165,6 +177,90 @@ fn completion(rows: &[Value], tool: Tool) -> Option<i64> {
     None
 }
 
+// Read only the final answer. Never use prompts, tool output, progress updates
+// or a previous turn as fallback when the completion payload omits the text.
+fn codex_reply(rows: &[Value], index: usize) -> Option<&str> {
+    let end = &rows[index]["payload"];
+    if let Some(text) = end["last_agent_message"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+    {
+        return Some(text);
+    }
+    for row in rows[..index].iter().rev() {
+        let payload = &row["payload"];
+        if let (Some(a), Some(b)) = (end["turn_id"].as_str(), payload["turn_id"].as_str()) {
+            if a != b {
+                break;
+            }
+        }
+        match (row["type"].as_str(), payload["type"].as_str()) {
+            (Some("event_msg"), Some("agent_message")) if payload["phase"] == "final_answer" => {
+                return payload["message"].as_str();
+            }
+            (Some("response_item"), Some("message"))
+                if payload["role"] == "assistant" && payload["phase"] == "final_answer" =>
+            {
+                return payload["content"]
+                    .as_array()?
+                    .iter()
+                    .filter(|part| part["type"] == "output_text")
+                    .filter_map(|part| part["text"].as_str())
+                    .find(|text| !text.trim().is_empty());
+            }
+            (Some("event_msg"), Some("token_count")) => continue,
+            _ => break,
+        }
+    }
+    None
+}
+
+fn excerpt(text: &str) -> Option<String> {
+    let mut chars = text.trim().chars();
+    let mut out: String = chars.by_ref().take(240).collect();
+    if out.is_empty() {
+        return None;
+    }
+    // Suppress the entire excerpt before IPC, including partial credentials
+    // at the truncation boundary. Only final assistant messages reach here.
+    let lower = out.to_ascii_lowercase();
+    if [
+        "```",
+        "-----begin ",
+        "bearer ",
+        "authorization:",
+        "sk-",
+        "ghp_",
+        "github_pat_",
+        "xoxb-",
+        "api_key",
+        "api-key",
+        "apikey",
+        "password",
+        "secret",
+        "access_token",
+        "token=",
+        "token:",
+        "--token",
+        "--header",
+        "密钥",
+        "密码",
+        "私钥",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+        || out
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|word| word.len() >= 32)
+    {
+        return Some("回复可能包含敏感信息，请在客户端查看".to_owned());
+    }
+    if chars.next().is_some() {
+        out.push('…');
+    }
+    Some(out)
+}
+
 pub(super) fn client_dirs(home: &Path) -> [PathBuf; 3] {
     let folder = |var: &str, default: &str| {
         std::env::var_os(var)
@@ -194,12 +290,12 @@ fn roots(home: &Path) -> Vec<(PathBuf, Tool)> {
 
 struct SessionWatch {
     tasks: tasks::Tracker,
-    links: Vec<Option<String>>,
     watcher: RecommendedWatcher,
     events: mpsc::Receiver<PathBuf>,
     watched: HashSet<PathBuf>,
     pending: HashMap<PathBuf, Instant>,
-    last: HashMap<PathBuf, i64>,
+    offsets: HashMap<PathBuf, u64>,
+    last: HashMap<(PathBuf, String), i64>,
     since: i64,
     roots: Vec<(PathBuf, Tool)>,
 }
@@ -227,11 +323,11 @@ impl SessionWatch {
         })?;
         Ok(Self {
             tasks: tasks::Tracker::default(),
-            links: vec![],
             watcher,
             events,
             watched: HashSet::new(),
             pending: HashMap::new(),
+            offsets: HashMap::new(),
             last: HashMap::new(),
             since: chrono::Utc::now().timestamp_millis(),
             roots,
@@ -252,8 +348,7 @@ impl SessionWatch {
         }
     }
 
-    fn collect(&mut self) -> Vec<Tool> {
-        self.links.clear();
+    fn collect(&mut self) -> Vec<Notice> {
         for path in self.events.try_iter().take(512) {
             self.pending.entry(path).or_insert_with(Instant::now);
         }
@@ -268,24 +363,69 @@ impl SessionWatch {
             else {
                 return false;
             };
-            let Some(rows) = records(path) else {
+            if self.offsets.len() >= 128 && !self.offsets.contains_key(path) {
+                self.offsets.clear();
+            }
+            let cursor = self.offsets.entry(path.clone()).or_default();
+            let incremental = *cursor > 0;
+            let Some(mut rows) = read_batch(path, cursor) else {
                 return false;
             };
-            let link = self.tasks.ingest(root, path, *tool, &rows, now, self.since);
-            let Some(time) = completion(&rows, *tool) else {
+            if rows.is_empty() {
                 return false;
-            };
-            if time >= self.since
-                && (now - 90_000..=now + 5000).contains(&time)
-                && self.last.get(path).map_or(true, |last| *last < time)
+            }
+            // Recover a final answer written in a previous batch only when
+            // the explicit completion omits its own text.
+            if incremental
+                && *tool == Tool::Codex
+                && rows
+                    .iter()
+                    .enumerate()
+                    .any(|(i, v)| tool.completion(v).is_some() && codex_reply(&rows, i).is_none())
             {
-                self.last.insert(path.clone(), time);
-                notices.push(*tool);
-                self.links.push(link);
+                if let Some(tail) = records(path) {
+                    rows = tail;
+                }
+            }
+            let link = self.tasks.ingest(root, path, *tool, &rows, now, self.since);
+            let mut add = |time: i64, index: Option<usize>| {
+                if time < self.since || !(now - 90_000..=now + 5000).contains(&time) {
+                    return;
+                }
+                let turn = index
+                    .and_then(|i| rows[i]["payload"]["turn_id"].as_str())
+                    .unwrap_or_default();
+                let key = (path.clone(), turn.to_owned());
+                if self
+                    .last
+                    .get(&key)
+                    .is_some_and(|last| !turn.is_empty() || *last >= time)
+                {
+                    return;
+                }
+                self.last.insert(key, time);
+                let mut notice = Notice::coding(tool.name());
+                notice.session = link.clone();
+                if let Some(body) = index.and_then(|i| codex_reply(&rows, i)).and_then(excerpt) {
+                    notice.body = body;
+                }
+                notices.push((time, notice));
+            };
+            if *tool == Tool::Codex {
+                // A single filesystem event can cover several turns, including
+                // a completion followed immediately by the next task_started.
+                for (i, row) in rows.iter().enumerate() {
+                    if let Some(time) = tool.completion(row) {
+                        add(time, Some(i));
+                    }
+                }
+            } else if let Some(time) = completion(&rows, *tool) {
+                add(time, None);
             }
             false
         });
-        notices
+        notices.sort_by_key(|(time, _)| *time);
+        notices.into_iter().map(|(_, notice)| notice).collect()
     }
 }
 
@@ -297,7 +437,7 @@ pub(super) fn start(app: AppHandle) {
         let mut session = None;
         let mut tick = 0;
         let mut signals = vec![];
-        let mut last = HashMap::<&str, Instant>::new();
+        let mut last = HashMap::<String, Instant>::new();
         let mut pending = Vec::<(&str, Instant)>::new();
         while !crate::app::is_shutting_down() {
             let cfg = app.state::<AppState>().config.snapshot().overlay;
@@ -329,14 +469,12 @@ pub(super) fn start(app: AppHandle) {
                     }
                     let finished = w.collect();
                     w.tasks.publish(&app, tick == 0);
-                    for (tool, link) in finished.into_iter().zip(w.links.drain(..)) {
-                        let name = tool.name();
+                    for notice in finished {
+                        let name = notice.source.as_str();
                         if let Some(i) = pending.iter().position(|(n, _)| *n == name) {
                             pending.remove(i);
                         }
-                        last.insert(name, Instant::now());
-                        let mut notice = Notice::coding(name);
-                        notice.session = link;
+                        last.insert(notice.source.clone(), Instant::now());
                         let _ = notice.send(&app);
                     }
                 }
@@ -371,6 +509,106 @@ pub(super) fn start(app: AppHandle) {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn codex_uses_only_the_current_final_answer_and_limits_unicode() {
+        let end = json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"a"}});
+        let answer = json!({"type":"event_msg","payload":{"type":"agent_message",
+            "phase":"final_answer","message":"最终回复","turn_id":"a"}});
+        let token = json!({"type":"event_msg","payload":{"type":"token_count"}});
+        assert_eq!(
+            codex_reply(&[answer.clone(), token, end.clone()], 2),
+            Some("最终回复")
+        );
+        let response = json!({"type":"response_item","payload":{"type":"message","role":"assistant",
+            "phase":"final_answer","content":[{"type":"output_text","text":"回复正文"}]}});
+        assert_eq!(codex_reply(&[response, end.clone()], 1), Some("回复正文"));
+        for boundary in [
+            json!({"type":"event_msg","payload":{"type":"task_started"}}),
+            json!({"type":"event_msg","payload":{"type":"user_message","message":"用户输入"}}),
+            json!({"type":"event_msg","payload":{"type":"agent_message","phase":"commentary","message":"进度"}}),
+            json!({"type":"response_item","payload":{"type":"function_call_output","output":"工具输出"}}),
+            json!({"type":"event_msg","payload":{"type":"agent_message","phase":"final_answer","turn_id":"b","message":"别的会话"}}),
+            end.clone(),
+        ] {
+            assert!(codex_reply(&[answer.clone(), boundary, end.clone()], 2).is_none());
+        }
+        assert_eq!(excerpt("   "), None);
+        for answer in [
+            "curl -H 'Authorization: Bearer private'",
+            "API_KEY=example",
+            "```sh\ncmd",
+        ] {
+            assert_eq!(
+                excerpt(answer).as_deref(),
+                Some("回复可能包含敏感信息，请在客户端查看")
+            );
+        }
+        assert_eq!(
+            excerpt(&"音乐🎧".repeat(90)).unwrap(),
+            "音乐🎧".repeat(80) + "…"
+        );
+    }
+
+    #[test]
+    fn codex_collects_batched_turns_once_even_when_a_new_turn_started() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("rollout-sample.jsonl");
+        let mut watch = SessionWatch::with_roots(vec![(dir.clone(), Tool::Codex)]).unwrap();
+        let now = chrono::Utc::now().to_rfc3339();
+        let row = |id: &str, body: &str| {
+            json!({"type":"event_msg","timestamp":now,
+            "payload":{"type":"task_complete","turn_id":id,"last_agent_message":body}})
+        };
+        let next = json!({"type":"event_msg","timestamp":now,"payload":{"type":"task_started","turn_id":"c"}});
+        let rows = [
+            row("a", "第一轮"),
+            row("a", "第一轮"),
+            row("b", "第二轮"),
+            next,
+        ];
+        std::fs::write(
+            &path,
+            rows.iter()
+                .map(Value::to_string)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+        .unwrap();
+        let changed = Instant::now() - Duration::from_secs(1);
+        watch.pending.insert(path.clone(), changed);
+        let batch = watch.collect();
+        assert_eq!(
+            batch.iter().map(|n| n.body.as_str()).collect::<Vec<_>>(),
+            ["第一轮", "第二轮"]
+        );
+        assert!(batch[0].session.is_some() && batch[0].session == batch[1].session);
+        watch.pending.insert(path.clone(), changed);
+        assert!(watch.collect().is_empty());
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn partial_lines_and_truncation() {
+        use std::io::Write;
+        let file = std::env::temp_dir().join(format!("{}.jsonl", uuid::Uuid::new_v4()));
+        std::fs::write(&file, b"{\"id\":1}\n{\"id\":").unwrap();
+        let mut pos = 0;
+        assert_eq!(read_batch(&file, &mut pos).unwrap(), vec![json!({"id":1})]);
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&file)
+            .unwrap()
+            .write_all(b"2}\n")
+            .unwrap();
+        assert_eq!(read_batch(&file, &mut pos).unwrap(), vec![json!({"id":2})]);
+        assert!(read_batch(&file, &mut pos).unwrap().is_empty());
+        std::fs::write(&file, b"{}\n").unwrap();
+        assert_eq!(read_batch(&file, &mut pos).unwrap(), vec![json!({})]);
+        std::fs::remove_file(file).unwrap();
+    }
+
     #[test]
     fn only_final_events() {
         for (tool, mut event) in [
@@ -525,14 +763,17 @@ mod tests {
         let mut results = vec![];
         for _ in 0..50 {
             std::thread::sleep(Duration::from_millis(100));
-            results.extend(watch.collect());
+            results.extend(watch.collect().into_iter().map(|n| n.source));
             if results.len() >= clients.len() {
                 break;
             }
         }
         assert_eq!(results.len(), clients.len(), "{results:?}");
         for (tool, ..) in clients {
-            assert!(results.contains(&tool), "missing {tool:?}");
+            assert!(
+                results.iter().any(|name| name == tool.name()),
+                "missing {tool:?}"
+            );
         }
         drop(watch);
         std::fs::remove_dir_all(dir).unwrap();
@@ -561,7 +802,8 @@ mod tests {
                 break;
             }
         }
-        assert_eq!(output, vec![Tool::Gemini]);
+        assert_eq!(output.len(), 1);
+        assert_eq!(output[0].source, Tool::Gemini.name());
         watch
             .pending
             .insert(path, Instant::now() - Duration::from_secs(1));

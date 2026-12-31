@@ -1,9 +1,9 @@
 using System.Diagnostics;
 using LibreHardwareMonitor.Hardware;
 using LibreHardwareMonitor.Hardware.Storage;
-using Reading = SysPulse.HwHelper.FanChannels.Reading;
+using Reading = Sysora.HwHelper.FanChannels.Reading;
 
-namespace SysPulse.HwHelper;
+namespace Sysora.HwHelper;
 
 /// <summary>Capture each sensor once; publish only successfully refreshed devices.</summary>
 public static class SnapshotBuilder
@@ -57,7 +57,7 @@ public static class SnapshotBuilder
                 }
                 snap.Fans.AddRange(fans);
             }
-            catch (Exception ex) { Console.Error.WriteLine($"[hw-helper] device read failed: {ex.Message}"); }
+            catch (Exception ex) { Console.Error.WriteLine($"[Sysora.HwHelper] device read failed: {ex.Message}"); }
         }
         return snap;
     }

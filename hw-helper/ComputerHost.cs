@@ -2,7 +2,7 @@ using LibreHardwareMonitor.Hardware;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 
-namespace SysPulse.HwHelper;
+namespace Sysora.HwHelper;
 
 /// <summary>
 /// Wraps the LHM <see cref="Computer"/> singleton: opens at startup, exposes
@@ -76,13 +76,13 @@ public sealed class ComputerHost : IDisposable
                 retry = FailedDevices.GetOrCreateValue(hw);
                 retry.Failures = Math.Min(5, retry.Failures + 1);
                 retry.FailedAt = Stopwatch.GetTimestamp();
-                Console.Error.WriteLine($"[hw-helper] device update failed: {ex.Message}");
+                Console.Error.WriteLine($"[Sysora.HwHelper] device update failed: {ex.Message}");
             }
             try
             {
                 foreach (var sub in hw.SubHardware) Visit(sub, depth + 1);
             }
-            catch (Exception ex) { Console.Error.WriteLine($"[hw-helper] device enumeration failed: {ex.Message}"); }
+            catch (Exception ex) { Console.Error.WriteLine($"[Sysora.HwHelper] device enumeration failed: {ex.Message}"); }
         }
         foreach (var hw in roots) Visit(hw, 0);
         return refreshed;

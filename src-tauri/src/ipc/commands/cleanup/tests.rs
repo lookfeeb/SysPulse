@@ -17,7 +17,7 @@ fn install_test_scan_diagnostics(
 
 fn temp_root(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!(
-        "syspulse-cleanup-test-{name}-{}-{}",
+        "sysora-cleanup-test-{name}-{}-{}",
         std::process::id(),
         NEXT_SCAN_ID.fetch_add(1, Ordering::Relaxed)
     ))
@@ -826,8 +826,8 @@ fn inventory_refuses_replaced_ancestor_junction() {
         .clone();
     fs::rename(&child, root.join("original")).unwrap();
     let status = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop'; New-Item -ItemType Junction -Path $env:SYSPULSE_TEST_LINK -Target $env:SYSPULSE_TEST_TARGET | Out-Null"])
-        .env("SYSPULSE_TEST_LINK", &child).env("SYSPULSE_TEST_TARGET", &outside)
+        .args(["-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop'; New-Item -ItemType Junction -Path $env:SYSORA_TEST_LINK -Target $env:SYSORA_TEST_TARGET | Out-Null"])
+        .env("SYSORA_TEST_LINK", &child).env("SYSORA_TEST_TARGET", &outside)
         .status().unwrap();
     assert!(status.success());
     let outcome = delete_planned_file(detail, &file);

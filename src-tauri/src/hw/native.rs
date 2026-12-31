@@ -47,8 +47,8 @@ impl NativeHardware {
                     .collect::<Vec<_>>()
             };
             let root = wide(&dir);
-            let config = wide(&dir.join("hw-helper.runtimeconfig.json"));
-            let assembly = wide(&dir.join("hw-helper.dll"));
+            let config = wide(&dir.join("Sysora.HwHelper.runtimeconfig.json"));
+            let assembly = wide(&dir.join("Sysora.HwHelper.dll"));
             let dll = wide(&dir.join("hostfxr.dll"));
             let text = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
             // Absolute path + restricted dependency search; never search the CWD.
@@ -92,7 +92,7 @@ impl NativeHardware {
                     return Err(format!("Managed loader unavailable: 0x{result:08x}"));
                 }
                 let load: Load = std::mem::transmute(loader);
-                let typename = text("SysPulse.HwHelper.InProcessBridge, hw-helper");
+                let typename = text("Sysora.HwHelper.InProcessBridge, Sysora.HwHelper");
                 let method = text("Call");
                 let mut entry = ptr::null_mut();
                 let result = load(

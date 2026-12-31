@@ -85,3 +85,13 @@ export type Direction = "uploadBytesPerSec" | "downloadBytesPerSec";
 export function leaders(rows: BandwidthProcess[], key: Direction) {
   return rows.filter(row => row[key] > 0).sort((a,b) => b[key] - a[key] || a.pid - b.pid).slice(0,5);
 }
+
+export function bandwidthFailure(error: unknown, attempts: number) {
+  const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
+  if (typeof code !== "string" || !code.startsWith("ETW_") || typeof message !== "string") {
+    return { message: "无法采集进程流量，请检查管理员权限和系统跟踪服务。", delay: 0 };
+  }
+  const transient = code === "ETW_RESOURCES" || code === "ETW_UNAVAILABLE";
+  const delay = transient ? [5000, 15000, 30000][attempts] ?? 0 : 0;
+  return { message: delay ? message + " " + delay / 1000 + " 秒后重试。" : message, delay };
+}

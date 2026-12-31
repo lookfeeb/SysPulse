@@ -1,34 +1,28 @@
 import { describe, expect, it } from "vitest";
 import type { OverlayConfig } from "@/bindings";
-import { changeDuration, switchScene } from "../src/utils/islandScenes";
-import { defaultAppearance } from "../src/utils/islandAppearance";
-import { noticeDuration, type Notice } from "./noticePreferences";
+import { changeDuration, sceneSuppresses } from "../src/utils/islandSettings";
+import { noticeDuration, showBanner, type Notice } from "./noticePreferences";
 
-const cfg = { ...defaultAppearance, items:["cpu"], scene:"custom", scenes:[],
-  mutedSources:["coding:Codex"], noticeRules:[], noticeDurationMs:8000,
-  privatePreviews:true, quietIsland:false, quietUntil:0, hideFullscreen:false,
-  clipboardHistory:true, windowsNotifications:false, trayPins:["dark.exe"] } as unknown as OverlayConfig;
-const change = (c: OverlayConfig, scene: string) => ({...c, ...switchScene(c,scene)});
+const cfg = { desktop:true, scene:"custom", noticeDurationMs:8000, quietIsland:false,
+  quietUntil:0, mutedSources:[], islandOptions:{ exceptions:"日历，Teams" } } as unknown as OverlayConfig;
+const notice: Notice = {kind:"windows", source:"邮件", title:"", body:"", at:0};
 
-describe("island scenes", () => {
-  it("restores the original configuration and keeps permissions global", () => {
-    const game = change(cfg,"game");
-    expect(game.quietIsland && game.hideFullscreen).toBe(true);
-    const restored = change({...game, clipboardHistory:false, trayPins:[]},"custom");
-    expect(restored).toMatchObject({...cfg, scenes:expect.any(Array), clipboardHistory:false, trayPins:[]});
-    expect(restored.scenes[0]).not.toHaveProperty("clipboardHistory");
-    expect(restored.scenes[0]).not.toHaveProperty("windowsNotifications");
+describe("automatic island scenes", () => {
+  it("suppresses only during games or system quiet and allows previews", () => {
+    const game = {...cfg, scene:"game"};
+    expect(sceneSuppresses(game,false,notice)).toBe(true);
+    expect(sceneSuppresses(game,false,{...notice,kind:"preview"})).toBe(false);
+    for (const scene of ["coding","office","custom"]) {
+      expect(sceneSuppresses({...cfg,scene},false,notice)).toBe(false);
+      expect(sceneSuppresses({...cfg,scene},true,notice)).toBe(true);
+    }
   });
-  it("keeps customizations per scene without inheriting game defaults", () => {
-    const office = change(change(cfg,"game"),"office");
-    expect(office.quietIsland).toBe(false);
-    expect(office.islandPalette).toBe("ocean");
-    const coding = change({...office, islandFontSize:17, mutedSources:[], noticeDurationMs:3000},"coding");
-    expect(coding).toMatchObject({islandPalette:"plum", mutedSources:["coding:Codex"], noticeDurationMs:8000});
-    const next = change(change(change(coding,"office"),"coding"),"office");
-    expect(next).toMatchObject({islandFontSize:17, mutedSources:[], noticeDurationMs:3000});
-    expect(next.scenes).toHaveLength(4);
-    expect(switchScene(next,"office")).toEqual({});
+  it("respects exceptions while manual quiet remains authoritative", () => {
+    const game = {...cfg,scene:"game",quietIsland:true};
+    const excepted = {...notice,source:"teams"};
+    expect(sceneSuppresses(game,false,excepted)).toBe(false);
+    expect(showBanner(excepted,game)).toBe(false);
+    expect(showBanner(excepted,{...game,quietIsland:false})).toBe(true);
   });
   it("replaces and clears a single duration without leaking between feeds", () => {
     const source = "windows:Codex";

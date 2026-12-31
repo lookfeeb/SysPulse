@@ -12,6 +12,8 @@ struct Window {
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Task {
+    #[serde(flatten)]
+    info: insights::Info,
     id: String,
     source: &'static str,
     state: &'static str,
@@ -72,9 +74,10 @@ fn phase(tool: Tool, v: &Value) -> Option<&'static str> {
     match tool {
         Tool::Codex if kind == "event_msg" => match v["payload"]["type"].as_str()? {
             "task_started" => Some("start"),
-            "exec_approval_request" | "apply_patch_approval_request" | "request_user_input" => {
-                Some("waiting")
-            }
+            "exec_approval_request"
+            | "apply_patch_approval_request"
+            | "request_permissions"
+            | "request_user_input" => Some("waiting"),
             "exec_command_begin" | "exec_command_end" | "agent_message" | "agent_reasoning"
             | "patch_apply_begin" => Some("running"),
             "turn_aborted" => Some("stopped"),
@@ -82,7 +85,14 @@ fn phase(tool: Tool, v: &Value) -> Option<&'static str> {
             _ => None,
         },
         Tool::Codex if kind == "response_item" => match v["payload"]["type"].as_str()? {
-            "function_call" if v["payload"]["name"] == "request_user_input" => Some("waiting"),
+            "function_call"
+                if matches!(
+                    v["payload"]["name"].as_str(),
+                    Some("request_user_input" | "request_permissions")
+                ) =>
+            {
+                Some("waiting")
+            }
             "function_call"
             | "function_call_output"
             | "custom_tool_call"
@@ -146,6 +156,7 @@ impl Task {
         Self {
             id: uuid::Uuid::new_v4().simple().to_string(),
             source: tool.name(),
+            info: Default::default(),
             state: "unknown",
             updated: 0,
             elapsed: None,
@@ -181,22 +192,30 @@ impl Task {
                 self.quota_at = at;
             }
         }
-        let Some(state) = phase(tool, v) else { return };
+        let event = phase(tool, v);
         let turn = payload["turn_id"].as_str().unwrap_or_default();
-        if at < self.updated || (at == self.updated && (self.state == state || state == "start")) {
+        if !turn.is_empty() && !self.turn.is_empty() {
+            let duplicate_start = event == Some("start") && turn == self.turn;
+            let other_turn = event != Some("start") && turn != self.turn;
+            if duplicate_start || other_turn {
+                return;
+            }
+        }
+        let new_turn = event == Some("start") && !turn.is_empty() && turn != self.turn;
+        if at >= self.updated && (new_turn || !(event == Some("start") && at == self.updated)) {
+            self.info.observe(tool, v, at, event);
+        }
+        let Some(state) = event else { return };
+        if at < self.updated
+            || (!new_turn && at == self.updated && (self.state == state || state == "start"))
+        {
             return;
         }
         if state == "start" {
-            if !turn.is_empty() && turn == self.turn {
-                return;
-            }
             self.turn = turn.to_owned();
             self.elapsed = Some(0);
             self.state = "running";
         } else {
-            if !turn.is_empty() && !self.turn.is_empty() && turn != self.turn {
-                return;
-            }
             if matches!(self.state, "done" | "failed" | "stopped") && state == "running" {
                 self.elapsed = None;
             }
@@ -226,6 +245,18 @@ impl Tracker {
     ) -> Option<String> {
         let old = self.items.get(path);
         let mut task = old.cloned().unwrap_or_else(|| Task::new(tool));
+        if task.info.cwd.is_none() && tool == Tool::Codex {
+            let mut line = String::new();
+            use std::io::BufRead;
+            if let Ok(file) = File::open(path) {
+                let _ = std::io::BufReader::new(file.take(65536)).read_line(&mut line);
+                if let Ok(meta) = serde_json::from_str::<Value>(&line) {
+                    if meta["type"] == "session_meta" {
+                        task.info.observe(tool, &meta, 0, None);
+                    }
+                }
+            }
+        }
         for v in rows {
             task.apply(tool, v, now);
         }
@@ -251,7 +282,10 @@ impl Tracker {
         self.items
             .retain(|_, t| t.updated.max(t.quota_at) > now - 24 * HOUR);
         let mut snapshot: Vec<_> = self.items.values().cloned().collect();
-        snapshot.sort_by_key(|t| std::cmp::Reverse(t.updated.max(t.quota_at)));
+        snapshot.sort_by_key(|t| {
+            let active = matches!(t.state, "waiting" | "running") && now - t.updated < 900_000;
+            (!active, std::cmp::Reverse(t.updated.max(t.quota_at)))
+        });
         if snapshot.len() > 32 {
             snapshot.truncate(32);
             self.items
@@ -266,6 +300,18 @@ impl Tracker {
         }
         self.dirty = false;
     }
+}
+
+pub(in crate::ipc::commands::island_cmd) fn active() -> bool {
+    let now = chrono::Utc::now().timestamp_millis();
+    TASKS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|t| {
+            matches!(t.state, "waiting" | "running")
+                && (0..900_000).contains(&now.saturating_sub(t.updated))
+        })
 }
 
 pub(super) fn clear() {
@@ -339,6 +385,15 @@ mod tests {
     }
     #[test]
     fn quota_bounds_and_client_signals() {
+        for name in ["request_permissions", "request_user_input"] {
+            assert_eq!(
+                phase(
+                    Tool::Codex,
+                    &json!({"type":"response_item","payload":{"type":"function_call","name":name}})
+                ),
+                Some("waiting")
+            );
+        }
         assert!(window(&json!({"used_percent":105})).is_none());
         assert_eq!(
             window(&json!({"used_percent":0,"resets_at":1700000000}))
@@ -392,4 +447,109 @@ mod tests {
         let data = serde_json::to_string(&items).unwrap();
         assert!(!data.contains("private") && !data.contains("jsonl"));
     }
+}
+
+pub(in crate::ipc::commands::island_cmd) fn git(
+    id: &str,
+) -> Option<(String, String, u32, u32, u32, Option<u32>)> {
+    let cwd = TASKS
+        .lock()
+        .ok()?
+        .iter()
+        .find(|t| t.id == id)?
+        .info
+        .cwd
+        .clone()?;
+    git_status(&cwd)
+}
+fn git_status(cwd: &Path) -> Option<(String, String, u32, u32, u32, Option<u32>)> {
+    use std::os::windows::process::CommandExt;
+    let cwd = cwd.ancestors().find(|p| p.join(".git").exists())?;
+    let name = cwd.file_name()?.to_str()?.to_string();
+    let git = std::env::split_paths(&std::env::var_os("PATH")?)
+        .filter(|dir| dir.is_absolute() && !dir.starts_with(cwd))
+        .map(|dir| dir.join("git.exe"))
+        .find(|file| file.is_file())?;
+    let mut child = std::process::Command::new(git)
+        .creation_flags(0x08000000)
+        .current_dir(cwd)
+        .args([
+            "--no-optional-locks",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.untrackedCache=false",
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--branch",
+            "--ignore-submodules=all",
+            "--no-renames",
+            "-uall",
+        ])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut pipe = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        pipe.by_ref()
+            .take(4 * 1024 * 1024)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        Some(bytes)
+    });
+    let start = Instant::now();
+    loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            if !status.success() {
+                return None;
+            }
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(4) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    let bytes = reader.join().ok()??;
+    if bytes.len() >= 4 * 1024 * 1024 {
+        return None;
+    }
+    let (mut branch, mut files, mut staged, mut pending, mut ahead) =
+        (String::new(), 0, 0, 0, None);
+    for line in String::from_utf8_lossy(&bytes).split('\0') {
+        if let Some(head) = line.strip_prefix("# branch.head ") {
+            branch = head.to_owned();
+        } else if let Some(ab) = line.strip_prefix("# branch.ab +") {
+            ahead = ab.split_whitespace().next()?.parse().ok();
+        } else if line.starts_with("? ") {
+            files += 1;
+            pending += 1
+        } else if line.starts_with("1 ") || line.starts_with("u ") {
+            files += 1;
+            let xy = line.as_bytes();
+            staged += u32::from(xy.get(2) != Some(&b'.') && !line.starts_with("u "));
+            pending += u32::from(xy.get(3) != Some(&b'.'));
+        }
+    }
+    Some((name, branch, files, staged, pending, ahead))
+}
+
+#[test]
+#[ignore = "requires Git and a local checkout"]
+fn live_git_status() {
+    let (_, branch, files, staged, worktree, ahead) =
+        git_status(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+    assert!(!branch.is_empty());
+    assert!(files >= staged && files >= worktree);
+    println!(
+        "files={files} staged={staged} worktree={worktree} upstream={}",
+        ahead.is_some()
+    );
 }

@@ -4,9 +4,20 @@ export const HISTORY_LIMIT = 100;
 export const UNDO_MS = 5000;
 const COMPLETION_WINDOW_MS = 5000;
 
+export function codexCompletion(n: Notice) {
+  return !!n.paired || (n.kind === "coding" && n.source === "Codex" && n.title === "本轮回复已完成");
+}
+
+export function replyExcerpt(body: string) {
+  if (!body || body === "可返回查看结果") return "";
+  // Plain text only. Never load a remote image or turn a local file link into an action.
+  return body.replace(/!?\[([^\]\n]*)\]\([^)\n]*(?:\)|$)/g, "$1")
+    .replace(/^#{1,6}\s+/gm, "").replace(/\*\*|`/g, "").trim() || body;
+}
+
 function completionKind(n: Notice) {
-  if (n.paired) return;
-  if (n.kind === "coding" && n.source === "Codex" && n.title === "本轮回复已完成") return "coding";
+  if (n.paired || n.reminder) return;
+  if (codexCompletion(n)) return "coding";
   if (n.kind === "windows" && /^(ChatGPT|Codex)$/i.test(n.source) && n.title.trim() && n.body.trim()) return "windows";
 }
 export type Feed = "all" | "windows" | "coding";
@@ -26,7 +37,8 @@ export class NoticeHistory {
   isDuplicate(n: Notice) {
     return n.kind === "windows" && this.items.some(item => {
       const toast = item.paired?.windows ?? item;
-      return toast.kind === "windows" && n.at - toast.at < 2000 &&
+      if (n.toast && toast.toast && n.toast !== toast.toast) return false;
+      return toast.kind === "windows" && Math.abs(n.at - toast.at) < 2000 &&
         toast.source === n.source && toast.title === n.title && toast.body === n.body;
     });
   }
@@ -45,7 +57,7 @@ export class NoticeHistory {
     const coding = kind === "coding" ? n : { ...item };
     const windows = kind === "windows" ? n : { ...item };
     Object.assign(item, coding, {
-      at: item.at, title: windows.title, body: windows.body,
+      at: item.at, title: windows.title, body: replyExcerpt(coding.body) || windows.body,
       session: coding.session, paired: { coding, windows },
     });
     return item;
@@ -91,7 +103,9 @@ export class NoticeHistory {
         const { coding, windows } = n.paired;
         if (!allowed(coding) || !allowed(windows)) {
           const remaining = allowed(coding) ? coding : windows;
-          Object.assign(n, remaining, { session: remaining.session, paired: undefined });
+          Object.assign(n, remaining, {
+            session: remaining.session, paired: undefined, toast: remaining.toast, icon: remaining.icon,
+          });
         }
       }
       return allowed(n);

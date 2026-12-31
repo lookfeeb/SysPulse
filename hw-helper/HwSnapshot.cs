@@ -1,6 +1,6 @@
 using System.Text.Json.Serialization;
 
-namespace SysPulse.HwHelper;
+namespace Sysora.HwHelper;
 
 // ---------------------------------------------------------------------------
 // HwSnapshot DTO. Mirrors src-tauri/src/hw/snapshot.rs.

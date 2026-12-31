@@ -16,19 +16,24 @@ launcher = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(launcher)
 
 PWSH = r"C:\Program Files\PowerShell\7\pwsh.exe"
-TARGET = r"Z:\SysPulseBuildCache\target"
+TARGET = r"Z:\SysoraBuildCache\target"
 
 
 @unittest.skipUnless(os.name == "nt", "Windows launcher")
 class LauncherTests(unittest.TestCase):
     def test_target_directory_respects_environment_override(self):
-        override = r"D:\Build Cache\SysPulse"
+        override = r"D:\Build Cache\Sysora"
         with patch.dict(launcher.os.environ, {"CARGO_TARGET_DIR": override}), patch.object(
             launcher.subprocess, "run", return_value=Mock(stdout=json.dumps({"target_directory": override}))
         ) as run:
             self.assertEqual(launcher.cargo_target_dir(), os.path.realpath(override))
             self.assertEqual(run.call_args.kwargs["env"]["CARGO_TARGET_DIR"], override)
             self.assertEqual(run.call_args.kwargs["cwd"], str(ROOT))
+
+    def test_explicit_helper_cache_survives_elevation(self):
+        with patch.dict(launcher.os.environ, {"SYSORA_CACHE_DIR": r"D:\User's Cache"}):
+            command = launcher.dev_command(PWSH, TARGET)
+            self.assertIn(r"$env:SYSORA_CACHE_DIR = 'D:\User''s Cache'", command)
 
     def test_requires_major_version_seven(self):
         for version in ("5", "8", "7"):

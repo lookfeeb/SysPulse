@@ -5,6 +5,7 @@ mod error;
 mod hw;
 mod ipc;
 mod logging;
+mod migration;
 mod monitor;
 mod paths;
 mod sampler;
@@ -25,12 +26,6 @@ pub fn run() {
     {
         return;
     }
-    logging::init();
-    tracing::info!(
-        pid = std::process::id(),
-        version = env!("CARGO_PKG_VERSION"),
-        "SysPulse starting up"
-    );
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         tracing::error!(thread = ?std::thread::current().name(), location = ?info.location(),
@@ -74,40 +69,58 @@ pub fn run() {
         .on_window_event(app::on_window_event)
         .build(tauri::generate_context!());
 
-    match result {
-        Ok(application) => application.run(|_app, event| match event {
-            tauri::RunEvent::ExitRequested { code, api, .. } => {
-                let explicit = app::is_shutting_down();
-                tracing::info!(?code, explicit, "runtime exit requested");
-                // Losing native windows must not shut down a tray application.
-                if code.is_none() && !explicit {
-                    api.prevent_exit();
-                }
-                #[cfg(windows)]
-                if let Some(code) = code.filter(|_| explicit) {
-                    // Popup-menu shutdown can leave Tao waiting in GetMessageW
-                    // after RequestExit with no visible windows. Wake its own
-                    // message pump with WM_QUIT; LoopDestroyed and Tauri cleanup
-                    // still run normally. Cleanup has already completed above.
-                    unsafe {
-                        windows::Win32::UI::WindowsAndMessaging::PostQuitMessage(code);
-                    }
-                }
-            }
-            tauri::RunEvent::Exit => {
-                #[cfg(windows)]
-                {
-                    ipc::commands::island_cmd::takeover::stop(_app);
-                    windows_api::taskbar::stop_overlay_watchers();
-                }
-                ipc::commands::island_tools::configure(&Default::default());
-                tracing::info!("SysPulse runtime exited");
-            }
-            _ => {}
-        }),
-        Err(e) => {
-            tracing::error!(error = %e, "tauri runtime failed to start");
-            std::process::exit(1);
+    let application = result.unwrap_or_else(|error| {
+        migration::report(&error.into());
+        std::process::exit(1);
+    });
+    // build() initializes the single-instance plugin. run() creates the WebViews.
+    // Import before opening any logs, databases, or Chromium profiles.
+    #[cfg(windows)]
+    let _legacy_guard = match migration::prepare() {
+        Ok(guard) => guard,
+        Err(error) => {
+            migration::report(&error);
+            return;
         }
-    }
+    };
+    logging::init();
+    tracing::info!(
+        pid = std::process::id(),
+        version = env!("CARGO_PKG_VERSION"),
+        "Sysora starting up"
+    );
+    application.run(|_app, event| match event {
+        tauri::RunEvent::ExitRequested { code, api, .. } => {
+            let explicit = app::is_shutting_down();
+            tracing::info!(?code, explicit, "runtime exit requested");
+            // Losing native windows must not shut down a tray application.
+            if code.is_none() && !explicit {
+                api.prevent_exit();
+            }
+            #[cfg(windows)]
+            if let Some(code) = code.filter(|_| explicit) {
+                // Popup-menu shutdown can leave Tao waiting in GetMessageW
+                // after RequestExit with no visible windows. Wake its own
+                // message pump with WM_QUIT; LoopDestroyed and Tauri cleanup
+                // still run normally. Cleanup has already completed above.
+                unsafe {
+                    windows::Win32::UI::WindowsAndMessaging::PostQuitMessage(code);
+                }
+            }
+        }
+        tauri::RunEvent::Exit => {
+            #[cfg(windows)]
+            {
+                ipc::commands::island_cmd::takeover::stop(_app);
+                windows_api::taskbar::stop_overlay_watchers();
+            }
+            ipc::commands::island_tools::configure(&Default::default());
+            tracing::info!("Sysora runtime exited");
+        }
+        _ => {}
+    });
+}
+
+pub(crate) fn is_self_exe(id: &str) -> bool {
+    id.eq_ignore_ascii_case("sysora.exe") || id.eq_ignore_ascii_case("syspulse.exe")
 }

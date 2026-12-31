@@ -1,6 +1,6 @@
 // 远程 MCP 服务器 OAuth (RFC 8414 发现 + RFC 7591 DCR + PKCE 授权码)
 // 用于在本应用内为 url 型 MCP 服务器（如 Notion）完成授权，
-// Token 存入 SysPulse AI 管理凭据存储，由本地反代注入 Bearer。
+// Token 存入 Sysora AI 管理凭据存储，由本地反代注入 Bearer。
 
 use serde::Deserialize;
 use std::collections::HashMap;

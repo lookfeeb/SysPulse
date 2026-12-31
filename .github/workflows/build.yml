@@ -17,6 +17,7 @@ jobs:
     env:
       # Hosted runners do not have the local Z: cache drive.
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      SYSORA_CACHE_DIR: ${{ github.workspace }}/.sysora-cache
     permissions:
       contents: write
 
@@ -102,7 +103,7 @@ jobs:
       - name: Upload installer
         uses: actions/upload-artifact@v4
         with:
-          name: SysPulse-v${{ steps.version.outputs.version }}-${{ matrix.arch }}
+          name: Sysora-v${{ steps.version.outputs.version }}-${{ matrix.arch }}
           path: |
             target/${{ matrix.rust-target }}/release/bundle/nsis/*.exe
             target/${{ matrix.rust-target }}/release/bundle/nsis/*.exe.sig
@@ -159,7 +160,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           path: artifacts
-          pattern: SysPulse-*
+          pattern: Sysora-*
 
       - name: List artifacts
         run: find artifacts -type f
@@ -172,7 +173,8 @@ jobs:
 
           VERSION="${{ steps.version.outputs.version }}"
           TAG="v${VERSION}"
-          BASE_URL="https://github.com/lookfeeb/SysPulse/releases/download/${TAG}"
+          [[ "$TAG" == "$GITHUB_REF_NAME" ]] || { echo "Version and tag differ" >&2; exit 1; }
+          BASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
 
           # Helper: resolve a unique file path from a glob or fail loudly.
           resolve_one() {
@@ -190,11 +192,15 @@ jobs:
             printf '%s' "${matches[0]}"
           }
 
-          X64_EXE_PATH=$(resolve_one "artifacts/SysPulse-v${VERSION}-x64/*-setup.exe")
-          X64_SIG_PATH=$(resolve_one "artifacts/SysPulse-v${VERSION}-x64/*-setup.exe.sig")
-          ARM64_EXE_PATH=$(resolve_one "artifacts/SysPulse-v${VERSION}-arm64/*-setup.exe")
-          ARM64_SIG_PATH=$(resolve_one "artifacts/SysPulse-v${VERSION}-arm64/*-setup.exe.sig")
+          X64_EXE_PATH=$(resolve_one "artifacts/Sysora-v${VERSION}-x64/*-setup.exe")
+          X64_SIG_PATH=$(resolve_one "artifacts/Sysora-v${VERSION}-x64/*-setup.exe.sig")
+          ARM64_EXE_PATH=$(resolve_one "artifacts/Sysora-v${VERSION}-arm64/*-setup.exe")
+          ARM64_SIG_PATH=$(resolve_one "artifacts/Sysora-v${VERSION}-arm64/*-setup.exe.sig")
 
+          if [[ "$X64_SIG_PATH" != "$X64_EXE_PATH.sig" || "$ARM64_SIG_PATH" != "$ARM64_EXE_PATH.sig" || ! -s "$X64_SIG_PATH" || ! -s "$ARM64_SIG_PATH" ]]; then
+            echo "Installer signature missing or mismatched" >&2
+            exit 1
+          fi
           X64_EXE=$(basename "${X64_EXE_PATH}")
           ARM64_EXE=$(basename "${ARM64_EXE_PATH}")
           X64_SIG=$(cat "${X64_SIG_PATH}")
@@ -234,7 +240,7 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          name: "SysPulse v${{ steps.version.outputs.version }}"
+          name: "Sysora v${{ steps.version.outputs.version }}"
           draft: false
           prerelease: false
           body_path: changelog.md

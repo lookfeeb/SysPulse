@@ -1,5 +1,5 @@
 using System.Text;
-using SysPulse.HwHelper;
+using Sysora.HwHelper;
 public static class InProcessTests
 {
     private static void Check(bool value) { if (!value) throw new Exception("In-process regression failed"); }

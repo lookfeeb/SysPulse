@@ -10,9 +10,9 @@ import { App as AntdApp, Checkbox, Space, Tag, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 const { Text } = Typography;
-const SELECTED_STORAGE_KEY = "syspulse.cleanup.selectedCategories.v4";
-const EXCLUDED_PATHS_STORAGE_KEY = "syspulse.cleanup.excludedPaths.v1";
-const PROJECT_ROOTS_STORAGE_KEY = "syspulse.cleanup.projectRoots.v1";
+const SELECTED_STORAGE_KEY = "sysora.cleanup.selectedCategories.v4";
+const EXCLUDED_PATHS_STORAGE_KEY = "sysora.cleanup.excludedPaths.v1";
+const PROJECT_ROOTS_STORAGE_KEY = "sysora.cleanup.projectRoots.v1";
 type RiskMeta = {
     label: string;
     color: string;

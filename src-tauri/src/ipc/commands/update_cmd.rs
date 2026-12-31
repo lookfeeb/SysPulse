@@ -227,7 +227,7 @@ pub async fn download_install_update(
         header::HeaderValue::from_static("identity"),
     );
     let mut builder = Client::builder()
-        .user_agent(concat!("SysPulse/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("Sysora/", env!("CARGO_PKG_VERSION")))
         .default_headers(headers)
         .connect_timeout(Duration::from_secs(10))
         .read_timeout(Duration::from_secs(30))

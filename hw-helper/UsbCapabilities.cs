@@ -1,7 +1,7 @@
 using System.Buffers.Binary;
 using System.Globalization;
 
-namespace SysPulse.HwHelper;
+namespace Sysora.HwHelper;
 
 /// Parses reported USB capabilities, never inferring speed from bcdUSB or connector shape.
 public static class UsbCapabilities

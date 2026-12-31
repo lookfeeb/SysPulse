@@ -10,6 +10,7 @@ use windows::Win32::{
 struct WindowSearch<'a> {
     pids: &'a [u32],
     visible: Option<HWND>,
+    list: Vec<HWND>,
 }
 
 unsafe extern "system" fn find_window(hwnd: HWND, data: LPARAM) -> BOOL {
@@ -28,19 +29,56 @@ unsafe extern "system" fn find_window(hwnd: HWND, data: LPARAM) -> BOOL {
     if !IsWindowVisible(hwnd).as_bool() {
         return BOOL(1);
     }
-    search.visible = Some(hwnd);
-    BOOL(0)
+    search.visible.get_or_insert(hwnd);
+    search.list.push(hwnd);
+    BOOL((search.list.len() < 32) as i32)
 }
 
-unsafe fn restore_window(entry: &Entry) -> bool {
+pub(super) unsafe fn visible_window(entry: &Entry) -> Option<HWND> {
     let mut search = WindowSearch {
         pids: &entry.pids,
         visible: None,
+        list: vec![],
     };
     let _ = EnumWindows(Some(find_window), LPARAM(&mut search as *mut _ as isize));
-    let Some(hwnd) = search.visible else {
+    search.visible
+}
+
+pub(in super::super) fn windows(id: &str, activate: Option<isize>) -> Vec<(isize, String)> {
+    let Ok(apps) = entries() else { return vec![] };
+    let Some(entry) = apps.get(id) else {
+        return vec![];
+    };
+    unsafe {
+        let mut search = WindowSearch {
+            pids: &entry.pids,
+            visible: None,
+            list: vec![],
+        };
+        let _ = EnumWindows(Some(find_window), LPARAM(&mut search as *mut _ as isize));
+        search
+            .list
+            .into_iter()
+            .filter_map(|hwnd| {
+                let key = hwnd.0 as isize;
+                if let Some(target) = activate {
+                    return (target == key && focus(entry, hwnd)).then(|| (key, String::new()));
+                }
+                let mut buf = [0u16; 160];
+                let n = GetWindowTextW(hwnd, &mut buf);
+                (n > 0).then(|| (key, String::from_utf16_lossy(&buf[..n as usize])))
+            })
+            .collect()
+    }
+}
+
+unsafe fn restore_window(entry: &Entry) -> bool {
+    let Some(hwnd) = visible_window(entry) else {
         return false;
     };
+    focus(entry, hwnd)
+}
+unsafe fn focus(entry: &Entry, hwnd: HWND) -> bool {
     let mut pid = 0;
     GetWindowThreadProcessId(hwnd, Some(&mut pid));
     if !entry.pids.contains(&pid)
@@ -266,6 +304,7 @@ mod tests {
             let mut search = WindowSearch {
                 pids: &[std::process::id()],
                 visible: None,
+                list: vec![],
             };
             let _ = find_window(hwnd, LPARAM(&mut search as *mut _ as isize));
             DestroyWindow(hwnd).unwrap();

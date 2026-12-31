@@ -172,7 +172,7 @@ mod tests {
             let window = CreateWindowExW(
                 WS_EX_TOOLWINDOW,
                 w!("STATIC"),
-                w!("SysPulse shell listener regression"),
+                w!("Sysora shell listener regression"),
                 WS_POPUP,
                 0,
                 0,

@@ -2,7 +2,7 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Text.Json;
 using LibreHardwareMonitor.Hardware;
-using SysPulse.HwHelper;
+using Sysora.HwHelper;
 
 // In-memory LHM sensors only. These timings exclude hardware/driver I/O and IPC.
 public static class HelperBenchmarks

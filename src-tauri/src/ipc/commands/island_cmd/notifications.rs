@@ -73,6 +73,31 @@ pub(super) async fn access(app: AppHandle, request: bool) -> Result<bool, AppErr
     .await?
 }
 
+fn logo(info: &windows::ApplicationModel::AppInfo) -> windows::core::Result<Option<String>> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use windows::{Foundation::Size, Storage::Streams::DataReader};
+    let stream = info
+        .DisplayInfo()?
+        .GetLogo(Size {
+            Width: 48.,
+            Height: 48.,
+        })?
+        .OpenReadAsync()?
+        .get()?;
+    let size = stream.Size()?;
+    if !(8..=65536).contains(&size) {
+        return Ok(None);
+    }
+    let reader = DataReader::CreateDataReader(&stream.GetInputStreamAt(0)?)?;
+    if reader.LoadAsync(size as u32)?.get()? as u64 != size {
+        return Ok(None);
+    }
+    let mut bytes = vec![0; size as usize];
+    reader.ReadBytes(&mut bytes)?;
+    Ok(bytes
+        .starts_with(b"\x89PNG\r\n\x1a\n")
+        .then(|| format!("data:image/png;base64,{}", STANDARD.encode(bytes))))
+}
 fn parse(n: &UserNotification) -> windows::core::Result<Notice> {
     let binding = n
         .Notification()?
@@ -89,7 +114,9 @@ fn parse(n: &UserNotification) -> windows::core::Result<Notice> {
         .map(|name| name.to_string_lossy().chars().take(48).collect())
         .unwrap_or_else(|_| "Windows".into());
     Ok(Notice {
+        icon: None,
         session: None,
+        toast: Some(format!("{}-{}", n.Id()?, n.CreationTime()?.UniversalTime)),
         source,
         title: lines.next().unwrap_or_default(),
         body: lines.collect::<Vec<_>>().join(" · "),
@@ -101,6 +128,7 @@ type Key = (u32, i64);
 #[derive(Default)]
 struct Feed {
     previous: Option<HashSet<Key>>,
+    logos: std::collections::HashMap<String, Option<String>>,
 }
 
 impl Feed {
@@ -136,8 +164,22 @@ impl Feed {
             if n.CreationTime()?.UniversalTime != time {
                 continue;
             }
-            if let Ok(notice) = parse(&n) {
+            if let Ok(mut notice) = parse(&n) {
                 if !notice.title.is_empty() {
+                    if let Ok(info) = n.AppInfo() {
+                        if let Ok(id) = info.AppUserModelId() {
+                            if self.logos.len() >= 64 {
+                                self.logos.clear();
+                            }
+                            if !id.is_empty() {
+                                notice.icon = self
+                                    .logos
+                                    .entry(id.to_string_lossy())
+                                    .or_insert_with(|| logo(&info).ok().flatten())
+                                    .clone();
+                            }
+                        }
+                    }
                     let _ = notice.send(app);
                 }
             }
@@ -172,6 +214,7 @@ pub(super) fn start(app: AppHandle) {
                 failed = false;
             }
             if feed.previous.is_none() {
+                feed.logos.clear();
                 LAST_POLL.store(0, Ordering::Release);
             }
             if was_running != feed.previous.is_some() && cfg.manage_banners {
@@ -208,4 +251,29 @@ mod tests {
             .Size()
             .unwrap();
     }
+}
+
+pub(super) fn open(key: String) -> windows::core::Result<bool> {
+    use windows::Win32::{System::Com::*, UI::Shell::*};
+    let _runtime = Runtime::new()?;
+    let Some((id, stamp)) = key.split_once('-') else {
+        return Ok(false);
+    };
+    let Ok(id) = id.parse::<u32>() else {
+        return Ok(false);
+    };
+    let n = Listener::Current()?.GetNotification(id)?;
+    if n.CreationTime()?.UniversalTime.to_string() != stamp {
+        return Ok(false);
+    }
+    let aumid = n.AppInfo()?.AppUserModelId()?;
+    if aumid.is_empty() {
+        return Ok(false);
+    }
+    unsafe {
+        let manager: IApplicationActivationManager =
+            CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_LOCAL_SERVER)?;
+        manager.ActivateApplication(&aumid, windows::core::PCWSTR::null(), AO_NONE)?;
+    }
+    Ok(true)
 }

@@ -31,5 +31,7 @@ pub fn reset_config(state: State<'_, AppState>) -> Result<AppConfig, IpcError> {
 #[tauri::command]
 #[specta::specta]
 pub fn get_overlay_config(state: State<'_, AppState>) -> Result<OverlayConfig, IpcError> {
-    Ok(state.config.snapshot().overlay)
+    Ok(super::island_cmd::scene::effective(
+        state.config.snapshot().overlay,
+    ))
 }

@@ -8,7 +8,7 @@ import { getAppInfo } from "@/ipc";
 
 const { Sider } = Layout;
 
-const PROJECT_URL = "https://github.com/lookfeeb/SysPulse";
+const PROJECT_URL = "https://github.com/lookfeeb/Sysora";
 
 export default function SideMenu() {
   const { t } = useTranslation();
@@ -45,11 +45,11 @@ export default function SideMenu() {
           marginBottom: 8,
         }}
       >
-        <Tooltip title={`SysPulse${version ? ` v${version}` : ""}`} placement="right">
+        <Tooltip title={`Sysora · 星枢${version ? ` v${version}` : ""}`} placement="right">
           <div
             onClick={() => void openUrl(PROJECT_URL)}
             style={{
-              width: 32,
+              gap: 9,
               height: 32,
               borderRadius: 8,
               display: "flex",
@@ -65,9 +65,10 @@ export default function SideMenu() {
           >
             <img
               src="/app-icon.png"
-              alt="SysPulse"
+              alt=""
               style={{ width: 32, height: 32, display: "block" }}
             />
+            <strong style={{ fontSize: 18, letterSpacing: "-0.4px" }}>Sysora</strong>
           </div>
         </Tooltip>
       </div>
@@ -79,7 +80,7 @@ export default function SideMenu() {
         style={{ background: "transparent", border: "none" }}
         items={PAGES.map((p) => ({
           key: `/${p.path}`,
-          icon: p.icon,
+          icon: <span className={`brand-section brand-${p.path}`}>{p.icon}</span>,
           label: t(p.labelKey),
         }))}
       />

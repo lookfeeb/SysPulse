@@ -44,23 +44,34 @@
 }
 .compact #root:has([data-key=cpu-temp] .alert-value) .compact-strip [data-metric=cpu],
 .compact #root:has([data-key=mem] .alert-value) .compact-strip [data-metric=mem] { color: #fa632c; }
-/* The unread control participates in strip measurement and hit testing. */
-.compact:not(.vertical) .compact-strip:has(.unread-inbox) { padding: 0 10px 0 15px; }
-.compact.vertical .compact-strip:has(.unread-inbox) { padding: 9px 5px 6px; }
+/* Keep the natural minimum in offsetWidth/Height, but anchor the button
+   to the actual strip, which grows independently for music and coding. */
+.compact .ov-strip:has(.unread-inbox) {
+  --bell-size: 50px;
+  --bell-edge: 10px;
+  --bell-space: calc(var(--bell-size) + var(--bell-edge) + 12px);
+}
+.compact.vertical .ov-strip:has(.unread-inbox) {
+  --bell-size: 34px;
+  --bell-edge: 6px;
+}
+.compact:not(.vertical) .compact-strip:has(.unread-inbox) { padding: 0 var(--bell-space) 0 12px; }
+.compact.vertical .compact-strip:has(.unread-inbox) { padding: 9px 5px var(--bell-space); }
 .compact .unread-inbox {
   --inbox-ink: #98d7ff;
   --inbox-fill: #439aff30;
   --inbox-hover: #439aff50;
   --inbox-line: #ffffff30;
-  position: relative;
+  position: absolute;
+  right: var(--bell-edge);
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 4px;
   height: 36px;
-  width: 50px;
+  width: var(--bell-size);
   padding: 0 3px;
-  margin-left: 9px;
+  margin: 0;
   cursor: pointer;
   border: none;
   outline-offset: -3px;
@@ -104,9 +115,10 @@
   --inbox-hover: #fff;
   --inbox-line: #285a9633;
   width: 38px;
-  height: 34px;
+  height: var(--bell-size);
+  right: auto;
+  bottom: var(--bell-edge);
   padding: 0;
-  margin: 7px -1px 0;
   gap: 2px;
   font-size: 11px;
 }
@@ -154,7 +166,7 @@ body.compact.vertical.expanded #root .island-panel {
   --accent: #075dbf;
 }
 body.compact.vertical.expanded #root .island-panel[data-view] { width: 304px; }
-.compact .island-panel:is([data-view=trends], [data-view=inbox]) {
+.compact .island-panel[data-view=inbox] {
   border-radius: 20px;
   background: var(--glass);
   box-shadow: var(--edge);
@@ -195,15 +207,6 @@ body.compact.vertical.expanded #root .island-panel[data-view] { width: 304px; }
 .compact .inbox-entry .notice-meta span { min-width: 0; }
 .compact .inbox-entry .notice-copy { line-height: 16px; }
 .compact .island-panel :is(.inbox-entry, .inbox-read, .inbox-all):hover { background: var(--hover); }
-.compact .island-panel .hover-notice {
-  display: block;
-  width: calc(100% - 20px);
-  margin: 0 10px;
-  padding: 12px 6px;
-  border-bottom: 1px solid color-mix(in srgb, var(--muted) 22%, transparent);
-}
-.compact .hover-notice:hover .notice-meta { color: var(--accent); }
-.compact .hover-notice .notice-meta span:first-child { min-width: 0; }
 .compact .trend-card {
   grid-template-columns: 1fr;
   gap: 0;
@@ -369,7 +372,7 @@ body.compact.vertical.expanded #root .island-panel[data-view] { width: 304px; }
   scroll-padding-block: 10px;
 }
 .compact .island-panel .app-pin { width: 38px; height: 38px; border-radius: 11px; }
-.compact.vertical .island-panel .app-pin {
+.compact.vertical .island-panel .app-pin .pin-art {
   color: var(--ink);
   background: transparent;
   box-shadow: none;
@@ -383,8 +386,7 @@ body.compact.vertical.expanded #root .island-panel[data-view] { width: 304px; }
 .compact.vertical .app-pin.dark-tile img:not(.pin-live) {
   filter: drop-shadow(0 1px 1px #152a5066) drop-shadow(0 0 1px #1f365244);
 }
-.compact.vertical .island-panel .app-pin:hover { background: var(--hover); }
-.compact .island-panel .app-pin:hover > * { transform: none; }
+.compact.vertical .island-panel .app-pin:hover .pin-art { background: var(--hover); }
 .compact #root .notice-surface .notice-open { padding: 10px 16px; }
 .compact .notice-surface .notice-row { flex-direction: row; text-align: left; gap: 11px; }
 .compact .notice-surface .notice-copy { padding: 0; }
@@ -412,10 +414,6 @@ body.compact.vertical.expanded #root .island-panel[data-view] { width: 304px; }
 .compact .island-tools button:hover { background: var(--hover); color: var(--accent); }
 .compact .island-tools svg { width: 18px; height: 18px; }
 @media (prefers-reduced-motion: no-preference) {
-  .compact .compact-strip span, .compact #root:not(.returning) .app-pin {
-    transition: transform .16s ease-out, color .16s, background-color .16s;
-  }
   .compact .compact-strip span:hover { transform: scale(1.13); }
   .compact .compact-strip span:hover + span, .compact .compact-strip span:has(+ span:hover) { transform: scale(1.045); }
-  .compact #root:not(.returning) .app-pin:hover:not(:active) { transform: translateY(-2px) scale(1.12); z-index: 1; }
 }

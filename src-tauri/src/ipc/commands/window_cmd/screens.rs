@@ -98,7 +98,7 @@ pub(super) fn sync(app: &AppHandle) -> Result<(), AppError> {
     for name in targets {
         if let Some(w) = app.get_webview_window(&name) {
             let raw = w.hwnd()?.0 as isize;
-            let hide = cfg.hide_fullscreen;
+            let hide = crate::ipc::commands::island_cmd::scene::hide_fullscreen(&cfg);
             app.run_on_main_thread(move || island::refresh_copy(HWND(raw as *mut _), hide))?;
             continue;
         }
@@ -156,7 +156,7 @@ pub(super) fn resize(
             anchor,
             content,
             parts,
-            cfg.hide_fullscreen,
+            crate::ipc::commands::island_cmd::scene::hide_fullscreen(&cfg),
         ) {
             tracing::warn!(?e, "secondary island layout failed");
         }

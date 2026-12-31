@@ -2,7 +2,10 @@ import { isQuiet } from "../src/utils/islandTiming";
 import type { OverlayConfig } from "@/bindings";
 
 export interface Notice {
+  reminder?: boolean;
   session?: string;
+  toast?:string;
+  icon?:string;
   paired?: { coding: Notice; windows: Notice };
   kind: "windows" | "coding" | "preview" | "local";
   source: string;
@@ -35,4 +38,20 @@ export function noticePin(n: Notice, pins: readonly string[]) {
     : source === "claude code" ? ["claude", "claude code"] : [source];
   const matches = pins.filter(id => id.endsWith(".exe") && names.includes(id.slice(0, -4).toLowerCase()));
   return matches.length === 1 ? matches[0] : undefined;
+}
+
+export const levels=["低","普通","重要","紧急"];
+export function priority(n:Notice,cfg?:OverlayConfig) {
+  if(cfg?.islandOptions?.priority==="0")return 1;
+  const custom=cfg?.islandOptions?.["priority."+sourceKey(n)];
+  if(custom && /^[0-3]$/.test(custom))return Number(custom);
+  if(n.kind==="coding" && /等待确认|失败|异常/.test(n.title))return 3;
+  if(n.kind==="local" || n.kind==="coding" && /不足|耗尽/.test(n.title))return 2;
+  return 1;
+}
+export function enqueue(queue:Notice[],n:Notice,cfg?:OverlayConfig) {
+  const old=queue.findIndex(item=>sourceKey(item)===sourceKey(n) && priority(item,cfg)===priority(n,cfg));
+  if(old>=0)queue[old]=n;
+  else queue.push(n);
+  return queue.sort((a,b)=>priority(b,cfg)-priority(a,cfg)).slice(0,16);
 }

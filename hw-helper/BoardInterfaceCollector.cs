@@ -3,7 +3,7 @@ using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using System.Text;
 
-namespace SysPulse.HwHelper;
+namespace Sysora.HwHelper;
 
 /// Independent 5s topology collector. Firmware describes boot-time inventory;
 /// only live USB/network observations claim a present connection.
@@ -23,14 +23,14 @@ public sealed class BoardInterfaceCollector : IDisposable
         var firmware = new List<BoardInterface>();
         string vendor = "", model = "";
         try { (firmware, vendor, model) = FirmwareInterfaces.Read(); }
-        catch (Exception ex) { Console.Error.WriteLine("[hw-helper] firmware interfaces: " + ex.Message); }
+        catch (Exception ex) { Console.Error.WriteLine("[Sysora.HwHelper] firmware interfaces: " + ex.Message); }
         while (!_stop.IsSet) {
             var started = Stopwatch.GetTimestamp();
             var ports = new List<BoardInterface>(firmware);
             try { ports.AddRange(UsbInterfaces.Read()); }
-            catch (Exception ex) { Console.Error.WriteLine("[hw-helper] USB topology: " + ex.Message); }
+            catch (Exception ex) { Console.Error.WriteLine("[Sysora.HwHelper] USB topology: " + ex.Message); }
             try { ports.AddRange(PcieInterfaces.Read()); }
-            catch (Exception ex) { Console.Error.WriteLine("[hw-helper] PCIe links: " + ex.Message); }
+            catch (Exception ex) { Console.Error.WriteLine("[Sysora.HwHelper] PCIe links: " + ex.Message); }
             try {
                 foreach (var nic in NetworkInterface.GetAllNetworkInterfaces().Where(n =>
                     n.NetworkInterfaceType is NetworkInterfaceType.Ethernet or NetworkInterfaceType.Wireless80211))
@@ -41,7 +41,7 @@ public sealed class BoardInterfaceCollector : IDisposable
                         CurrentSpeed = nic.OperationalStatus == OperationalStatus.Up && nic.Speed > 0 ? Rate(nic.Speed) : null,
                         Device = nic.Description, Source = "network",
                     });
-            } catch (Exception ex) { Console.Error.WriteLine("[hw-helper] network interfaces: " + ex.Message); }
+            } catch (Exception ex) { Console.Error.WriteLine("[Sysora.HwHelper] network interfaces: " + ex.Message); }
             Interlocked.Exchange(ref _latest, new(ports, vendor, model, started));
             if (_stop.Wait(HardwareSampler.NextDelayMs(Stopwatch.GetElapsedTime(started), 5000))) break;
         }

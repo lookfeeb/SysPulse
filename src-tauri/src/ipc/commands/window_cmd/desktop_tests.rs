@@ -37,8 +37,7 @@ fn physical_double_click_opens_hidden_minimized_and_recreated_overlay() {
     use windows::Win32::Graphics::Gdi::ClientToScreen;
     use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetForegroundWindow};
 
-    let profile =
-        std::env::temp_dir().join(format!("syspulse-click-test-{}", uuid::Uuid::new_v4()));
+    let profile = std::env::temp_dir().join(format!("sysora-click-test-{}", uuid::Uuid::new_v4()));
     let mut context = tauri::generate_context!();
     for window in &mut context.config_mut().app.windows {
         window.url = tauri::WebviewUrl::External(
@@ -49,7 +48,7 @@ fn physical_double_click_opens_hidden_minimized_and_recreated_overlay() {
         window.visible = false;
         window.data_directory = Some(profile.clone());
         if window.label == CONFIG_LABEL {
-            window.title = "SysPulse 主窗口验收 — 关闭后继续".into();
+            window.title = "Sysora 主窗口验收 — 关闭后继续".into();
             window.width = 600.0;
             window.height = 360.0;
             window.min_width = None;
@@ -79,7 +78,7 @@ fn physical_double_click_opens_hidden_minimized_and_recreated_overlay() {
         "test-taskbar",
         tauri::WebviewUrl::External("overlay-test://localhost/surface".parse().unwrap()),
     )
-    .title("SysPulse 悬浮窗双击验收")
+    .title("Sysora 悬浮窗双击验收")
     .inner_size(620.0, 140.0)
     .position(100.0, 100.0)
     .build()
@@ -172,7 +171,7 @@ fn physical_double_click_opens_hidden_minimized_and_recreated_overlay() {
 #[ignore = "requires Windows desktop and WebView2; run separately with --ignored --test-threads=1"]
 fn shell_broadcast_recreates_a_live_tauri_host_and_settings_ipc_still_works() {
     let profile =
-        std::env::temp_dir().join(format!("syspulse-overlay-test-{}", uuid::Uuid::new_v4()));
+        std::env::temp_dir().join(format!("sysora-overlay-test-{}", uuid::Uuid::new_v4()));
     let mut context = tauri::generate_context!();
     for window in &mut context.config_mut().app.windows {
         window.url = tauri::WebviewUrl::External("overlay-test://localhost".parse().unwrap());
@@ -189,7 +188,7 @@ fn shell_broadcast_recreates_a_live_tauri_host_and_settings_ipc_still_works() {
         .register_uri_scheme_protocol("overlay-test", |_, _| {
             tauri::http::Response::builder()
                 .header("Content-Type", "text/html")
-                .body(b"<html><body>SysPulse regression</body></html>".to_vec())
+                .body(b"<html><body>Sysora regression</body></html>".to_vec())
                 .unwrap()
         })
         .on_page_load(move |webview, payload| {
@@ -286,8 +285,7 @@ fn island_webview_keeps_the_same_viewport_and_readings() {
     use windows::Win32::Foundation::{COLORREF, RECT};
     use windows::Win32::UI::WindowsAndMessaging::*;
 
-    let profile =
-        std::env::temp_dir().join(format!("syspulse-island-test-{}", uuid::Uuid::new_v4()));
+    let profile = std::env::temp_dir().join(format!("sysora-island-test-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&profile).unwrap();
     let manager = ConfigManager::load(profile.join("test.toml")).unwrap();
     let mut context = tauri::generate_context!();

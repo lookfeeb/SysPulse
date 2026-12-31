@@ -147,7 +147,7 @@ pub(super) fn is_proxy_secret(value: &str) -> bool {
     value.len() == 32 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-/// 解析 SysPulse 生成的本地 OAuth 反代地址。
+/// 解析 Sysora 生成的本地 OAuth 反代地址。
 ///
 /// - v0: `/{secret}/{server_name}`
 /// - v1: `/{secret}/{credential_key}/{server_name}`
@@ -235,7 +235,7 @@ pub fn parse_mcp_oauth_proxy_url(value: &str) -> Option<McpOAuthProxyInfo> {
     }
 }
 
-/// 判断 URL 是否为 SysPulse 生成的本地 OAuth 反代地址。
+/// 判断 URL 是否为 Sysora 生成的本地 OAuth 反代地址。
 pub fn is_mcp_oauth_proxy_url(value: &str) -> bool {
     parse_mcp_oauth_proxy_url(value).is_some()
 }

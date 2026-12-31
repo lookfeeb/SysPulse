@@ -1,3 +1,4 @@
+import packageInfo from '../../package.json';
 import { defaultAppearance } from "../../src/utils/islandAppearance";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type { AiSessionSummary, AppConfig, ScanResult, Snapshot } from "../../src/bindings";
@@ -15,7 +16,7 @@ export const trafficFixture = {
 export const autostartFixture = { enabled: new URLSearchParams(location.search).has("autostart-enabled"), delayMs: 600, reads: 0, writes: 0, fail: false };
 
 // Only this test entry imports the mock. No native commands or real files are accessed.
-const config: AppConfig = { schemaVersion: 1, general: { sampleIntervalMs: 1000, adaptiveInterval: false }, overlay: { ...defaultAppearance, islandStyle:"classic", hoverApps:false, autoRetract:false, monitorMode:"fixed", scene:"custom", scenes:[], noticeRules:[], hideFullscreen:false, hoverTrends:false, wheelVolume:false, hardwareAlerts:false, cpuAlertC:85, memoryAlertPct:90, bandwidthMonitor:false, clipboardHistory:false, items: [], desktop: false, anchor: null, trayPins: [], keepTrayIcons: [], foldTray: true, manageBanners: false, codingHooks: false, windowsNotifications: false, codingNotifications: false, quietIsland: false, quietUntil: 0, noticeDurationMs: 4800, privatePreviews: false, mutedSources: [] }, network: { monitorMode: "all", monitorInterfaces: [], includeLoopback: false, includeVirtual: false }, history: { retainDays: 30 } };
+const config: AppConfig = { schemaVersion: 1, general: { sampleIntervalMs: 1000, adaptiveInterval: false }, overlay: { ...defaultAppearance, islandStyle:"classic", overviewSections:["music","coding","metrics","apps","unread"], musicSpectrum:false, dockPreview:false, hoverApps:false, autoRetract:false, monitorMode:"fixed", scene:"custom", scenes:[], noticeRules:[], hideFullscreen:false, hoverTrends:false, wheelVolume:false, hardwareAlerts:false, cpuAlertC:85, memoryAlertPct:90, bandwidthMonitor:false, clipboardHistory:false, items: [], desktop: false, anchor: null, trayPins: [], keepTrayIcons: [], foldTray: true, manageBanners: false, codingHooks: false, windowsNotifications: false, codingNotifications: false, quietIsland: false, quietUntil: 0, noticeDurationMs: 4800, privatePreviews: false, mutedSources: [] }, network: { monitorMode: "all", monitorInterfaces: [], includeLoopback: false, includeVirtual: false }, history: { retainDays: 30 } };
 if (new URLSearchParams(location.search).has("overlay-order")) {
   config.overlay.items = ["net-down", "net-up", "cpu", "cpu-temp", "mem", "disk-read", "disk-write", "fan-rpm"];
 }
@@ -30,17 +31,17 @@ export const pinsFixture = {
 };
 if (new URLSearchParams(location.search).has("island-pins")) {
   config.overlay.desktop = true;
-  config.overlay.trayPins = ["syspulse.exe", "example.exe", "music.exe", "offline.exe"];
+  config.overlay.trayPins = ["sysora.exe", "example.exe", "music.exe", "offline.exe"];
 }
 export const overlayOrderFixture = { writes: [] as AppConfig["overlay"]["items"][], delayMs: 150, failNext: false };
 let sessions: AiSessionSummary[] = Array.from({length: 10000}, (_, i) => ({ sessionId: `fixture-${i}`, title: `验收会话 ${String(i).padStart(5, '0')}`, sessionType: i % 2 ? 'claude' : 'gemini', source: i % 2 ? 'claude' : 'gemini', workspaceHash: 'fixture-workspace', workspaceDirectory: 'C:/Synthetic/Fixture', messageCount: 80, fileSize: 1000, createdAt: Date.now() - i * 1000, modifiedAt: Date.now() - i * 1000 }));
 let sessionWorkspaces = ['fixture-workspace'];
 if (new URLSearchParams(location.search).has('session-sidebar')) {
   sessionWorkspaces = ['project-a', 'project-b', 'claude:C:/Synthetic/Empty', 'project-readonly'];
-  sessions = sessions.slice(0, 30).map((s, i) => ({...s, workspaceHash:'project-a', workspaceDirectory:'C:/Synthetic/Work/SysPulse',
+  sessions = sessions.slice(0, 30).map((s, i) => ({...s, workspaceHash:'project-a', workspaceDirectory:'C:/Synthetic/Work/Sysora',
     title: i === 0 ? 'codex://threads/01a14a07-57f0-7ff0-adcd-58f5f2da1011改进硬件数据采集与会话管理的交互体验' : i === 1 ? '长标题'.repeat(45) + '尾部检索目标' : `项目会话 ${i}：检查请求、切换与分页`,
     modifiedAt:Date.now()-i*3600000 }));
-  sessions.push({...sessions[0],sessionId:'project-b-1',workspaceHash:'project-b',workspaceDirectory:'D:/Synthetic/Archive/SysPulse',title:'归档项目的独立会话'});
+  sessions.push({...sessions[0],sessionId:'project-b-1',workspaceHash:'project-b',workspaceDirectory:'D:/Synthetic/Archive/Sysora',title:'归档项目的独立会话'});
   sessions.push({...sessions[0],sessionId:'@readonly/1',source:'antigravity-backup',workspaceHash:'project-readonly',workspaceDirectory:'C:/Synthetic/Backups',title:'只读备份记录'});
 }
 export const sessionFixture = {
@@ -143,7 +144,7 @@ mockIPC(async (cmd, payload) => {
     case 'island_tray_apps':
       pinsFixture.scans++;
       if (pinsFixture.failScan) throw new Error("模拟读取失败");
-      return [{id:"syspulse.exe",name:"SysPulse",icon:"/app-icon.png"},{id:"example.exe",name:"Example",icon:""},
+      return [{id:"sysora.exe",name:"Sysora",icon:"/app-icon.png"},{id:"example.exe",name:"Example",icon:""},
         {id:"music.exe",name:"Music",icon:""}];
     case 'island_move_pin':
     case 'island_unpin_app': {
@@ -192,7 +193,7 @@ mockIPC(async (cmd, payload) => {
       if (mode!=='bios') hardwareFanControl.entries.push({fanId:args.fanId,mode,manualPwm:args.pwm??40,curve:args.curve??[],lastWrittenPwm:args.pwm??null,writeFailures:0});
       return hardwareFanControl;
     }
-    case 'get_app_info': return {name:'SysPulse 隔离验收',version:'0.1.27',os:'Windows',arch:'x64',configDir:'C:/Synthetic',logsDir:'C:/Synthetic',dbFile:'C:/Synthetic/fixture.db'};
+    case 'get_app_info': return {name:'Sysora',version:packageInfo.version,os:'Windows',arch:'x64',configDir:'C:/Synthetic',logsDir:'C:/Synthetic',dbFile:'C:/Synthetic/fixture.db'};
     case 'is_admin': return true;
     case 'autostart_is_enabled': {
       autostartFixture.reads++;

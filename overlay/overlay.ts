@@ -198,6 +198,14 @@ function fitWindow(root: HTMLElement) {
   const compact = desktop && !expanded && root.classList.contains("retracted");
   let width = compact ? (vertical ? 6 : 72) : stripWidth;
   let height = compact ? (vertical ? 72 : 6) : stripHeight;
+  const state = root.querySelector<HTMLElement>(".ov-strip")?.dataset.shape;
+  if (desktop && !compact && root.dataset.dynamic !== "off") {
+    if (state) {
+      if(vertical) height = Math.max(height, state==="dual" ? 312 : 164);
+      else width = Math.max(width, state==="dual" ? 396 : 218);
+    }
+
+  }
   // The top panel wraps its text to the current strip width. Measure after updating it.
   if (desktop) {
     root.style.setProperty("--strip-width", width + "px");
@@ -206,9 +214,9 @@ function fitWindow(root: HTMLElement) {
   let side: ResizeArgs["side"] = null;
   if (expanded) {
     const panel = root.querySelector<HTMLElement>(".island-panel")!;
-    const gap = document.body.dataset.islandStyle === "notch" && panel.dataset.view === "trends" ? 6 : 12;
+    const gap = document.body.dataset.islandStyle === "notch" && panel.dataset.view === "overview" ? 6 : 12;
     root.style.setProperty("--panel-gap", gap + "px");
-    side = [stripWidth, stripHeight, panel.offsetHeight, gap];
+    side = [width, height, panel.offsetHeight, gap];
     if (vertical) {
       width += panel.offsetWidth + gap;
       height = Math.max(height, panel.offsetHeight);

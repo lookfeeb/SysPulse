@@ -1,7 +1,7 @@
 using System.Text;
 using System.Text.Json;
 
-namespace SysPulse.HwHelper;
+namespace Sysora.HwHelper;
 
 public static class ProtocolReader
 {

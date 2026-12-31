@@ -3,12 +3,14 @@ use crate::config::schema::AppConfig;
 use crate::error::{AppError, Result};
 use parking_lot::RwLock;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::broadcast;
 
 pub struct ConfigManager {
     path: PathBuf,
     inner: RwLock<AppConfig>,
+    pending_backup: AtomicBool,
     notify: broadcast::Sender<AppConfig>,
 }
 
@@ -34,17 +36,35 @@ impl ConfigManager {
             Err(e) => return Err(AppError::Io(e)),
         };
 
+        // Hard-link the original before atomic replacement. Never overwrite another backup.
+        // Unsupported filesystems fall back to a flushed copy with exclusive creation.
+        let legacy = matches!(cfg.overlay.scene.as_str(), "office" | "game" | "coding")
+            || cfg
+                .overlay
+                .tray_pins
+                .iter()
+                .any(|id| id.eq_ignore_ascii_case("syspulse.exe"));
         let dirty = normalize(&mut cfg);
         let (tx, _rx) = broadcast::channel(16);
         let mgr = Arc::new(Self {
             path: path.clone(),
             inner: RwLock::new(cfg.clone()),
+            pending_backup: AtomicBool::new(legacy),
             notify: tx,
         });
 
         // Persist normalized config (or initial defaults) on disk.
         if dirty || !path.exists() {
-            mgr.persist(&cfg)?;
+            if let Err(error) = mgr.persist(&cfg) {
+                if !legacy {
+                    return Err(error);
+                }
+                // Keep the original on disk. Later mutations retry under the write lock.
+                tracing::warn!(
+                    ?error,
+                    "overlay migration deferred, using in-memory settings"
+                );
+            }
         }
 
         Ok(mgr)
@@ -84,6 +104,11 @@ impl ConfigManager {
     #[cfg(windows)]
     pub(crate) fn change_tray_pin(&self, id: &str, add: bool) -> Result<bool> {
         let mut current = self.inner.write();
+        let id = if crate::is_self_exe(id) {
+            "sysora.exe"
+        } else {
+            id
+        };
         if !current.overlay.desktop
             || !id.ends_with(".exe")
             || id.len() > 256
@@ -156,8 +181,41 @@ impl ConfigManager {
             .parent()
             .ok_or_else(|| AppError::Config("config path has no parent".into()))?;
         std::fs::create_dir_all(parent)?;
+        if self.pending_backup.load(Ordering::Acquire) {
+            backup_before_rename(&self.path)?;
+            self.pending_backup.store(false, Ordering::Release);
+        }
         write_atomic(&self.path, cfg)
     }
+}
+
+fn backup_before_rename(path: &Path) -> Result<()> {
+    let backup = path.with_extension("toml.pre-sysora");
+    let bytes = std::fs::read(path)?;
+    if backup.exists() {
+        if std::fs::read(&backup)? == bytes {
+            return Ok(());
+        }
+        // A rollback may have written a newer legacy config. Preserve both snapshots.
+        return snapshot_copy(
+            &path.with_extension(format!("toml.pre-sysora-{}", uuid::Uuid::new_v4())),
+            &bytes,
+        );
+    }
+    if std::fs::hard_link(path, &backup).is_err() {
+        snapshot_copy(&backup, &bytes)?;
+    }
+    Ok(())
+}
+fn snapshot_copy(backup: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(backup)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    Ok(())
 }
 
 fn write_atomic(path: &Path, cfg: &AppConfig) -> Result<()> {
@@ -194,6 +252,73 @@ mod tests {
             "traffic-monitor-test-{}-{name}",
             std::process::id()
         ))
+    }
+
+    #[test]
+    fn blocked_legacy_backup_keeps_original_until_retry() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let backup = dir.join("config.toml.pre-sysora");
+        std::fs::create_dir_all(&backup).unwrap();
+        let path = dir.join("config.toml");
+        let old = "[overlay]\ntrayPins=['syspulse.exe']\n";
+        std::fs::write(&path, old).unwrap();
+        let mgr = ConfigManager::load(path.clone()).unwrap();
+        assert_eq!(mgr.snapshot().overlay.tray_pins, ["sysora.exe"]);
+        assert!(mgr.apply_patch(serde_json::json!({})).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+        std::fs::remove_dir(&backup).unwrap();
+        mgr.apply_patch(serde_json::json!({})).unwrap();
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), old);
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("sysora.exe"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn legacy_pins_and_traffic_survive_repeated_upgrade() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let old="[overlay]\ndesktop=true\nislandStyle='adaptive'\ntrayPins=['a.exe','SysPulse.EXE','sysora.exe','b.exe']\nkeepTrayIcons=['a.exe','syspulse.exe']\nwindowsNotifications=true\n[overlay.anchor]\nedge='left'\nmonitorX=-960\nmonitorY=540\noffset=4260\n";
+        std::fs::write(&path, old).unwrap();
+        let db = dir.join("traffic.db");
+        {
+            let conn = rusqlite::Connection::open(&db).unwrap();
+            crate::storage::migrations::v0_to_v1::run(&conn).unwrap();
+            conn.execute(
+                "INSERT INTO traffic_daily VALUES('2026-01-01',1,778,11)",
+                [],
+            )
+            .unwrap();
+        }
+        for _ in 0..2 {
+            let overlay = ConfigManager::load(path.clone())
+                .unwrap()
+                .snapshot()
+                .overlay;
+            assert_eq!(overlay.tray_pins, ["a.exe", "sysora.exe", "b.exe"]);
+            assert_eq!(overlay.keep_tray_icons, ["a.exe"]);
+            assert_eq!(overlay.anchor.unwrap().offset, 4260);
+            assert!(overlay.windows_notifications && overlay.island_style == "adaptive");
+            assert_eq!(
+                std::fs::read_to_string(path.with_extension("toml.pre-sysora")).unwrap(),
+                old
+            );
+            let store = crate::storage::TrafficStore::open(&db).unwrap();
+            let sum: i64 = store
+                .pool()
+                .get()
+                .unwrap()
+                .query_row(
+                    "SELECT sum(bytes_recv+bytes_sent) FROM traffic_daily",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(sum, 789);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -276,7 +401,7 @@ lastThresholdAlertMonth = "2026-05"
                 "overlay": {
                     "desktop": true,
                     "foldTray": false, "manageBanners":true, "codingHooks":true,
-                    "trayPins": ["syspulse.exe","example.exe"],
+                    "trayPins": ["sysora.exe","example.exe"],
                     "codingNotifications":true, "windowsNotifications":true,
                     "anchor": {"edge": "right", "monitorX": -960, "monitorY": 540, "offset": 6000}
                 }
@@ -302,13 +427,13 @@ lastThresholdAlertMonth = "2026-05"
         let path = temp_path("keep-tray.toml");
         std::fs::write(
             &path,
-            "[overlay]\ndesktop=true\ntrayPins=['a.exe','b.exe','syspulse.exe']\n",
+            "[overlay]\ndesktop=true\ntrayPins=['a.exe','b.exe','sysora.exe']\n",
         )
         .unwrap();
         let mgr = ConfigManager::load(path.clone()).unwrap();
         assert!(mgr.snapshot().overlay.keep_tray_icons.is_empty());
         mgr.apply_patch(serde_json::json!({"overlay":{
-            "keepTrayIcons":["a.exe","a.exe","gone.exe","syspulse.exe"],"foldTray":false
+            "keepTrayIcons":["a.exe","a.exe","gone.exe","sysora.exe"],"foldTray":false
         }}))
         .unwrap();
         mgr.move_tray_pin("a.exe", "b.exe").unwrap();
@@ -496,6 +621,7 @@ lastThresholdAlertMonth = "2026-05"
         let mgr = ConfigManager {
             path: path.clone(),
             inner: RwLock::new(AppConfig::default()),
+            pending_backup: AtomicBool::new(false),
             notify: tx,
         };
 

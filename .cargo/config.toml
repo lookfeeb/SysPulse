@@ -2,4 +2,4 @@
 # Z: is the local build-cache disk; do not replace it with a network share.
 # Keep this path in sync with src-tauri/.cargo/config.toml.
 # Other machines and CI can override it with CARGO_TARGET_DIR.
-target-dir = 'Z:\SysPulseBuildCache\target'
+target-dir = 'Z:\SysoraBuildCache\target'

@@ -1,11 +1,12 @@
 //! One opt-in ETW session shared by all overlays. Keep only the current
 //! counters and the last complete interval. Resolve process names on demand.
-use super::BandwidthProcess;
+use super::{BandwidthProcess, IpcError};
 use crate::error::{AppError, Result};
 use parking_lot::Mutex;
 use std::{
     collections::HashMap,
     mem::size_of,
+    os::windows::io::{FromRawHandle, OwnedHandle},
     sync::{Arc, OnceLock},
     thread,
     time::{Duration, Instant},
@@ -13,7 +14,9 @@ use std::{
 use windows::{
     core::{GUID, PCWSTR, PWSTR},
     Win32::{
-        Foundation::CloseHandle,
+        Foundation::{
+            CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_WMI_INSTANCE_NOT_FOUND,
+        },
         System::{Diagnostics::Etw::*, Threading::*},
     },
 };
@@ -54,6 +57,10 @@ unsafe extern "system" fn event(ptr: *mut EVENT_RECORD) {
     );
 }
 
+const NAME: &str = "Sysora-Traffic-v1\0";
+const SESSION_ID: GUID = GUID::from_u128(0x0d73d122_f3be_4580_8791_62ec38946a91);
+const MODE: u32 = EVENT_TRACE_SYSTEM_LOGGER_MODE | EVENT_TRACE_REAL_TIME_MODE;
+
 #[repr(C)]
 struct Properties {
     p: EVENT_TRACE_PROPERTIES,
@@ -65,24 +72,74 @@ impl Properties {
         p.Wnode.BufferSize = size_of::<Self>() as u32;
         p.Wnode.Flags = WNODE_FLAG_TRACED_GUID;
         p.Wnode.ClientContext = 1;
-        p.Wnode.Guid = GUID::from_u128(uuid::Uuid::new_v4().as_u128());
-        p.LogFileMode = EVENT_TRACE_SYSTEM_LOGGER_MODE | EVENT_TRACE_REAL_TIME_MODE;
+        p.Wnode.Guid = SESSION_ID;
+        p.LogFileMode = MODE;
         p.EnableFlags = EVENT_TRACE_FLAG_NETWORK_TCPIP;
         p.FlushTimer = 1;
         p.LoggerNameOffset = size_of::<EVENT_TRACE_PROPERTIES>() as u32;
         Self { p, name: [0; 512] }
     }
 }
-struct Logger(CONTROLTRACE_HANDLE);
+// A kernel object disappears even on forced exit. ETW itself can outlive the
+// process. Only a new exclusive owner may adopt our exact named network session.
+struct Logger {
+    handle: CONTROLTRACE_HANDLE,
+    _lease: OwnedHandle,
+}
+
+fn matches_session(p: &EVENT_TRACE_PROPERTIES) -> bool {
+    p.Wnode.Guid == SESSION_ID
+        && p.LogFileMode & MODE == MODE
+        && p.EnableFlags == EVENT_TRACE_FLAG_NETWORK_TCPIP
+        && p.LogFileNameOffset == 0
+}
+
+impl Logger {
+    fn acquire(name: PCWSTR) -> Result<Self> {
+        unsafe {
+            let raw = CreateMutexW(None, false, windows::core::w!("Global\\Sysora.Traffic.v1"))?;
+            let busy = GetLastError() == ERROR_ALREADY_EXISTS;
+            let lease = OwnedHandle::from_raw_handle(raw.0);
+            if busy {
+                return Err(AppError::Other("带宽采集已由其他实例使用".into()));
+            }
+            let mut handle = CONTROLTRACE_HANDLE::default();
+            let mut query = Properties::new();
+            // Do not mistake input fields for session metadata on a partial query.
+            query.p.Wnode.Guid = GUID::zeroed();
+            query.p.LogFileMode = 0;
+            query.p.EnableFlags = EVENT_TRACE_FLAG(0);
+            let status = ControlTraceW(handle, name, &mut query.p, EVENT_TRACE_CONTROL_QUERY);
+            if status == ERROR_WMI_INSTANCE_NOT_FOUND {
+                let mut props = Properties::new();
+                StartTraceW(&mut handle, name, &mut props.p).ok()?;
+            } else {
+                status.ok()?;
+                handle.Value = query.p.Wnode.Anonymous1.HistoricalContext;
+                if !matches_session(&query.p) || handle.Value == 0 {
+                    return Err(AppError::Other("同名跟踪会话无法验证，已保留原会话".into()));
+                }
+            }
+            Ok(Self {
+                handle,
+                _lease: lease,
+            })
+        }
+    }
+}
+
 impl Drop for Logger {
     fn drop(&mut self) {
-        unsafe {
-            let _ = ControlTraceW(
-                self.0,
+        let status = unsafe {
+            ControlTraceW(
+                self.handle,
                 PCWSTR::null(),
                 &mut Properties::new().p,
                 EVENT_TRACE_CONTROL_STOP,
-            );
+            )
+        };
+        if status.is_err() && status != ERROR_WMI_INSTANCE_NOT_FOUND {
+            tracing::warn!(?status, "Failed to stop Sysora network trace");
         }
     }
 }
@@ -146,12 +203,63 @@ impl SampleWindow {
 struct Monitor {
     enabled: bool,
     session: Option<Session>,
+    retry: Option<(Instant, IpcError)>,
 }
 
 static LIVE: Mutex<Monitor> = Mutex::new(Monitor {
     enabled: false,
     session: None,
+    retry: None,
 });
+
+fn failure(error: &AppError) -> IpcError {
+    let (code, message) = match error {
+        AppError::Windows(e) if e.code().0 as u32 == 0x800705AA => (
+            "ETW_RESOURCES",
+            "Windows 跟踪资源不足，进程排行暂不可用。总网速不受影响。",
+        ),
+        AppError::Windows(e) if matches!(e.code().0 as u32, 0x80070005 | 0x80070522) => {
+            ("ETW_ACCESS", "缺少系统跟踪权限，请检查管理员权限。")
+        }
+        AppError::Other(reason) => ("ETW_CONFLICT", reason.as_str()),
+        _ => ("ETW_UNAVAILABLE", "无法启动进程流量采集，请稍后重试。"),
+    };
+    IpcError {
+        code: code.into(),
+        message: message.into(),
+    }
+}
+
+impl Monitor {
+    // Shared cooldown across WebViews, without a background retry timer.
+    fn ensure(
+        &mut self,
+        now: Instant,
+        create: impl FnOnce() -> Result<Session>,
+    ) -> std::result::Result<(), IpcError> {
+        if self.session.is_some() {
+            return Ok(());
+        }
+        if let Some((until, err)) = &self.retry {
+            if now < *until {
+                return Err(err.clone());
+            }
+        }
+        match create() {
+            Ok(session) => {
+                self.session = Some(session);
+                self.retry = None;
+                Ok(())
+            }
+            Err(error) => {
+                let err = failure(&error);
+                tracing::warn!(?error, "Cannot start bandwidth monitoring");
+                self.retry = Some((now + Duration::from_secs(5), err.clone()));
+                Err(err)
+            }
+        }
+    }
+}
 
 pub(super) fn configure(enabled: bool) {
     let mut live = LIVE.lock();
@@ -160,27 +268,17 @@ pub(super) fn configure(enabled: bool) {
         return;
     }
     live.enabled = enabled;
-    live.session = if enabled {
-        // Missing ETW permissions should not prevent the application starting.
-        // A later panel request can retry and surface the error.
-        start()
-            .map_err(|e| tracing::warn!(?e, "Cannot start bandwidth monitoring"))
-            .ok()
+    if enabled {
+        let _ = live.ensure(Instant::now(), start);
     } else {
-        None
-    };
+        live.session = None;
+        live.retry = None;
+    }
 }
 
 fn start() -> Result<Session> {
-    let mut name: Vec<u16> = format!("SysPulse-Traffic-{}\0", uuid::Uuid::new_v4())
-        .encode_utf16()
-        .collect();
-    let mut handle = CONTROLTRACE_HANDLE::default();
-    let mut props = Properties::new();
-    unsafe {
-        StartTraceW(&mut handle, PCWSTR(name.as_ptr()), &mut props.p).ok()?;
-    }
-    let logger = Logger(handle);
+    let mut name: Vec<u16> = NAME.encode_utf16().collect();
+    let logger = Logger::acquire(PCWSTR(name.as_ptr()))?;
     let counters = Arc::new(Counters::default());
     let data = counters.clone();
     let mut file = EVENT_TRACE_LOGFILEW {
@@ -231,7 +329,7 @@ fn start() -> Result<Session> {
     })
 }
 
-fn process_name(pid: u32) -> Option<String> {
+pub(in crate::ipc::commands) fn process_name(pid: u32) -> Option<String> {
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut buf = [0u16; 1024];
@@ -253,19 +351,22 @@ fn process_name(pid: u32) -> Option<String> {
     }
 }
 
-pub(super) fn sample() -> Result<Option<Vec<BandwidthProcess>>> {
+pub(super) fn sample() -> std::result::Result<Option<Vec<BandwidthProcess>>, IpcError> {
     let mut live = LIVE.lock();
     // A delayed IPC call must never restart a monitor disabled in settings.
     if !live.enabled || crate::app::is_shutting_down() {
-        return Err(AppError::Invalid("带宽排行未开启".into()));
+        return Err(AppError::Invalid("带宽排行未开启".into()).into());
     }
     let Some(s) = live.session.as_ref() else {
-        live.session = Some(start()?);
+        live.ensure(Instant::now(), start)?;
         return Ok(None);
     };
     if s.reader.is_finished() {
         live.session = None;
-        return Err(AppError::Other("网络事件采集已中断".into()));
+        return Err(IpcError {
+            code: "ETW_UNAVAILABLE".into(),
+            message: "网络事件采集已中断".into(),
+        });
     }
     let latest = s.window.read(Instant::now());
     drop(live);
@@ -295,6 +396,45 @@ fn leaders(map: &Traffic, seconds: f64) -> Vec<BandwidthProcess> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn refuses_to_adopt_an_unrelated_trace() {
+        let mut props = Properties::new().p;
+        assert!(matches_session(&props));
+        props.Wnode.Guid = GUID::zeroed();
+        assert!(!matches_session(&props));
+        props.Wnode.Guid = SESSION_ID;
+        props.EnableFlags = EVENT_TRACE_FLAG_PROCESS;
+        assert!(!matches_session(&props));
+        props.EnableFlags = EVENT_TRACE_FLAG_NETWORK_TCPIP;
+        props.LogFileMode = EVENT_TRACE_REAL_TIME_MODE;
+        assert!(!matches_session(&props));
+    }
+
+    #[test]
+    fn resource_exhaustion_is_distinct_and_throttled_across_panels() {
+        use windows::core::{Error, HRESULT};
+        let mut monitor = Monitor {
+            enabled: true,
+            session: None,
+            retry: None,
+        };
+        let now = Instant::now();
+        let fail = || Err(Error::from_hresult(HRESULT(0x800705AAu32 as i32)).into());
+        assert_eq!(monitor.ensure(now, fail).unwrap_err().code, "ETW_RESOURCES");
+        assert_eq!(
+            monitor
+                .ensure(now + INTERVAL, || panic!("duplicate start"))
+                .unwrap_err()
+                .code,
+            "ETW_RESOURCES"
+        );
+        let denied = || Err(Error::from_hresult(HRESULT(0x80070005u32 as i32)).into());
+        assert_eq!(
+            monitor.ensure(now + INTERVAL * 5, denied).unwrap_err().code,
+            "ETW_ACCESS"
+        );
+    }
+
     #[test]
     fn counts_tcp_udp_in_both_directions() {
         let mut map = Traffic::new();

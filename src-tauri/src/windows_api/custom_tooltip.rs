@@ -265,7 +265,7 @@ struct Card {
 impl Card {
     fn new(text: &str, dpi: u32, max_width: i32) -> Result<Self> {
         let mut lines = text.lines();
-        let title = lines.next().unwrap_or("SysPulse").to_string();
+        let title = lines.next().unwrap_or("Sysora").to_string();
         let mut rows: Vec<Row> = lines
             .filter(|line| !line.trim().is_empty())
             .map(|line| {
@@ -538,7 +538,7 @@ fn create(owner: HWND) -> Result<HWND> {
         RegisterClassW(&WNDCLASSW {
             lpfnWndProc: Some(window_proc),
             hInstance: instance,
-            lpszClassName: w!("SysPulseHoverCard"),
+            lpszClassName: w!("SysoraHoverCard"),
             ..Default::default()
         }) != 0
     }) {
@@ -547,8 +547,8 @@ fn create(owner: HWND) -> Result<HWND> {
     unsafe {
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED,
-            w!("SysPulseHoverCard"),
-            w!("SysPulse 实时监控"),
+            w!("SysoraHoverCard"),
+            w!("Sysora 实时监控"),
             WS_POPUP,
             0,
             0,
@@ -678,7 +678,7 @@ mod tests {
 
     #[test]
     fn custom_card_preserves_full_values_at_multiple_dpi_scales() {
-        let text = "SysPulse\r\n网速：↓107.8 KB/s  ↑1.20 MB/s\r\n今日流量：↓999.99 GB  ↑100.00 GB\r\n硬盘：读 999.99 MB/s · 写 100.00 GB/s\r\nCPU：100%\r\nCPU°：60°C\r\n内存：46% (14.76 GB / 31.85 GB)\r\n风扇：0 RPM";
+        let text = "Sysora\r\n网速：↓107.8 KB/s  ↑1.20 MB/s\r\n今日流量：↓999.99 GB  ↑100.00 GB\r\n硬盘：读 999.99 MB/s · 写 100.00 GB/s\r\nCPU：100%\r\nCPU°：60°C\r\n内存：46% (14.76 GB / 31.85 GB)\r\n风扇：0 RPM";
         for dpi in [96, 120, 144, 192] {
             let card = Card::new(text, dpi, px(480, dpi)).unwrap();
             assert_eq!(card.rows.len(), 7);
@@ -697,7 +697,7 @@ mod tests {
                 );
             }
             if dpi == 120 {
-                if let Some(path) = std::env::var_os("SYSPULSE_TOOLTIP_PREVIEW") {
+                if let Some(path) = std::env::var_os("SYSORA_TOOLTIP_PREVIEW") {
                     render_preview(&card, &path);
                 }
             }
@@ -720,7 +720,7 @@ mod tests {
             unsafe { SendMessageW(hwnd, WM_NCHITTEST, WPARAM(0), LPARAM(0)) }.0,
             HTTRANSPARENT as isize
         );
-        let card = Card::new("SysPulse\n硬盘：读 2.10 MB/s · 写 1.42 MB/s", 96, 480).unwrap();
+        let card = Card::new("Sysora\n硬盘：读 2.10 MB/s · 写 1.42 MB/s", 96, 480).unwrap();
         card.render().unwrap().upload(hwnd, 0, 0).unwrap();
         unsafe {
             assert!(!IsWindowVisible(hwnd).as_bool());
@@ -734,7 +734,7 @@ mod tests {
     #[test]
     fn rounded_corners_have_symmetric_premultiplied_alpha_at_every_dpi() {
         for dpi in [96, 120, 144, 192] {
-            let card = Card::new("SysPulse\n网速：↓112.0 KB/s ↑7.2 KB/s\n今日流量：↓1.23 GB ↑456.00 MB\nCPU：11%\nCPU°：35°C\n内存：47% (15.03 GB / 31.85 GB)\n硬盘：读 0 B/s · 写 1.14 MB/s", dpi, px(480, dpi)).unwrap();
+            let card = Card::new("Sysora\n网速：↓112.0 KB/s ↑7.2 KB/s\n今日流量：↓1.23 GB ↑456.00 MB\nCPU：11%\nCPU°：35°C\n内存：47% (15.03 GB / 31.85 GB)\n硬盘：读 0 B/s · 写 1.14 MB/s", dpi, px(480, dpi)).unwrap();
             let surface = card.render().unwrap();
             let pixels = surface.pixels();
             let alpha = |x: i32, y: i32| pixels[((y * card.width + x) * 4 + 3) as usize];
@@ -771,7 +771,7 @@ mod tests {
             );
             assert_eq!(1030 - top - card.height, px(2, dpi));
             if dpi == 120 {
-                if let Some(path) = std::env::var_os("SYSPULSE_TOOLTIP_SMOOTH_PREVIEW") {
+                if let Some(path) = std::env::var_os("SYSORA_TOOLTIP_SMOOTH_PREVIEW") {
                     render_preview(&card, &path);
                 }
             }
@@ -789,7 +789,7 @@ mod tests {
             canvas.clear(rgb(255, 255, 255));
             canvas
                 .text(
-                    "SysPulse 网速 内存 51% 48°C",
+                    "Sysora 网速 内存 51% 48°C",
                     Style::Body,
                     rgb(0, 0, 0),
                     RECT {
@@ -821,7 +821,7 @@ mod tests {
     #[test]
     fn breathing_light_changes_only_its_patch_and_never_accumulates_blur() {
         for dpi in [96, 120, 144, 192] {
-            let card = Card::new("SysPulse\nCPU：40%\nCPU°：48°C", dpi, px(480, dpi)).unwrap();
+            let card = Card::new("Sysora\nCPU：40%\nCPU°：48°C", dpi, px(480, dpi)).unwrap();
             let mut surface = card.render().unwrap();
             let initial = surface.pixels().to_vec();
             surface.paint_light(dpi, 1.2);
@@ -850,7 +850,7 @@ mod tests {
         let hwnd = create(HWND::default()).unwrap();
         WINDOW.set((hwnd.0 as isize, 0));
         let frame = || PopupFrame {
-            surface: Card::new("SysPulse\nCPU：40%", 96, 480)
+            surface: Card::new("Sysora\nCPU：40%", 96, 480)
                 .unwrap()
                 .render()
                 .unwrap(),
@@ -883,11 +883,11 @@ mod tests {
 
     #[test]
     fn hd_card_preview_at_multiple_dpi_scales() {
-        if let Some(directory) = std::env::var_os("SYSPULSE_TOOLTIP_HD_PREVIEW") {
+        if let Some(directory) = std::env::var_os("SYSORA_TOOLTIP_HD_PREVIEW") {
             let directory = std::path::PathBuf::from(directory);
             std::fs::create_dir_all(&directory).unwrap();
             for dpi in [96, 120, 144, 192] {
-                let card = Card::new("SysPulse\n网速：↓28.1 KB/s  ↑2.23 MB/s\n今日流量：↓3.28 GB  ↑512.00 MB\nCPU：52%\nCPU°：55°C\nGPU：38%\nGPU°：62°C\n内存：53% (16.85 GB / 31.85 GB)\n风扇：1337 RPM", dpi, px(480, dpi)).unwrap();
+                let card = Card::new("Sysora\n网速：↓28.1 KB/s  ↑2.23 MB/s\n今日流量：↓3.28 GB  ↑512.00 MB\nCPU：52%\nCPU°：55°C\nGPU：38%\nGPU°：62°C\n内存：53% (16.85 GB / 31.85 GB)\n风扇：1337 RPM", dpi, px(480, dpi)).unwrap();
                 render_preview(
                     &card,
                     directory.join(format!("tooltip-{dpi}.bmp")).as_os_str(),
