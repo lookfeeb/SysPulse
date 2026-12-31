@@ -42,6 +42,7 @@ export function installActivity(root:HTMLElement, strip:HTMLElement, panel:HTMLE
   let track:IslandMedia|undefined, previous:string[] = [];
   let generation=0, poll=0, tick=0, slot=0, switchAt=0, collecting=false;
   let systemText="";
+  let measuredTask = "";
   // Keep the strip live above hover previews. Click-open panels and notices
   // still take over, and the existing shape stays locked until collapse.
   const hovering = () => panel.matches('[data-view="overview"],[data-view="inbox"],[data-view="trends"]');
@@ -79,10 +80,18 @@ export function installActivity(root:HTMLElement, strip:HTMLElement, panel:HTMLE
     view.ariaLabel=[!music.hidden && title.textContent,name.textContent,!time.hidden && time.textContent,system.textContent].filter(Boolean).join("，");
     const shapeChanged=strip.dataset.shape!==state && (!document.body.matches(".expanded")||!cfg?.desktop);
     if(shapeChanged)strip.dataset.shape=state;
-    if(shapeChanged || (strip.dataset.activity??"")!==state) {
+    // Tabular digits keep seconds from triggering resize requests.
+    const measure = state === "coding" && enabled(cfg,"dynamic") && !document.body.matches(".vertical")
+      && !root.matches(".tray-hover, .menu-open")
+      ? name.textContent + "/" + (time.hidden ? "" : running?.time.replace(/\d/g, "0")) : "";
+    const resized = measuredTask !== measure;
+    measuredTask = measure;
+    if(shapeChanged || resized || (strip.dataset.activity??"")!==state) {
       if(state) strip.dataset.activity=state;
       else delete strip.dataset.activity;
-      if(!document.body.matches(".expanded")) {
+      if (document.body.matches(".expanded")) {
+        if (resized && strip.dataset.shape === "coding") refit();
+      } else {
         const old=strip.getBoundingClientRect();
         refit();
         const rect=strip.getBoundingClientRect();

@@ -294,17 +294,30 @@ mod tests {
             r
         };
         let bounds = || island::visible_bounds(hwnd).unwrap();
-        let check_region = || unsafe {
+        let check_region = |edge| unsafe {
+            let round = edge == IslandEdge::Top;
             use windows::Win32::Graphics::Gdi::{
-                CreateRectRgn, DeleteObject, GetWindowRgn, PtInRegion, SIMPLEREGION,
+                CreateRectRgn, DeleteObject, GetWindowRgn, PtInRegion, COMPLEXREGION, SIMPLEREGION,
             };
             let region = CreateRectRgn(0, 0, 0, 0);
-            assert_eq!(GetWindowRgn(hwnd, region), SIMPLEREGION);
+            assert_eq!(
+                GetWindowRgn(hwnd, region),
+                if round { COMPLEXREGION } else { SIMPLEREGION }
+            );
             let clip = bounds();
             let origin = host();
             let inside = |x, y| PtInRegion(region, x - origin.left, y - origin.top).as_bool();
-            assert!(inside(clip.left, clip.top));
-            assert!(inside(clip.right - 1, clip.bottom - 1));
+            for x in [clip.left, clip.right - 1] {
+                for y in [clip.top, clip.bottom - 1] {
+                    assert_eq!(inside(x, y), !round);
+                    assert_eq!(island::on_strip(hwnd, POINT { x, y }), !round);
+                    assert_eq!(island::contains(hwnd, POINT { x, y }), !round);
+                }
+                assert!(inside(x, (clip.top + clip.bottom) / 2));
+            }
+            for y in [clip.top, clip.bottom - 1] {
+                assert!(inside((clip.left + clip.right) / 2, y));
+            }
             assert!(!inside(clip.left - 1, clip.top));
             assert!(!inside(clip.left, clip.bottom));
             assert!(!inside(clip.right, clip.top));
@@ -364,13 +377,13 @@ mod tests {
             island::dock(hwnd, &saved, reload(), size).unwrap();
             assert_eq!(bounds(), expected);
             let fixed = host();
-            check_region();
+            check_region(edge);
             // The visible rectangle changes, the actual HWND must not.
             island::dock(hwnd, &saved, reload(), Some((290, 260))).unwrap();
             let open = bounds();
             assert_eq!(fixed, host());
             assert_ne!(expected, open);
-            check_region();
+            check_region(edge);
             match edge {
                 IslandEdge::Right => assert_eq!(open.right, expected.right),
                 IslandEdge::Left => assert_eq!(open.left, expected.left),
@@ -421,7 +434,7 @@ mod tests {
             island::dock(hwnd, &saved, reload(), size).unwrap();
             assert_eq!(bounds(), expected);
             assert_eq!(fixed, host());
-            check_region();
+            check_region(edge);
             island::clear();
             assert_eq!(bounds(), host());
 

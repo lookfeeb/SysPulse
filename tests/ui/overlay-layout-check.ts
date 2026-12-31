@@ -1634,6 +1634,80 @@ export async function checkCompactStyles() {
   return "top/left/right, combined speeds, unread, privacy, pins, classic, taskbar";
 }
 
+export async function checkTopCapsule() {
+  const strip = document.querySelector<HTMLElement>(".ov-strip")!;
+  const panel = document.querySelector<HTMLElement>(".island-panel")!;
+  const label = strip.querySelector<HTMLElement>(".compiler strong")!;
+  const orbit = strip.querySelector<HTMLElement>(".compiler .task-orbit")!;
+  const timer = strip.querySelector<HTMLElement>(".compiler time")!;
+  const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+  const rect = () => strip.getBoundingClientRect();
+  const latest = () => fixture.sizes.at(-1)!;
+  const results = [];
+  const { playing } = fixture;
+  try {
+    fixture.playing = false;
+    for (const islandStyle of ["classic", "adaptive"]) {
+      const check = (ok: unknown, why: string) => {
+        if (!ok) throw new Error(islandStyle + " capsule " + why);
+      };
+      await fixture.island(true, "top", 5000, [], ["cpu","mem","net-up","net-down","fan-rpm","cpu-temp"]);
+      await fixture.preferences({islandStyle, hoverTrends:true, islandOptions:{errors:"0"}});
+      await fixture.publish(1048576, 12345678, 26);
+      await wait(80);
+      const idle = rect().width;
+      await fixture.singleTask("分析中", 414000);
+      await wait(420);
+      const s = rect();
+      const style = getComputedStyle(strip);
+      check([style.borderTopLeftRadius, style.borderTopRightRadius, style.borderBottomLeftRadius,
+        style.borderBottomRightRadius].every(r => parseFloat(r) >= s.height / 2), "corner");
+      const left = orbit.getBoundingClientRect().left - s.left - 3;
+      const right = s.right - timer.getBoundingClientRect().right;
+      check(label.scrollWidth === label.clientWidth && label.clientWidth > 0 && s.width < 218 &&
+        Math.min(left,right) >= 12 && Math.max(left,right) <= 22 && Math.abs(left-right) <= 4 &&
+        latest().width === s.width, "spacing");
+      const count = fixture.sizes.length;
+      await fixture.singleTask("分析中", 425000);
+      await wait(80);
+      check(fixture.sizes.length === count, "timer resize");
+      strip.dispatchEvent(new PointerEvent("pointerenter"));
+      await wait(600);
+      check(panel.dataset.view === "overview" && latest().side?.[0] === s.width &&
+        rect().left === s.left && strip.dataset.activity === "coding", "hover");
+      await fixture.notify("消息", "windows", "日历");
+      await wait(80);
+      const bell = strip.querySelector<HTMLElement>(".unread-inbox");
+      check(label.clientWidth === label.scrollWidth && latest().side?.[0] === rect().width &&
+        (!bell || timer.getBoundingClientRect().right + 6 < bell.getBoundingClientRect().left), "badge");
+      await fixture.input("dismiss");
+      await wait(100);
+      const normal = rect().width;
+      await fixture.singleTask("正在执行测试", 7849000);
+      await wait(420);
+      check(rect().width > normal && label.clientWidth === label.scrollWidth &&
+        timer.clientWidth === timer.scrollWidth, "new phase and long timer");
+      await fixture.input("toggle");
+      await wait(100);
+      check(!strip.dataset.activity && rect().width >= idle, "restore metrics");
+      await fixture.input("dismiss");
+      await fixture.tasks("done", "done");
+      await wait(120);
+      check(rect().width === idle && !strip.dataset.activity, "idle");
+      await fixture.preferences({islandOptions:{dynamic:"0",errors:"0"}});
+      await fixture.singleTask("分析中", 414000);
+      await wait(80);
+      check(rect().width === idle, "fixed width");
+      results.push({islandStyle, width:s.width, left, right});
+      await fixture.island(false);
+    }
+    return results;
+  } finally {
+    fixture.playing = playing;
+    await fixture.island(false);
+  }
+}
+
 /** With a simulated player, verify priority, stable hit areas and reduced motion. */
 export async function checkIslandActivity() {
   const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));

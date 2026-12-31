@@ -362,7 +362,7 @@ export function IslandSettings({ config, save, saving, children }: Props) {
           </>},
           { key:"appearance",icon:<SkinOutlined/>,label:"外观与动画",children:<>
             <IslandControls page="appearance" {...controls}/>
-            {advanced("面板材质",["glass"],"顶部刘海保留深色，面板跟随 Windows 强调色。",<div className="island-row">
+            {advanced("面板材质",["glass"],"顶部胶囊保留深色，面板跟随 Windows 强调色。",<div className="island-row">
               <span>主题</span><Segmented size="small" aria-label="面板主题" value={config.islandOptions?.theme??"auto"}
               disabled={locked} onChange={v=>option("theme",v)}
               options={[{value:"auto",label:"自动"},{value:"light",label:"浅色"},{value:"dark",label:"深色"}]}/></div>)}

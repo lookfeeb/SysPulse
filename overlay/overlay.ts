@@ -58,7 +58,7 @@ function applyConfig(cfg: OverlayConfig, root: HTMLElement) {
   const along = Math.min(10000, cfg.anchor?.offset ?? 5000) / 10000;
   root.style.setProperty("--anchor-x", String(edge === "top" ? along : edge === "right" ? 1 : 0));
   root.style.setProperty("--anchor-y", String(edge === "top" ? 0 : along));
-  stripWidth = stripHeight = 0;
+  stripWidth = stripHeight = taskWidth = 0;
   lastFit = undefined;
 
   const orderedKeys = expandOrderedItems(cfg.items);
@@ -164,6 +164,20 @@ function layoutItems(root: HTMLElement, orderedKeys: OverlayItem[]) {
 let stripWidth = 0;
 let stripHeight = 0;
 let lastFit: ResizeArgs | undefined;
+let taskWidth = 0;
+
+// Measure the rendered flex row, including the orbit margin, gaps and timer.
+// The label can already be ellipsized by the previous (narrower) strip.
+function codingWidth(strip: HTMLElement) {
+  const activity = strip.querySelector<HTMLElement>(".strip-activity")!;
+  const row = activity.querySelector<HTMLElement>(".compiler")!;
+  const label = row.querySelector("strong")!;
+  const insets = getComputedStyle(activity);
+  const natural = Math.max(row.scrollWidth, row.getBoundingClientRect().width)
+    + label.scrollWidth - label.clientWidth;
+  return Math.ceil(Math.min(natural, 280) + parseFloat(insets.left) + parseFloat(insets.right) + 1);
+}
+
 let fitFrame: number | null = null;
 
 // Coalesce readings, but resize immediately for a click or a dismissal.
@@ -198,13 +212,19 @@ function fitWindow(root: HTMLElement) {
   const compact = desktop && !expanded && root.classList.contains("retracted");
   let width = compact ? (vertical ? 6 : 72) : stripWidth;
   let height = compact ? (vertical ? 72 : 6) : stripHeight;
-  const state = root.querySelector<HTMLElement>(".ov-strip")?.dataset.shape;
-  if (desktop && !compact && root.dataset.dynamic !== "off") {
-    if (state) {
-      if(vertical) height = Math.max(height, state==="dual" ? 312 : 164);
-      else width = Math.max(width, state==="dual" ? 396 : 218);
-    }
-
+  const strip = root.querySelector<HTMLElement>(".ov-strip")!;
+  const state = strip.dataset.shape;
+  if (desktop && !compact && state && root.dataset.dynamic !== "off") {
+    if (vertical) height = Math.max(height, state === "dual" ? 312 : 164);
+    else if (state === "coding") {
+      // A new badge may grow the strip under the pointer, but never shrink
+      // it until hover ends. A click or menu restores the complete grid.
+      if (strip.dataset.activity === "coding" && !root.matches(".tray-hover, .menu-open")) {
+        const measured = codingWidth(strip);
+        taskWidth = expanded ? Math.max(taskWidth, measured) : measured;
+        width = taskWidth;
+      }
+    } else width = Math.max(width, state === "dual" ? 396 : 218);
   }
   // The top panel wraps its text to the current strip width. Measure after updating it.
   if (desktop) {

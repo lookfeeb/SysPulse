@@ -450,3 +450,87 @@ fn island_webview_keeps_the_same_viewport_and_readings() {
     drop(manager);
     let _ = std::fs::remove_dir_all(profile);
 }
+
+// The dev server does not exercise Tauri's nonce rewriting of embedded HTML.
+#[cfg(feature = "custom-protocol")]
+#[test]
+#[allow(deprecated)]
+#[ignore = "requires npm run build, a Windows desktop and WebView2"]
+fn packaged_dashboard_styles() {
+    #[tauri::command(rename = "get_realtime_stats")]
+    fn sample() -> serde_json::Value {
+        serde_json::json!({
+            "timestampMs": 1,
+            "cpu": {"usagePercent": 10, "model": "Fixture CPU"},
+            "memory": {"totalBytes": 4096, "usedBytes": 2048, "usedPercent": 50},
+            "network": {"total": {"bytesRecvPerSec": 0, "bytesSentPerSec": 0,
+                "bytesRecvTotal": 0, "bytesSentTotal": 0}}
+        })
+    }
+
+    let profile = std::env::temp_dir().join(format!("sysora-style-test-{}", uuid::Uuid::new_v4()));
+    let mut context = tauri::generate_context!();
+    let mut window = context
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|w| w.label == CONFIG_LABEL)
+        .unwrap()
+        .clone();
+    context.config_mut().app.windows.clear();
+    window.visible = false;
+    window.data_directory = Some(profile.clone());
+    let mut app = tauri::Builder::default()
+        .any_thread()
+        .invoke_handler(tauri::generate_handler![sample])
+        .build(context)
+        .unwrap();
+    app.run_iteration(|_, _| {});
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let view = tauri::WebviewWindowBuilder::from_config(app.handle(), &window)
+        .unwrap()
+        .initialization_script(
+            r#"
+            let blocked = 0;
+            document.addEventListener('securitypolicyviolation', event => {
+                if (event.effectiveDirective.startsWith('style-src')) blocked++;
+            });
+            const observer = new MutationObserver(() => {
+                const card = document.querySelector('.dashboard-card');
+                const menu = document.querySelector('.ant-menu-item');
+                if (!card || !menu) return;
+                observer.disconnect();
+                setTimeout(() => {
+                    const layout = document.querySelector('.ant-layout-has-sider');
+                    const result = [getComputedStyle(layout).display,
+                        getComputedStyle(menu).display,
+                        menu.getBoundingClientRect().right <= card.getBoundingClientRect().left,
+                        getComputedStyle(card).backgroundColor, blocked];
+                    document.title = 'styles=' + result.join('|');
+                }, 250);
+            });
+            observer.observe(document, {childList: true, subtree: true});
+        "#,
+        )
+        .on_document_title_changed(move |_, title| {
+            if title.starts_with("styles=") {
+                let _ = sender.send(title);
+            }
+        })
+        .build()
+        .unwrap();
+    let mut result = None;
+    pump_until(&mut app, |_| {
+        result = receiver.try_recv().ok();
+        result.is_some()
+    });
+    view.destroy().unwrap();
+    pump_until(&mut app, |app| app.webview_windows().is_empty());
+    drop(app);
+    let _ = std::fs::remove_dir_all(profile);
+    assert_eq!(
+        result.unwrap(),
+        "styles=flex|flex|true|rgb(255, 255, 255)|0"
+    );
+}

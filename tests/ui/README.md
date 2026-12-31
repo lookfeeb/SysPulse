@@ -149,7 +149,9 @@ CPU 温度应为 62°C，缺失占用显示未知；等待 6 秒后读数标记�
 - 在同一路径刷新，进入「通用 → 外观」，执行 `await (await import("/tests/ui/overlay-order-check.ts")).checkOverlayOrder()`。任务栏模式也应通过原有排序用例。
 - 在 620、800、1000 像素宽度切换八个分区，检查无横向裁切。检查「应用与 Dock」的托盘管理与缩略图开关，往返「通知与隐私」后仍可访问。模拟权限拒绝后可重新开启，授权未完成时离开「通知与隐私」再返回应保留原值。
 
-### 刘海和 Dock
+### 胶囊和 Dock
+
+- 在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkTopCapsule()`，核对顶部两种样式的四角、任务留白、长计时、悬停未读及收起恢复。原生窗口区域与命中由 Rust taskbar 测试独立验证。
 
 - 在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkCompactStyles()`，覆盖顶部和两侧的上下行读数及双色曲线、零速和长读数、切回经典时恢复独立曲线、悬停期间更新未读消息、移开保留未读、隐私、静音、侧边透明图标、应用菜单和模式切换。
 - 在同一页面执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkStripDrag()`，检查三边展开曲线、应用和通知时拖动常驻条，覆盖松手早于原生事件、轻移点击与取消。开启自动收纳后，将鼠标按住拖出常驻条再松手，确认约 4 秒后收纳，移入唤醒后仍能单击。原生吸附位置由 `expanded_strip_drags_without_moving_the_panel_or_losing_the_grab_point` 独立检查。
@@ -195,3 +197,11 @@ python tests/ui/brand.py
 运行 `python tests/ui/island-unread.py` 检查音乐、编程和两条未读消息同时出现时的布局与命中区域。覆盖 100%、125%、150%、200% 缩放、三边磁吸及动态伸缩开关。
 
 运行 `python tests/ui/island-hover.py`，在隔离页面移动鼠标，验证三边悬停前后音乐与编程状态保持可见、尺寸稳定、频谱同步和活动结束恢复。
+
+### 正式版主窗口样式
+
+先运行 `npm run build`，再单独运行以下命令，验证打包时 Tauri 写入的内容安全策略。测试使用独立 WebView2 配置和测试读数，检查侧栏、菜单、概览卡片和样式拦截次数。开发服务器不会走这条资源加载路径。
+
+```powershell
+cargo test --manifest-path src-tauri/Cargo.toml --locked --target x86_64-pc-windows-msvc --features desktop-tests,custom-protocol --lib packaged_dashboard_styles -- --ignored --test-threads=1 --nocapture
+```

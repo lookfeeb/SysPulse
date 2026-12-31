@@ -212,9 +212,10 @@ body.island {
   top: calc((100% - var(--strip-height)) * var(--anchor-y));
   box-sizing: border-box;
   background: var(--island-bg);
-  border-radius: 0 0 var(--island-radius) var(--island-radius);
+  border-radius: var(--island-radius);
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / 12%);
 }
+.island[data-edge="top"] .ov-strip { overflow: clip; }
 .island[data-edge="left"] .ov-strip { border-radius: 0 var(--island-radius) var(--island-radius) 0; }
 .island[data-edge="right"] .ov-strip { border-radius: var(--island-radius) 0 0 var(--island-radius); }
 .island .metric-icon { width: var(--island-icon); height: var(--island-icon); }

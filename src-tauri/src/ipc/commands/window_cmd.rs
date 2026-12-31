@@ -1043,7 +1043,7 @@ fn dock_overlay_with_size(
                 return;
             }
             if let Some(config) = config {
-                let mut overlay = config.snapshot().overlay;
+                let mut overlay = super::island_cmd::scene::effective(config.snapshot().overlay);
                 overlay.hide_fullscreen = super::island_cmd::scene::hide_fullscreen(&overlay);
                 if overlay.desktop {
                     if let Err(error) =

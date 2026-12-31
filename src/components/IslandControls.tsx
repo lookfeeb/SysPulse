@@ -61,7 +61,7 @@ export function IslandControls({ page, config, disabled, update }: {
           <span><i>↑</i> 1.6 KB/s</span><span><i>↓</i> 2.0 KB/s</span>
         </div>}
       </div>
-      {compact ? <div className="overlay-hint">拖到顶部显示黑色刘海，拖到左侧或右侧切换为 Dock。悬停查看 CPU、内存和上下行网速，单击打开应用和通知。经典模式的显示项和外观会保留。</div> :
+      {compact ? <div className="overlay-hint">拖到顶部显示黑色胶囊，拖到左侧或右侧切换为 Dock。悬停查看 CPU、内存和上下行网速，单击打开应用和通知。经典模式的显示项和外观会保留。</div> :
       <div className="appearance-fields">
         <div>字体<Select aria-label="字体" disabled={disabled} size="small" value={values.islandFont}
           options={[{value:"system",label:"Segoe UI"},{value:"mono",label:"等宽数字"},{value:"yahei",label:"微软雅黑"}]}
@@ -72,7 +72,8 @@ export function IslandControls({ page, config, disabled, update }: {
         {controls.map(([key, label, min, max, unit]) =>
           <div key={key}>{label}
             <Select size="small" aria-label={label} disabled={disabled} value={values[key]}
-              options={Array.from({length:max-min+1}, (_, i) => ({value:min+i,label:min+i+" "+unit}))}
+              options={Array.from({length:max-min+1}, (_, i) => ({value:min+i,label:key === "islandRadius" && min+i === defaultAppearance.islandRadius
+                ? "自动" : min+i+" "+unit}))}
               onChange={v => update({[key]:v})} />
           </div>)}
       </div>}

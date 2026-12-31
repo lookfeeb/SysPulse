@@ -134,6 +134,7 @@ pub(super) fn resize(
     else {
         return Ok(());
     };
+    let cfg = crate::ipc::commands::island_cmd::scene::effective(cfg);
     let scale = m.scale_factor();
     let content = (
         logical_to_physical(args.width.max(6), scale) as i32,
@@ -156,6 +157,7 @@ pub(super) fn resize(
             anchor,
             content,
             parts,
+            island::top_diameter(&cfg, scale),
             crate::ipc::commands::island_cmd::scene::hide_fullscreen(&cfg),
         ) {
             tracing::warn!(?e, "secondary island layout failed");

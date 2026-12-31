@@ -12,7 +12,7 @@
   padding: 0;
   color: white;
   background: #090a0e;
-  border-radius: 0 0 19px 19px;
+  border-radius: 999px;
   box-shadow: none;
 }
 .compact.vertical #root:not(.retracted) .ov-strip {

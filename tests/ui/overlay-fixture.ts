@@ -24,6 +24,10 @@ export const overlayFixture = {
   ]),
   codingLinks: [] as string[],
   codingNotice: (body = "可返回查看结果") => emit("island:notice",{kind:"coding",source:"Codex",session:"task-110003",title:"本轮回复已完成",body}),
+  singleTask: (detail: string, elapsed: number) => emit("island:tasks", [{
+    source: "Codex", id: "task-110001", state: "running", updated: Date.now(), elapsed,
+    detail, quotaAt: 0, quota: [],
+  }]),
   tasks: (first = "running", second = "waiting") => {
     const now = Date.now();
     return emit("island:tasks", ["Codex","Claude Code","Antigravity","Gemini CLI"].map((source,i)=>({

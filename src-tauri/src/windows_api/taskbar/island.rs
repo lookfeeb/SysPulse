@@ -14,9 +14,9 @@ use windows::core::Result;
 use windows::Win32::{
     Foundation::{HWND, POINT, RECT},
     Graphics::Gdi::{
-        CombineRgn, CreateRectRgn, DeleteObject, GetMonitorInfoW, GetWindowRgnBox,
-        MonitorFromPoint, SetWindowRgn, HRGN, MONITORINFO, MONITOR_DEFAULTTONEAREST, RGN_ERROR,
-        RGN_OR,
+        CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, GetMonitorInfoW,
+        GetWindowRgnBox, MonitorFromPoint, PtInRegion, SetWindowRgn, HRGN, MONITORINFO,
+        MONITOR_DEFAULTTONEAREST, RGN_ERROR, RGN_OR,
     },
     UI::{HiDpi::GetDpiForWindow, WindowsAndMessaging::*},
 };
@@ -33,14 +33,63 @@ struct Drag {
 struct Clip {
     bounds: RECT,
     parts: Option<[RECT; 2]>,
+    diameter: i32,
+}
+
+impl Clip {
+    fn strip(self) -> RECT {
+        self.parts.map_or(self.bounds, |parts| parts[0])
+    }
+
+    fn strip_region(self) -> Result<HRGN> {
+        let r = self.strip();
+        let (w, h) = dimensions(r);
+        let d = self.diameter.min(w).min(h);
+        let region = unsafe {
+            if d > 1 {
+                // RoundRect excludes an extra trailing pixel compared with RectRgn.
+                CreateRoundRectRgn(r.left, r.top, r.right + 1, r.bottom + 1, d, d)
+            } else {
+                CreateRectRgn(r.left, r.top, r.right, r.bottom)
+            }
+        };
+        if region.is_invalid() {
+            return Err(windows::core::Error::from_win32());
+        }
+        Ok(region)
+    }
+}
+
+// SetWindowRgn transfers ownership. Keep our own rounded strip for the mouse
+// hook so it never has to allocate or query the window region during a drag.
+struct HitRegion(HRGN);
+impl Drop for HitRegion {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DeleteObject(self.0);
+        }
+    }
+}
+
+pub(crate) fn top_diameter(cfg: &OverlayConfig, scale: f64) -> i32 {
+    if cfg.island_style == "adaptive" || cfg.island_radius == 21 {
+        i32::MAX
+    } else {
+        (2.0 * f64::from(cfg.island_radius) * scale).round() as i32
+    }
 }
 
 // The panel is centered within the taller strip. When the panel is taller,
 // the strip keeps its own anchor, exactly as in the fixed WebView viewport.
-fn shape(bounds: RECT, anchor: IslandAnchor, side: Option<[i32; 4]>) -> Clip {
+fn shape(bounds: RECT, anchor: IslandAnchor, side: Option<[i32; 4]>, diameter: i32) -> Clip {
     let mut clip = Clip {
         bounds,
         parts: None,
+        diameter: if anchor.edge == IslandEdge::Top {
+            diameter
+        } else {
+            0
+        },
     };
     let Some([width, height, panel, gap]) = side else {
         return clip;
@@ -81,6 +130,8 @@ fn shape(bounds: RECT, anchor: IslandAnchor, side: Option<[i32; 4]>) -> Clip {
 thread_local! {
     // Window-relative bounds of the only visible and interactive part of the host.
     static SIDE: Cell<Option<[i32; 4]>> = const {Cell::new(None)};
+    static TOP_DIAMETER: Cell<i32> = const { Cell::new(i32::MAX) };
+    static HIT_REGION: RefCell<Option<HitRegion>> = const { RefCell::new(None) };
     static CLIP: Cell<Option<Clip>> = const {Cell::new(None)};
     static EXPANDED: Cell<bool> = const {Cell::new(false)};
     static DESKTOP: Cell<isize> = const {Cell::new(0)};
@@ -114,6 +165,7 @@ pub(crate) fn clear() {
     }
     fullscreen::configure(window, false);
     stop(window);
+    HIT_REGION.replace(None);
     if CLIP.take().is_some() && unsafe { IsWindow(window).as_bool() } {
         unsafe {
             SetWindowRgn(window, HRGN::default(), true);
@@ -166,47 +218,55 @@ pub(super) fn visible_bounds(window: HWND) -> Result<RECT> {
 fn strip_bounds(window: HWND) -> Result<RECT> {
     let host = rect(window)?;
     Ok(match CLIP.get() {
-        Some(clip) => {
-            let strip = clip.parts.map_or(clip.bounds, |parts| parts[0]);
-            offset(strip, host.left, host.top)
-        }
+        Some(clip) => offset(clip.strip(), host.left, host.top),
         None => host,
     })
 }
 
 pub(super) fn on_strip(window: HWND, pt: POINT) -> bool {
-    strip_bounds(window)
-        .is_ok_and(|r| (r.left..r.right).contains(&pt.x) && (r.top..r.bottom).contains(&pt.y))
+    hit_test(window, pt, false)
 }
 
 pub(super) fn contains(window: HWND, pt: POINT) -> bool {
+    hit_test(window, pt, true)
+}
+
+fn hit_test(window: HWND, pt: POINT, include_panel: bool) -> bool {
     let Ok(host) = rect(window) else { return false };
-    let inside = |r: RECT| (r.left..r.right).contains(&pt.x) && (r.top..r.bottom).contains(&pt.y);
-    if let Some(clip) = CLIP.get().filter(|_| enabled(window)) {
-        let hit = |r| inside(offset(r, host.left, host.top));
-        return match clip.parts {
-            Some(parts) => parts.into_iter().any(hit),
-            None => hit(clip.bounds),
-        };
+    let x = pt.x - host.left;
+    let y = pt.y - host.top;
+    let inside = |r: RECT| (r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y);
+    let Some(clip) = CLIP.get().filter(|_| enabled(window)) else {
+        return inside(offset(host, -host.left, -host.top));
+    };
+    if include_panel && clip.parts.is_some_and(|parts| inside(parts[1])) {
+        return true;
     }
-    inside(host)
+    inside(clip.strip())
+        && HIT_REGION.with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .map_or(true, |r| unsafe { PtInRegion(r.0, x, y).as_bool() })
+        })
 }
 
 fn clip_to(window: HWND, clip: Clip) -> Result<()> {
     if CLIP.get() == Some(clip) {
         return Ok(());
     }
+    let hit = if clip.diameter > 0 {
+        Some(HitRegion(clip.strip_region()?))
+    } else {
+        None
+    };
     apply_region(window, clip)?;
+    HIT_REGION.replace(hit);
     CLIP.set(Some(clip));
     Ok(())
 }
 fn apply_region(window: HWND, clip: Clip) -> Result<()> {
     unsafe {
-        let r = clip.parts.map_or(clip.bounds, |parts| parts[0]);
-        let region = CreateRectRgn(r.left, r.top, r.right, r.bottom);
-        if region.is_invalid() {
-            return Err(windows::core::Error::from_win32());
-        }
+        let region = clip.strip_region()?;
         if let Some([_, panel]) = clip.parts {
             let card = CreateRectRgn(panel.left, panel.top, panel.right, panel.bottom);
             let failed = card.is_invalid() || CombineRgn(region, region, card, RGN_OR) == RGN_ERROR;
@@ -289,6 +349,7 @@ pub(crate) fn place_copy(
     anchor: IslandAnchor,
     content: (i32, i32),
     parts: Option<[i32; 4]>,
+    diameter: i32,
     hide: bool,
 ) -> Result<()> {
     if !unsafe { IsWindow(window).as_bool() } {
@@ -296,7 +357,7 @@ pub(crate) fn place_copy(
     }
     let host = position(area, content, anchor);
     let local = offset(host, -host.left, -host.top);
-    apply_region(window, shape(local, anchor, parts))?;
+    apply_region(window, shape(local, anchor, parts, diameter))?;
     unsafe {
         SetWindowPos(
             window,
@@ -443,6 +504,8 @@ pub(crate) fn dock_layout(
         DESKTOP.set(window.0 as isize);
     }
     fullscreen::configure(window, cfg.hide_fullscreen);
+    let scale = f64::from(unsafe { GetDpiForWindow(window) }.max(96)) / 96.0;
+    TOP_DIAMETER.set(top_diameter(cfg, scale));
     let drag = DRAG.get();
     if side.is_some() && drag.is_some_and(|d| d.moved) {
         return Ok(());
@@ -506,7 +569,7 @@ fn arrange(
     let local = offset(host, -host.left, -host.top);
     let clip = position(local, content, anchor);
     // Install the clip before showing a newly detached host.
-    clip_to(window, shape(clip, anchor, SIDE.get()))?;
+    clip_to(window, shape(clip, anchor, SIDE.get(), TOP_DIAMETER.get()))?;
     place(window, host, changed)
 }
 
@@ -564,12 +627,13 @@ pub(super) fn update(window: HWND, cursor: POINT, released: bool) -> Result<()> 
         drag.moved = true;
         // Preserve the press offset while the WebView processes the collapse.
         // This also handles a fast release before the first timer tick.
-        if let Some([strip, _]) = CLIP.get().and_then(|clip| clip.parts) {
+        if let Some(clip) = CLIP.get().filter(|clip| clip.parts.is_some()) {
             clip_to(
                 window,
                 Clip {
-                    bounds: strip,
+                    bounds: clip.strip(),
                     parts: None,
+                    ..clip
                 },
             )?;
         }
@@ -672,6 +736,51 @@ mod tests {
         }
     }
     #[test]
+    fn capsule_excludes_corners_and_preserves_card_and_strip_bounds_at_mixed_dpi() {
+        use windows::Win32::Graphics::Gdi::GetRgnBox;
+        let anchor = IslandAnchor {
+            edge: IslandEdge::Top,
+            offset: 5000,
+            monitor_x: 0,
+            monitor_y: 0,
+        };
+        for dpi in [96, 120, 144, 192] {
+            let px = |n| (n * dpi + 48) / 96;
+            let size = (px(174), px(36));
+            let bounds = position(AREA, (px(320), px(224)), anchor);
+            let clip = shape(
+                bounds,
+                anchor,
+                Some([size.0, size.1, px(182), px(6)]),
+                i32::MAX,
+            );
+            let [r, card] = clip.parts.unwrap();
+            assert_eq!(card.top - r.bottom, px(6));
+            for strip in [
+                clip,
+                Clip {
+                    bounds: r,
+                    parts: None,
+                    ..clip
+                },
+            ] {
+                let hit = HitRegion(strip.strip_region().unwrap());
+                let mut actual = RECT::default();
+                unsafe {
+                    GetRgnBox(hit.0, &mut actual);
+                }
+                assert_eq!(actual, r);
+                for x in [r.left, r.right - 1] {
+                    for y in [r.top, r.bottom - 1] {
+                        assert!(!unsafe { PtInRegion(hit.0, x, y) }.as_bool());
+                    }
+                    assert!(unsafe { PtInRegion(hit.0, x, r.top + size.1 / 2) }.as_bool());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn notification_gap_excludes_desktop_on_all_three_edges() {
         for edge in [IslandEdge::Top, IslandEdge::Left, IslandEdge::Right] {
             let anchor = IslandAnchor {
@@ -681,7 +790,7 @@ mod tests {
                 monitor_y: 0,
             };
             let bounds = position(AREA, (360, 320), anchor);
-            let [strip, card] = shape(bounds, anchor, Some([60, 120, 188, 12]))
+            let [strip, card] = shape(bounds, anchor, Some([60, 120, 188, 12]), i32::MAX)
                 .parts
                 .unwrap();
             assert_eq!(strip, position(bounds, (60, 120), anchor));

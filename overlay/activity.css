@@ -143,6 +143,28 @@
 .vertical .compiler time { font-size:10px }
 @media(prefers-reduced-motion:no-preference){.zone:not([hidden]){animation:activity-in .28s ease-out}}
 
+/* Intrinsic sizing must also work when the previous strip was too small
+   for the container queries to show a label. Only the label may shrink. */
+body.island:not(.vertical) #root[data-dynamic=on] [data-activity=coding] .compiler {
+  width: max-content;
+  max-width: 100%;
+}
+body.island:not(.vertical) #root[data-dynamic=on] [data-activity=coding] .compiler :is(strong, time:not([hidden])) {
+  display: block;
+  font-size: 12px;
+}
+body.island:not(.vertical) #root[data-dynamic=on] [data-activity=coding] .compiler .activity-art {
+  width: 23px;
+  height: 23px;
+}
+body.island:not(.vertical) #root[data-dynamic=on] [data-activity=coding] .strip-activity {
+  left: 15px;
+  right: var(--bell-space, 18px);
+}
+body.island:not(.vertical, .compact) #root.has-unread[data-dynamic=on] [data-activity=coding] .strip-activity {
+  right: 22px;
+}
+
 /* With dynamic sizing disabled, keep both icons before adding text or waves. */
 @container (width < 205px) and (height < 60px) {
   body:not(.vertical) [data-activity=dual] :is(strong, .activity-wave) { display: none; }
