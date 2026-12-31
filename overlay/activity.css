@@ -24,7 +24,7 @@
 .compact.vertical .ov-strip:has(.unread-inbox) .strip-activity { bottom: var(--bell-space); }
 .island #root:not(.retracted, .tray-hover, .menu-open) .ov-strip[data-activity] {
   & .strip-activity { opacity: 1; visibility: visible; }
-  & .ov-grid, & .compact-strip [data-metric] { opacity: 0; }
+  & .compact-strip [data-metric] { opacity: 0; }
 }
 .strip-activity strong {
   min-width: 0;
@@ -111,7 +111,7 @@
   @keyframes activity-in {
     from { opacity: 0; transform: translateY(3px); }
   }
-  .island .ov-grid, .compact .compact-strip [data-metric] { transition: opacity .15s, transform .16s, color .16s, background-color .16s; }
+  .compact .compact-strip [data-metric] { transition: opacity .15s, transform .16s, color .16s, background-color .16s; }
   .activity-wave.live i { transition: transform 90ms linear; }
   :is([data-activity=music],[data-activity=dual]) .activity-wave:not(.live) i {
     animation: activity-wave .82s ease-in-out var(--delay, 0s) infinite alternate;
@@ -146,25 +146,23 @@
 /* Intrinsic sizing must also work when the previous strip was too small
    for the container queries to show a label. Only the label may shrink. */
 body.island:not(.vertical) #root[data-dynamic=on] [data-activity=coding] .compiler {
+  flex: none;
   width: max-content;
-  max-width: 100%;
-}
-body.island:not(.vertical) #root[data-dynamic=on] [data-activity=coding] .compiler :is(strong, time:not([hidden])) {
-  display: block;
-  font-size: 12px;
-}
-body.island:not(.vertical) #root[data-dynamic=on] [data-activity=coding] .compiler .activity-art {
-  width: 23px;
-  height: 23px;
+  max-width: 280px;
+  & strong { display:flex; font-size:12px; }
+  & strong > span { flex:none; }
+  & .phase-separator { white-space:pre; }
+  & strong > .phase-project {
+    flex:0 1 auto; min-width:0; max-width:76px; overflow:hidden;
+    text-overflow:ellipsis; color:#b8d4fa;
+  }
+  & time:not([hidden]) { display:block; font-size:12px; }
+  & .activity-art { width:23px; height:23px; }
 }
 body.island:not(.vertical) #root[data-dynamic=on] [data-activity=coding] .strip-activity {
-  left: 15px;
-  right: var(--bell-space, 18px);
+  left: 10px;
+  right: var(--bell-space, 11px);
 }
-body.island:not(.vertical, .compact) #root.has-unread[data-dynamic=on] [data-activity=coding] .strip-activity {
-  right: 22px;
-}
-
 /* With dynamic sizing disabled, keep both icons before adding text or waves. */
 @container (width < 205px) and (height < 60px) {
   body:not(.vertical) [data-activity=dual] :is(strong, .activity-wave) { display: none; }

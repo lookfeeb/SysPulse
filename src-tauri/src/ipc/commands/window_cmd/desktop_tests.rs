@@ -382,8 +382,13 @@ fn island_webview_keeps_the_same_viewport_and_readings() {
             overlay
                 .eval(format!(
                     r#"requestAnimationFrame(() => requestAnimationFrame(() => {{
-              const r = document.querySelector('.ov-grid').getBoundingClientRect();
-              document.title = 'sample:' + JSON.stringify([innerWidth,innerHeight,r.x,r.y,{step}]);
+              const r = document.querySelector('.compact-strip').getBoundingClientRect();
+              if (!r.width || !r.height) {{ document.title = 'error:missing adaptive strip'; return; }}
+              // The unread bell changes the strip length. Its screen anchor must stay fixed.
+              const root = getComputedStyle(document.querySelector('#root'));
+              const x = r.x + r.width * Number(root.getPropertyValue('--anchor-x'));
+              const y = r.y + r.height * Number(root.getPropertyValue('--anchor-y'));
+              document.title = 'sample:' + JSON.stringify([innerWidth,innerHeight,Math.round(x),Math.round(y),{step}]);
             }}))"#
                 ))
                 .unwrap();
@@ -423,7 +428,9 @@ fn island_webview_keeps_the_same_viewport_and_readings() {
                 r#"
             (() => { const notice = document.querySelector('.notice-surface[data-kind="coding"]');
             document.title = 'coding:' + notice?.querySelector('.notice-meta span')?.textContent
-                + '/' + notice?.querySelector('strong')?.textContent; })();
+                + '/' + notice?.querySelector('.notice-count')?.textContent
+                + '/' + Boolean(notice?.querySelector('.notice-done'))
+                + '/' + (notice?.querySelector('strong')?.textContent ?? ''); })();
         "#,
             )
             .unwrap();
@@ -434,7 +441,16 @@ fn island_webview_keeps_the_same_viewport_and_readings() {
                 .find(|title| title.starts_with("coding:"));
             rendered.is_some()
         });
-        assert_eq!(rendered.unwrap(), format!("coding:{source}/本轮回复已完成"));
+        // Only Codex includes a reply preview in the adaptive banner.
+        let excerpt = if source == "Codex" {
+            "本轮回复已完成"
+        } else {
+            ""
+        };
+        assert_eq!(
+            rendered.unwrap(),
+            format!("coding:{source}/1 条未读/true/{excerpt}")
+        );
         overlay
             .eval("document.querySelector('.island-dismiss').click()")
             .unwrap();

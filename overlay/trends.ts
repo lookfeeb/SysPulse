@@ -61,17 +61,16 @@ export function createMetricStrip(card: HTMLElement) {
   return strip;
 }
 
-export function createTrends() {
+export function createTrends(close: HTMLButtonElement) {
   const card = document.createElement("section");
   card.className = "trend-card";
   const heading = document.createElement("header");
-  heading.textContent = "性能趋势";
+  heading.textContent = "系统概览";
   const range = document.createElement("span");
   range.textContent = "最近 60 秒";
-  heading.append(range);
+  heading.append(range, close);
   card.append(heading);
   let samples: Reading[] = [];
-  let combined = false;
   const rows = metrics.map(([key, title, color]) => {
     const node = document.createElement("div");
     node.dataset.metric = key;
@@ -96,11 +95,14 @@ export function createTrends() {
   });
   const up = rows.find(row => row.key === "up")!;
   const down = rows.find(row => row.key === "down")!;
+  down.node.insertBefore(up.value, down.svg);
+  down.svg.append(up.line);
+  down.label.textContent = "网速";
   function paint() {
     const now = Date.now();
     samples = recent(samples, now);
     const last = samples.at(-1);
-    const sharedPeak = combined ? speedPeak(samples) : undefined;
+    const sharedPeak = speedPeak(samples);
     for (const {key, title, value, line} of rows) {
       const v = last && now - last.at < 6500 ? last[key] : undefined;
       const reading = key === "up" || key === "down" ? fmtSpeed(v) : fmtPct(v);
@@ -119,19 +121,6 @@ export function createTrends() {
   }
   return {
     card, paint,
-    setCompact(compact: boolean, close: HTMLButtonElement) {
-      heading.firstChild!.textContent = compact ? "系统概览" : "性能趋势";
-      if (compact) heading.append(close);
-      else close.remove();
-      if (compact === combined) return;
-      combined = compact;
-      // Reuse the live upload reading and trace when switching layouts.
-      const target = compact ? down : up;
-      target.node.insertBefore(up.value, target.svg);
-      target.svg.append(up.line);
-      down.label.textContent = compact ? "网速" : "下载";
-      if (card.isConnected) paint();
-    },
     clear() { samples = []; },
     push(s: Reading) {
       samples = recent([...samples, s], s.at);

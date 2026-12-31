@@ -1,10 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import "./coding.css";
 import "./taskMotion.css";
-import { el } from "./toolElements";
+import { autoHideScrollbar, el } from "./toolElements";
 import { enabled } from "@/utils/islandOptions";
 import type { OverlayConfig } from "@/bindings";
-import { dailyView, details, gitView, observedToday, type Insight } from "./insights";
+import { dailyView, details, gitView, observedToday, projectName, type Insight } from "./insights";
 
 // Codex and Gemini CLI already include a background in the app icon.
 export const codingIcons = new Map([
@@ -13,6 +13,15 @@ export const codingIcons = new Map([
   ["Gemini CLI", { src: "/brands/geminicli.svg", fullTile: true }],
   ["Antigravity", { src: "/brands/antigravity.svg", fullTile: false }],
 ]);
+
+const phases = new Map([
+  ["读取文件","read"], ["修改代码","edit"], ["运行命令","command"],
+  ["执行测试","test"], ["正在构建","build"], ["分析中","analyze"],
+  ["思考中","think"], ["推理中","reason"],
+]);
+export function taskPhase(detail?: string) {
+  return phases.get(detail ?? "") ?? "";
+}
 
 function taskTitle(task: CodingTask, compact = false) {
   const title = document.createElement("strong");
@@ -31,14 +40,11 @@ function taskTitle(task: CodingTask, compact = false) {
   }
   const name = document.createElement("span");
   name.textContent = task.source;
-  const suffix = " · " + task.id.slice(-6);
-  title.title = task.source + suffix;
   if (compact) {
     const orbit = el("span","task-orbit");
     orbit.append(icon);
     title.append(orbit, name);
-  } else title.append(icon, name);
-  if (!compact) title.append(suffix);
+  } else title.append(icon, name, el("span","task-project"));
   return title;
 }
 
@@ -46,6 +52,7 @@ const labels = {
   running:"运行中", waiting:"等待确认", done:"已完成", failed:"失败", stopped:"已中止", unknown:"未知",
 };
 export interface CodingTask extends Insight {
+  project?: string;
   detail?: string;
   id: string;
   source: string;
@@ -78,57 +85,77 @@ export function activeTasks(tasks: CodingTask[], now: number) {
     b.updated - a.updated || a.id.localeCompare(b.id));
 }
 
+function updateProject(row: HTMLElement, task: CodingTask, config?: OverlayConfig) {
+  const project = projectName(task, config);
+  const name = row.querySelector<HTMLElement>(".task-project")!;
+  if (name.textContent !== project) name.textContent = project;
+  const title = task.source + " · " + project + " · " + task.id.slice(-6);
+  if (row.title !== title) row.title = title;
+}
+
 export function taskSummary(getTasks: () => CodingTask[], close: () => void,
-  refit: () => void, showAll: () => void, showPhase: () => boolean) {
-  const card = document.createElement("section");
-  card.className = "task-summary";
-  const open = document.createElement("button");
-  open.className = "summary-open";
-  const next = document.createElement("button");
-  next.className = "summary-next";
-  next.ariaLabel = next.title = "下一个任务";
-  const all = document.createElement("button");
-  all.className = "summary-all";
-  all.ariaLabel = all.title = "全部编程任务";
+  refit: () => void, showAll: () => void, cfg: () => OverlayConfig | undefined) {
+  const card = el("section", "task-summary");
+  const header = el("header", "summary-header");
+  const count = el("strong");
+  const all = el("button", "summary-all", "全部任务 ›");
+  all.ariaLabel = "全部编程任务";
   all.onclick = showAll;
-  card.append(open,next,all);
-  let selected = "";
-  let firstWaiting = "";
-  let signature = "";
-  let current: CodingTask | undefined;
-  open.onclick = () => {
-    if (current) void openCoding(open,current.source,current.id,close,refit);
-  };
-  function refresh(advance = false) {
+  header.append(count, all);
+  const list = el("div", "summary-list");
+  autoHideScrollbar(list);
+  card.append(header, list);
+  const rows = new Map<string, HTMLButtonElement>();
+  function refresh() {
     const now = Date.now();
-    const tasks = activeTasks(getTasks(),now);
-    const waiting = tasks.find(t => t.state === "waiting")?.id ?? "";
-    if (waiting && waiting !== firstWaiting) selected = waiting;
-    firstWaiting = waiting;
-    let index = Math.max(0,tasks.findIndex(t => t.id === selected));
-    if (advance && tasks.length) index = (index + 1) % tasks.length;
-    const task = tasks[index];
-    current = task;
-    selected = task?.id ?? "";
-    const text = task && (task.state === "running" && showPhase() && task.detail || labels[task.state]);
-    const key = JSON.stringify([selected,task?.state,index,tasks.length]);
-    const status = open.querySelector(".summary-status");
-    if (status && text && status.textContent !== text) status.textContent = text;
-    if (signature === key) return;
-    signature = key;
-    card.hidden = !task;
-    if (task) {
-      card.dataset.state = task.state;
-      open.title = "查看会话 · " + task.id.slice(-6);
-      const label = el("span","summary-status",text);
-      open.replaceChildren(taskTitle(task,true), label);
-      next.hidden = tasks.length < 2;
-      next.textContent = (index+1) + "/" + tasks.length + " ›";
-      all.textContent = "全部";
+    const tasks = activeTasks(getTasks(), now);
+    // Keep live rows in place as timestamps change. New waiting tasks go first.
+    const active = new Set(tasks.map(t => t.id));
+    let changed = false;
+    for (const [id, row] of rows) {
+      if (active.has(id)) continue;
+      row.remove();
+      rows.delete(id);
+      changed = true;
     }
-    if (card.isConnected) refit();
+    for (const task of tasks) {
+      let row = rows.get(task.id);
+      if (!row) {
+        const {id, source} = task;
+        const open = el("button", "summary-open");
+        open.onclick = () => void openCoding(open, source, id, close, refit);
+        open.append(taskTitle(task,true), el("span","task-project"),
+          el("span","summary-status"), el("time"));
+        rows.set(id, open);
+        row = open;
+        changed = true;
+      }
+      if (row.dataset.state !== task.state) {
+        row.dataset.state = task.state;
+        list.insertBefore(row, task.state === "waiting" ? list.querySelector('[data-state="running"]') : null);
+      }
+      updateProject(row, task, cfg());
+      const text = task.state === "running" && enabled(cfg(),"phase") && task.detail || labels[task.state];
+      const phase = taskPhase(text);
+      if (row.dataset.phase !== phase) row.dataset.phase = phase;
+      const status = row.querySelector(".summary-status")!;
+      if (status.textContent !== text) status.textContent = text;
+      const {seconds} = timing(task, now);
+      const elapsed = seconds == null ? "—" : Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2,"0");
+      const time = row.querySelector("time")!;
+      if (time.textContent !== elapsed) time.textContent = elapsed;
+    }
+    const first = list.firstElementChild as HTMLElement | null;
+    const state = first?.dataset.state ?? "";
+    const phase = first?.dataset.phase ?? "";
+    if (card.dataset.state !== state) card.dataset.state = state;
+    if (card.dataset.phase !== phase) card.dataset.phase = phase;
+    card.hidden = !first;
+    if (changed) {
+      count.textContent = "编程任务 · " + tasks.length;
+      if (card.isConnected) refit();
+    }
   }
-  next.onclick = () => refresh(true);
   refresh();
   return {card, refresh};
 }
@@ -154,22 +181,32 @@ export async function openCoding(node:HTMLButtonElement, source:string, id:strin
   close:()=>void, refit:()=>void) {
   if (node.disabled) return;
   node.disabled = true;
+  const feedback = (message: string) => {
+    if (!node.classList.contains("summary-open")) {
+      node.textContent = message;
+      return;
+    }
+    const hint = el("span","summary-feedback",message);
+    node.append(hint);
+    window.setTimeout(() => hint.remove(), 2400);
+  };
   try {
     const result = await invoke<string>("island_open_coding", {source, id:id ?? "", onlyTool:false});
     if (!node.isConnected) return;
     if (result !== "tool") { close(); return; }
-    node.textContent = "已打开工具，未定位会话";
+    feedback("已打开工具，未定位会话");
   } catch {
-    if (node.isConnected) node.textContent = "未找到会话或工具窗口";
+    if (node.isConnected) feedback("未找到会话或工具窗口");
   } finally {
     node.disabled = false;
     if (node.isConnected) refit();
   }
 }
 
-export function codingView(body: HTMLElement, getTasks:()=>CodingTask[], refit:()=>void, close:()=>void, cfg:()=>OverlayConfig|undefined) {
+export function codingView(body: HTMLElement, getTasks:()=>CodingTask[], refit:()=>void, close:()=>void, cfg:()=>OverlayConfig|undefined, session?: string) {
   const list = document.createElement("div");
   list.className = "coding-tasks";
+  const stopScrollbar = autoHideScrollbar(list);
   const blank = document.createElement("div");
   blank.className = "tool-note";
   const nodes = new Map<string,HTMLElement>();
@@ -186,10 +223,19 @@ export function codingView(body: HTMLElement, getTasks:()=>CodingTask[], refit:(
   const daily=document.createElement("div");
   daily.className="coding-daily";
   body.append(daily,tabs,list,blank);
-  const cleanup=enabled(cfg(),"git") ? gitView(body,getTasks,refit) : undefined;
+  let git: ReturnType<typeof gitView> | undefined;
+  function syncGit() {
+    if (!enabled(cfg(),"git")) {
+      git?.dispose();
+      git = undefined;
+    } else if (git) git.sync();
+    else git = gitView(body,getTasks,refit,cfg,session);
+  }
+  syncGit();
   function refresh() {
     const now = Date.now();
     const recent = getTasks().filter(t=>now-Math.max(t.updated,t.quotaAt)<86400000);
+    if (session) recent.sort((a,b) => Number(b.id === session) - Number(a.id === session));
     const date=new Date(now);
     const today=Math.floor(Date.UTC(date.getFullYear(),date.getMonth(),date.getDate())/86400000)+719163;
     const usage=enabled(cfg(),"tokens")?observedToday(recent,today):undefined;
@@ -222,6 +268,7 @@ export function codingView(body: HTMLElement, getTasks:()=>CodingTask[], refit:(
       if (!row) {
         row = document.createElement("article");
         row.className = "coding-task";
+        row.classList.toggle("from-notice", task.id === session);
         const badge = document.createElement("span");
         const clock = document.createElement("small");
         const insights = el("div","task-insights");
@@ -231,10 +278,15 @@ export function codingView(body: HTMLElement, getTasks:()=>CodingTask[], refit:(
         row.append(taskTitle(task),badge,clock,open,insights);
         nodes.set(task.id,row);
       }
-      row.dataset.state = state;
-      row.children[1].textContent = state==="running" && enabled(cfg(),"phase") && task.detail ? task.detail : label;
+      if (row.dataset.state !== state) row.dataset.state = state;
+      updateProject(row.children[0] as HTMLElement, task, cfg());
+      const status = state==="running" && enabled(cfg(),"phase") && task.detail ? task.detail : label;
+      if (row.children[1].textContent !== status) row.children[1].textContent = status;
+      const phase = taskPhase(status);
+      if (row.dataset.phase !== phase) row.dataset.phase = phase;
       details(row.children[4] as HTMLElement,task,cfg(),now,today,quotaText(task,now));
-      row.children[2].textContent = time + (task.updated ? " · " + stamp(task.updated) + " 更新" : "");
+      const clock = time + (task.updated ? " · " + stamp(task.updated) + " 更新" : "");
+      if (row.children[2].textContent !== clock) row.children[2].textContent = clock;
       if (list.children[index] !== row) list.insertBefore(row,list.children[index] ?? null);
     });
     list.scrollTop = offset;
@@ -250,5 +302,13 @@ export function codingView(body: HTMLElement, getTasks:()=>CodingTask[], refit:(
   }
   document.addEventListener("visibilitychange",visibility);
   visibility();
-  return () => {cleanup?.(); window.clearInterval(timer);document.removeEventListener("visibilitychange",visibility);};
+  return {
+    sync() { syncGit(); refresh(); },
+    dispose() {
+      stopScrollbar();
+      git?.dispose();
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange",visibility);
+    }
+  };
 }

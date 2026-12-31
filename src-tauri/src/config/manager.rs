@@ -300,7 +300,7 @@ mod tests {
             assert_eq!(overlay.tray_pins, ["a.exe", "sysora.exe", "b.exe"]);
             assert_eq!(overlay.keep_tray_icons, ["a.exe"]);
             assert_eq!(overlay.anchor.unwrap().offset, 4260);
-            assert!(overlay.windows_notifications && overlay.island_style == "adaptive");
+            assert!(overlay.windows_notifications);
             assert_eq!(
                 std::fs::read_to_string(path.with_extension("toml.pre-sysora")).unwrap(),
                 old
@@ -492,7 +492,7 @@ lastThresholdAlertMonth = "2026-05"
         std::fs::write(&path, "[overlay]\ndesktop=true\n").unwrap();
         let mgr = ConfigManager::load(path.clone()).unwrap();
         let old = mgr.snapshot().overlay;
-        assert!(old.desktop && !old.hide_fullscreen && !old.wheel_volume && !old.hover_trends);
+        assert!(old.desktop && !old.hide_fullscreen && !old.wheel_volume);
         assert_eq!(old.island_font_size, 13);
         mgr.apply_patch(serde_json::json!({"overlay":{
             "hideFullscreen":true, "wheelVolume":true, "hoverTrends":true,
@@ -504,7 +504,7 @@ lastThresholdAlertMonth = "2026-05"
             .unwrap()
             .snapshot()
             .overlay;
-        assert!(saved.desktop && saved.hide_fullscreen && saved.wheel_volume && saved.hover_trends);
+        assert!(saved.desktop && saved.hide_fullscreen && saved.wheel_volume);
         assert_eq!(
             (
                 saved.island_font_size,
@@ -520,31 +520,37 @@ lastThresholdAlertMonth = "2026-05"
     }
 
     #[test]
-    fn timed_quiet_and_duration_survive_restart_without_extending_deadline() {
-        let path = temp_path("timed-quiet.toml");
-        let mgr = ConfigManager::load(path.clone()).unwrap();
-        let now = chrono::Utc::now().timestamp();
-        mgr.apply_patch(serde_json::json!({"overlay":{
-            "quietUntil":now + 3600, "noticeDurationMs":8000
-        }}))
+    fn legacy_quiet_settings_are_removed_without_resetting_banner_duration() {
+        let path = temp_path("legacy-quiet.toml");
+        std::fs::write(
+            &path,
+            r#"schemaVersion = 4
+[overlay]
+quietIsland = true
+quietUntil = 4294967295
+noticeDurationMs = 8000
+[overlay.islandOptions]
+smart = "1"
+exceptions = "example"
+usb = "0"
+"#,
+        )
         .unwrap();
-        let saved = ConfigManager::load(path.clone())
+        let mgr = ConfigManager::load(path.clone()).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        for key in ["quietIsland", "quietUntil", "smart", "exceptions"] {
+            assert!(!saved.contains(key));
+        }
+        let overlay = ConfigManager::load(path.clone())
             .unwrap()
             .snapshot()
             .overlay;
-        assert_eq!(i64::from(saved.quiet_until), now + 3600);
-        assert_eq!(saved.notice_duration_ms, 8000);
-        let permanent = mgr
-            .apply_patch(serde_json::json!({"overlay":{"quietIsland":true}}))
+        assert_eq!(overlay.notice_duration_ms, 8000);
+        assert_eq!(overlay.island_options["usb"], "0");
+        let invalid = mgr
+            .apply_patch(serde_json::json!({"overlay":{"noticeDurationMs":1}}))
             .unwrap();
-        assert_eq!(permanent.overlay.quiet_until, 0);
-        let expired = mgr
-            .apply_patch(serde_json::json!({"overlay":{
-                "quietIsland":false, "quietUntil":now - 1, "noticeDurationMs":1
-            }}))
-            .unwrap();
-        assert_eq!(expired.overlay.quiet_until, 0);
-        assert_eq!(expired.overlay.notice_duration_ms, 4800);
+        assert_eq!(invalid.overlay.notice_duration_ms, 4800);
         std::fs::remove_file(path).unwrap();
     }
 
@@ -554,11 +560,9 @@ lastThresholdAlertMonth = "2026-05"
         std::fs::write(&path, "[overlay]\ndesktop = true\n").unwrap();
         let mgr = ConfigManager::load(path.clone()).unwrap();
         let before = mgr.snapshot().overlay;
-        assert!(
-            !before.quiet_island && !before.private_previews && before.muted_sources.is_empty()
-        );
+        assert!(!before.private_previews && before.muted_sources.is_empty());
         mgr.apply_patch(serde_json::json!({"overlay":{
-            "quietIsland":true, "privatePreviews":true,
+            "privatePreviews":true,
             "mutedSources":["coding:Codex", "windows:Codex", "coding:Codex", "windows:微信",
                             "preview:test", "windows:", "bad", "windows:line\nbreak"]
         }}))
@@ -567,7 +571,7 @@ lastThresholdAlertMonth = "2026-05"
             .unwrap()
             .snapshot()
             .overlay;
-        assert!(cfg.desktop && cfg.quiet_island && cfg.private_previews);
+        assert!(cfg.desktop && cfg.private_previews);
         assert_eq!(
             cfg.muted_sources,
             ["coding:Codex", "windows:Codex", "windows:微信"]

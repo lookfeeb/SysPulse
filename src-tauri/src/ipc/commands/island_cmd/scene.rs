@@ -1,6 +1,6 @@
 //! Ephemeral display preferences. Never write a detected scene back to ConfigManager.
 use super::{coding, AppHandle, AppState, Manager};
-use crate::config::{OverlayConfig, OverlayItem};
+use crate::config::OverlayConfig;
 use windows::Win32::UI::{
     Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN},
     WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId},
@@ -108,38 +108,14 @@ pub(crate) fn effective(cfg: OverlayConfig) -> OverlayConfig {
 }
 
 fn project(mut cfg: OverlayConfig, scene: Scene) -> OverlayConfig {
-    use OverlayItem::*;
-    if !cfg.desktop {
-        return cfg;
-    }
-    let (name, items, palette): (_, &[_], _) = match scene {
-        Scene::Personal => return cfg,
-        Scene::Office => ("office", &[NetUp, NetDown, Mem], "ocean"),
-        Scene::Coding => ("coding", &[Cpu, Mem, NetUp, NetDown], "plum"),
-        Scene::Game => ("game", &[Cpu, GpuUsage, Mem], "midnight"),
-    };
-    cfg.scene = name.into();
-    if cfg.island_style == "classic" {
-        let saved = cfg.scenes.iter().find(|s| s.name == name);
-        if let Some(s) = saved {
-            if !s.items.is_empty() {
-                cfg.items.clone_from(&s.items);
-            }
-            cfg.island_palette.clone_from(&s.island_palette);
-            cfg.island_font.clone_from(&s.island_font);
-            cfg.island_font_size = s.island_font_size.clamp(11, 18);
-            cfg.island_icon_size = s.island_icon_size.clamp(11, 20);
-            cfg.island_opacity = s.island_opacity.clamp(40, 100);
-            cfg.island_radius = s.island_radius.min(32);
-        } else {
-            let defaults = OverlayConfig::default();
-            if cfg.items == defaults.items {
-                cfg.items = items.to_vec();
-            }
-            if cfg.island_palette == defaults.island_palette {
-                cfg.island_palette = palette.into();
-            }
+    if cfg.desktop {
+        cfg.scene = match scene {
+            Scene::Personal => return cfg,
+            Scene::Office => "office",
+            Scene::Coding => "coding",
+            Scene::Game => "game",
         }
+        .into();
     }
     cfg
 }
@@ -173,25 +149,24 @@ mod tests {
         let mut base = OverlayConfig {
             desktop: true,
             private_previews: true,
-            quiet_until: 123,
             tray_pins: vec!["test.exe".into()],
             ..Default::default()
         };
         let before = base.clone();
-        for (scene, palette) in [
-            (Scene::Game, "midnight"),
-            (Scene::Coding, "plum"),
-            (Scene::Office, "ocean"),
+        for (scene, name) in [
+            (Scene::Game, "game"),
+            (Scene::Coding, "coding"),
+            (Scene::Office, "office"),
         ] {
             let view = project(base.clone(), scene);
-            assert_eq!(view.island_palette, palette);
-            assert_ne!(view.items, base.items);
-            assert_eq!(view.quiet_until, 123);
+            assert_eq!(view.scene, name);
+            assert_eq!(view.island_palette, base.island_palette);
+            assert_eq!(view.items, base.items);
             assert_eq!(view.tray_pins, base.tray_pins);
             assert!(view.private_previews && !view.windows_notifications);
         }
         assert_eq!(project(base.clone(), Scene::Personal), before);
-        base.items = vec![OverlayItem::CpuTemp];
+        base.items = vec![crate::config::OverlayItem::CpuTemp];
         assert_eq!(project(base.clone(), Scene::Coding).items, base.items);
         base.desktop = false;
         assert_eq!(project(base.clone(), Scene::Game), base);

@@ -32,20 +32,31 @@ export function tint(image: HTMLImageElement, container: HTMLElement) {
   } catch { /* A non-readable cover keeps the system accent. */ }
 }
 
+// Fast attack and slower release. Apply once per IPC frame, not per player.
+export function smoothSpectrum(previous: readonly number[], bands: readonly number[]) {
+  return bands.map((value, index) => {
+    const level = Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 0;
+    const last = previous[index] ?? level;
+    return last + (level - last) * (level > last ? .8 : .32);
+  });
+}
+
 export function installSpectrum(root: HTMLElement) {
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   let enabled = false;
   let current: HTMLElement[] = [];
   let generation = 0;
   let timer = 0;
+  let levels: number[] = [];
   async function poll(token: number) {
     const bands = await invoke<number[] | null>("island_spectrum").catch(() => null);
     if (token !== generation) return;
+    levels = smoothSpectrum(levels, bands ?? []);
     for (const wave of current) {
       wave.classList.toggle("live", !!bands?.length);
       const bars = wave.querySelectorAll("i");
       bars.forEach((bar, i) => {
-        const value = bands?.[Math.round(i * (bands.length - 1) / (bars.length - 1))];
+        const value = levels[Math.round(i * (levels.length - 1) / Math.max(1, bars.length - 1))];
         bar.style.transform = value == null ? "" : "scaleY(" + Math.max(.12, value / 100) + ")";
       });
     }
@@ -67,6 +78,7 @@ export function installSpectrum(root: HTMLElement) {
     // The hover player and strip share one spectrum request per frame.
     if (!next.length) {
       window.clearTimeout(timer);
+      levels = [];
       generation++;
     } else if (!wasPolling) void poll(++generation);
   }

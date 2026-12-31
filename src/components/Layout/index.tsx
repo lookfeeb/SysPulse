@@ -24,15 +24,14 @@ export default function AppLayout() {
   }, [message, notice]);
 
   return (
-    <Layout style={{ height: "100vh", background: "#f0f2f5" }}>
+    <Layout className="sysora-window">
       <SideMenu />
-      <Layout style={{ background: "#f0f2f5" }}>
+      <Layout className="sysora-workspace">
         <Content
           className="app-content-scroll"
           style={{
             overflow: "auto",
             padding: "20px 24px",
-            background: "#f0f2f5",
           }}
         >
           <AdminBanner />

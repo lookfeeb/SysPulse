@@ -51,7 +51,7 @@ function applyConfig(cfg: OverlayConfig, root: HTMLElement) {
   document.body.classList.toggle("island", cfg.desktop);
   const style = islandStyle(cfg);
   document.body.dataset.islandStyle = style;
-  document.body.classList.toggle("compact", style !== "classic");
+  document.body.classList.toggle("compact", cfg.desktop);
   const edge = cfg.anchor?.edge ?? "top";
   document.body.dataset.edge = edge;
   document.body.classList.toggle("vertical", cfg.desktop && edge !== "top");
@@ -61,6 +61,8 @@ function applyConfig(cfg: OverlayConfig, root: HTMLElement) {
   stripWidth = stripHeight = taskWidth = 0;
   lastFit = undefined;
 
+  // Desktop metrics use the adaptive strip. Only the taskbar needs the readings grid.
+  if (cfg.desktop) return;
   const orderedKeys = expandOrderedItems(cfg.items);
   const wanted = new Set<string>(orderedKeys);
   // Show/hide items based on config.items
@@ -117,7 +119,6 @@ function layoutItems(root: HTMLElement, orderedKeys: OverlayItem[]) {
     root.append(item);
   }
   grid.replaceChildren();
-  const vertical = document.body.classList.contains("vertical");
   let column = 0;
   let half = false;
   for (let i = 0; i < orderedKeys.length; i++) {
@@ -140,19 +141,17 @@ function layoutItems(root: HTMLElement, orderedKeys: OverlayItem[]) {
       }
       group.append(item);
     }
-    if (!vertical) {
-      if (half && keys.length === 2 && grid.lastElementChild instanceof HTMLElement) {
-        grid.lastElementChild.style.gridRow = "1 / 3";
-      }
-      if (!half || keys.length === 2) column++;
-      group.style.gridColumn = String(column);
-      if (keys.length === 2) {
-        group.style.gridRow = "1 / 3";
-        half = false;
-      } else {
-        group.style.gridRow = half ? "2" : "1";
-        half = !half;
-      }
+    if (half && keys.length === 2 && grid.lastElementChild instanceof HTMLElement) {
+      grid.lastElementChild.style.gridRow = "1 / 3";
+    }
+    if (!half || keys.length === 2) column++;
+    group.style.gridColumn = String(column);
+    if (keys.length === 2) {
+      group.style.gridRow = "1 / 3";
+      half = false;
+    } else {
+      group.style.gridRow = half ? "2" : "1";
+      half = !half;
     }
     grid.append(group);
     i += keys.length - 1;
@@ -166,16 +165,13 @@ let stripHeight = 0;
 let lastFit: ResizeArgs | undefined;
 let taskWidth = 0;
 
-// Measure the rendered flex row, including the orbit margin, gaps and timer.
-// The label can already be ellipsized by the previous (narrower) strip.
+// The row sizes independently of the previous strip. Include the space
+// reserved by CSS for the icon halo and any unread button exactly once.
 function codingWidth(strip: HTMLElement) {
   const activity = strip.querySelector<HTMLElement>(".strip-activity")!;
   const row = activity.querySelector<HTMLElement>(".compiler")!;
-  const label = row.querySelector("strong")!;
   const insets = getComputedStyle(activity);
-  const natural = Math.max(row.scrollWidth, row.getBoundingClientRect().width)
-    + label.scrollWidth - label.clientWidth;
-  return Math.ceil(Math.min(natural, 280) + parseFloat(insets.left) + parseFloat(insets.right) + 1);
+  return Math.ceil(row.getBoundingClientRect().width + parseFloat(insets.left) + parseFloat(insets.right));
 }
 
 let fitFrame: number | null = null;
@@ -194,7 +190,7 @@ function fitWindow(root: HTMLElement) {
   const expanded = document.body.classList.contains("expanded");
   const desktop = document.body.classList.contains("island");
   const vertical = document.body.classList.contains("vertical");
-  if (document.body.classList.contains("compact")) {
+  if (desktop) {
     // Ignore the visual enlargement on hover when sizing the native hit region.
     const icons = root.querySelector<HTMLElement>(".compact-strip")!;
     stripWidth = icons.offsetWidth;
@@ -202,26 +198,27 @@ function fitWindow(root: HTMLElement) {
   } else {
     const grid = root.querySelector<HTMLElement>(".ov-grid")!;
     const rect = grid.getBoundingClientRect();
-    const extraW = vertical ? 10 : desktop ? 38 : 2;
-    const extraH = vertical ? 36 : desktop ? 18 : 4;
-    // Keep the readings' high-water mark independent of the transient panel.
-    stripWidth = Math.max(stripWidth, 40, Math.ceil(Math.max(rect.width, grid.scrollWidth)) + extraW);
-    stripHeight = Math.max(stripHeight, 24, Math.ceil(Math.max(rect.height, grid.scrollHeight)) + extraH);
-    if (vertical) stripHeight = Math.max(stripHeight, stripWidth + 14, 76);
+    // Keep the largest taskbar readings to avoid resizing on every digit change.
+    stripWidth = Math.max(stripWidth, 40, Math.ceil(Math.max(rect.width, grid.scrollWidth)) + 2);
+    stripHeight = Math.max(stripHeight, 24, Math.ceil(Math.max(rect.height, grid.scrollHeight)) + 4);
   }
   const compact = desktop && !expanded && root.classList.contains("retracted");
   let width = compact ? (vertical ? 6 : 72) : stripWidth;
   let height = compact ? (vertical ? 72 : 6) : stripHeight;
   const strip = root.querySelector<HTMLElement>(".ov-strip")!;
   const state = strip.dataset.shape;
+  if (state !== "coding") taskWidth = 0;
   if (desktop && !compact && state && root.dataset.dynamic !== "off") {
     if (vertical) height = Math.max(height, state === "dual" ? 312 : 164);
     else if (state === "coding") {
-      // A new badge may grow the strip under the pointer, but never shrink
-      // it until hover ends. A click or menu restores the complete grid.
+      // Fit live text changes while the preview is open so dismissal itself
+      // never needs to correct a stale width from a longer task.
       if (strip.dataset.activity === "coding" && !root.matches(".tray-hover, .menu-open")) {
-        const measured = codingWidth(strip);
-        taskWidth = expanded ? Math.max(taskWidth, measured) : measured;
+        taskWidth = codingWidth(strip);
+        width = taskWidth;
+      } else if (taskWidth && expanded && root.querySelector(".island-panel[data-focus]")) {
+        // The activity may change before the hover shape unlocks. Avoid an
+        // intermediate resize to the metrics width under the pointer.
         width = taskWidth;
       }
     } else width = Math.max(width, state === "dual" ? 396 : 218);
@@ -260,15 +257,7 @@ function fitWindow(root: HTMLElement) {
 
 function setText(el: HTMLElement | null, value: string): boolean {
   if (!el || el.textContent === value) return false;
-  const reading = /^(-?\d+(?:\.\d+)?)([^\d.].*)$/.exec(value);
-  if (reading) {
-    const unit = document.createElement("span");
-    unit.className = "reading-unit";
-    unit.textContent = reading[2];
-    el.replaceChildren(reading[1], unit);
-  } else {
-    el.textContent = value;
-  }
+  el.textContent = value;
   return true;
 }
 
@@ -326,6 +315,7 @@ async function createContextMenu(root: HTMLElement) {
 
   document.addEventListener("contextmenu", (ev) => {
     ev.preventDefault();
+    if (document.body.classList.contains("island")) return;
     root.classList.add("menu-open");
     void menu.popup(undefined, getCurrentWindow()).finally(() => root.classList.remove("menu-open"));
   });
@@ -363,43 +353,6 @@ async function main() {
 
   const island = await installIsland(root, () => fitWindow(root));
   const configureVolume = installVolume(root.querySelector<HTMLElement>(".ov-strip")!);
-  let revision = 0;
-  const cpuAlarm = new Threshold(), memoryAlarm = new Threshold();
-  function paintAlerts() {
-    root.querySelector('[data-key="cpu-temp"] .val')?.classList.toggle("alert-value", cpuAlarm.active);
-    root.querySelector('[data-key="mem"] .val')?.classList.toggle("alert-value", memoryAlarm.active);
-  }
-  const renderConfig = (cfg: OverlayConfig) => {
-    const alerts = cfg.desktop && cfg.hardwareAlerts;
-    cpuAlarm.configure(alerts ? cfg.cpuAlertC : 0);
-    memoryAlarm.configure(alerts ? cfg.memoryAlertPct : 0);
-    paintAlerts();
-    if (cfg.desktop !== document.body.classList.contains("island")) hoverSuppressed = false;
-    applyConfig(cfg, root);
-    configureVolume(cfg.desktop && !!cfg.wheelVolume);
-    island.configure(cfg);
-    syncTooltipRegions(root);
-    autoFitWindow(root);
-  };
-  await listen<OverlayConfig>("overlay:config-changed", (e) => {
-    revision++;
-    renderConfig(e.payload);
-  });
-  try {
-    const initial = await invoke<OverlayConfig>("get_overlay_config");
-    if (initial && !revision) renderConfig(initial);
-  } catch (e) {
-    console.error("get_overlay_config failed", e);
-  }
-
-
-  const resizeObserver = new ResizeObserver(() => {
-    // 窗口或内容尺寸变动时同步提示命中区，确保右对齐后的坐标始终准确，且不反向触发 resize_overlay
-    syncTooltipRegions(root);
-  });
-  resizeObserver.observe(root);
-  resizeObserver.observe(document.body);
-
   // Update on stats events
   const valDown = root.querySelector<HTMLElement>('[data-key="net-down"] .val')!;
   const valUp = root.querySelector<HTMLElement>('[data-key="net-up"] .val')!;
@@ -415,27 +368,22 @@ async function main() {
   const valFanRpm = root.querySelector<HTMLElement>('[data-key="fan-rpm"] .val');
   const valMbTemp = root.querySelector<HTMLElement>('[data-key="mb-temp"] .val');
 
-  await listen<Snapshot>("stats:update", (e) => {
-    const s = e.payload;
-    island.sample({ at: Date.now(), cpu: s.cpu.usagePercent, mem: s.memory.usedPercent,
-      up: s.network.total.bytesSentPerSec, down: s.network.total.bytesRecvPerSec });
+  let lastStats: Snapshot | undefined;
+  let desktop = false;
+  function renderStats(s: Snapshot) {
     const changed = [
       setText(valDown, fmtSpeed(s.network.total.bytesRecvPerSec)),
       setText(valUp, fmtSpeed(s.network.total.bytesSentPerSec)),
       setText(valCpu, `${Math.round(s.cpu.usagePercent)}%`),
       setText(valMem, `${Math.round(s.memory.usedPercent)}%`),
     ].some(Boolean);
-    if (memoryAlarm.sample(s.memory.usedPercent, Date.now())) {
-      island.notify("内存监控", "内存占用过高", "当前占用 " + Math.round(s.memory.usedPercent) + "%");
-    }
-    valMem.classList.toggle("alert-value", memoryAlarm.active);
-    // 实时数据刷新仅允许按需增宽，防止网速/占用位数波动导致窗口反复缩放抖动
     if (changed) autoFitWindow(root);
-  });
+  }
 
   let lastHardwareAt: number | null = null;
   let lastHardware: HwSnapshot = {};
   const renderHardware = (h: HwSnapshot) => {
+    if (desktop) return;
     const elapsed = lastHardwareAt == null ? 0 : performance.now() - lastHardwareAt;
     const delayed = sensorAge(h.sampleAgeMs, elapsed) > 5000;
     const diskDelayed = sensorAge(h.storageAgeMs, elapsed) > 5000;
@@ -464,6 +412,63 @@ async function main() {
     if (changed.some(Boolean)) autoFitWindow(root);
   };
 
+  let revision = 0;
+  const cpuAlarm = new Threshold(), memoryAlarm = new Threshold();
+  const cpuIndicator = root.querySelector<HTMLElement>(".compact-strip [data-metric=cpu]")!;
+  const memoryIndicator = root.querySelector<HTMLElement>(".compact-strip [data-metric=mem]")!;
+  function paintAlerts() {
+    cpuIndicator.classList.toggle("alert-value", cpuAlarm.active);
+    memoryIndicator.classList.toggle("alert-value", memoryAlarm.active);
+  }
+  const renderConfig = (cfg: OverlayConfig) => {
+    const alerts = cfg.desktop && cfg.hardwareAlerts;
+    cpuAlarm.configure(alerts ? cfg.cpuAlertC : 0);
+    memoryAlarm.configure(alerts ? cfg.memoryAlertPct : 0);
+    paintAlerts();
+    const switching = desktop !== cfg.desktop;
+    desktop = cfg.desktop;
+    if (switching) hoverSuppressed = false;
+    applyConfig(cfg, root);
+    if (switching && !desktop) {
+      if (lastStats) renderStats(lastStats);
+      renderHardware(lastHardware);
+    }
+    configureVolume(cfg.desktop && !!cfg.wheelVolume);
+    island.configure(cfg);
+    syncTooltipRegions(root);
+    autoFitWindow(root);
+  };
+  await listen<OverlayConfig>("overlay:config-changed", (e) => {
+    revision++;
+    renderConfig(e.payload);
+  });
+  try {
+    const initial = await invoke<OverlayConfig>("get_overlay_config");
+    if (initial && !revision) renderConfig(initial);
+  } catch (e) {
+    console.error("get_overlay_config failed", e);
+  }
+
+
+  const resizeObserver = new ResizeObserver(() => {
+    // 窗口或内容尺寸变动时同步提示命中区，确保右对齐后的坐标始终准确，且不反向触发 resize_overlay
+    syncTooltipRegions(root);
+  });
+  resizeObserver.observe(root);
+  resizeObserver.observe(document.body);
+
+  await listen<Snapshot>("stats:update", (e) => {
+    const s = e.payload;
+    lastStats = s;
+    island.sample({ at: Date.now(), cpu: s.cpu.usagePercent, mem: s.memory.usedPercent,
+      up: s.network.total.bytesSentPerSec, down: s.network.total.bytesRecvPerSec });
+    if (memoryAlarm.sample(s.memory.usedPercent, Date.now())) {
+      island.notify("内存监控", "内存占用过高", "当前占用 " + Math.round(s.memory.usedPercent) + "%");
+    }
+    memoryIndicator.classList.toggle("alert-value", memoryAlarm.active);
+    if (!desktop) renderStats(s);
+  });
+
   await listen<HwSnapshot>("hw:update", (e) => {
     lastHardwareAt = performance.now();
     lastHardware = e.payload;
@@ -472,7 +477,7 @@ async function main() {
     if (cpuAlarm.sample(temp, Date.now())) {
       island.notify("温度监控", "CPU 温度过高", "当前温度 " + fmtTemp(temp));
     }
-    valCpuTemp?.classList.toggle("alert-value", cpuAlarm.active);
+    cpuIndicator.classList.toggle("alert-value", cpuAlarm.active);
   });
   await listen<{ status: string }>("hw:helper-status", (e) => {
     if (e.payload.status !== "running") {

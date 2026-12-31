@@ -30,7 +30,9 @@ export async function checkOverlayLayout() {
     root.style.height = edge ? "" : height + "px";
     await frame();
     if (vertical ? width >= height : width <= height) throw new Error("Wrong orientation");
-    const cells = [...root.querySelectorAll<HTMLElement>(".ov-grid > *")];
+    const cells = [...root.querySelectorAll<HTMLElement>(edge ? ".compact-strip [data-metric]" : ".ov-grid > *")];
+    if (edge && (!document.body.classList.contains("compact") || cells.length !== 3 ||
+        cells.some(cell => !cell.offsetWidth))) throw new Error("Missing adaptive icons");
     const bounds = root.getBoundingClientRect();
     let bottom = bounds.top;
     for (const cell of cells) {
@@ -41,7 +43,7 @@ export async function checkOverlayLayout() {
       if (vertical && r.top < bottom) throw new Error("Side metrics must stack vertically");
       bottom = r.bottom;
     }
-    if (keys === cpuAndTemp) {
+    if (!edge && keys === cpuAndTemp) {
       const colors = new Set<string>();
       for (const [key, name] of [["cpu", "cpu"], ["cpu-temp", "temperature"], ["mem", "mem"], ["fan-rpm", "fan"]]) {
         const value = root.querySelector<HTMLElement>(".ov-grid [data-key='" + key + "'] .val")!;
@@ -60,7 +62,7 @@ export async function checkOverlayLayout() {
       if (vertical && width > 58) throw new Error("Unexpectedly wide side dock");
       if (root.querySelectorAll(".ov-grid .metric-icon").length !== 6) throw new Error("Missing or duplicate icon");
     }
-    const expected = keys === items ? 6 : keys === cpuAndTemp ? 5 : 1;
+    const expected = edge ? 3 : keys === items ? 6 : keys === cpuAndTemp ? 5 : 1;
     if (cells.length !== expected) throw new Error("Lost or duplicated metrics");
     results.push((edge ?? "taskbar") + " " + width + "×" + height);
   }
@@ -72,6 +74,16 @@ export async function checkOverlayLayout() {
     }
     await verify(["cpu"], "left");
     await verify(["net-down", "net-up"], "right");
+    const cpu = root.querySelector('[data-key="cpu"] .val')!;
+    const fan = root.querySelector('[data-key="fan-rpm"] .val')!;
+    const old = [cpu.textContent, fan.textContent];
+    await fixture.publish(1, 2, 79, 1234);
+    if (cpu.textContent !== old[0] || fan.textContent !== old[1] ||
+        root.querySelector<HTMLElement>(".ov-item")!.offsetWidth) throw new Error("Hidden taskbar was painted");
+    await fixture.configure(["cpu","fan-rpm"]);
+    if (cpu.textContent !== "79%" || !fan.textContent?.includes("1234")) {
+      throw new Error("Stale readings after returning to the taskbar");
+    }
     return results;
   } finally {
     document.body.style.cssText = bodyStyle;
@@ -94,12 +106,10 @@ export async function checkSecondary() {
   if (!document.querySelector(".app-card")) throw new Error("secondary strip did not open");
   window.dispatchEvent(new Event("blur"));
   if (document.querySelector(".app-card")) throw new Error("secondary panel did not close");
-  for (const islandStyle of ["classic", "adaptive"]) {
-    await fixture.preferences({islandStyle});
-    strip.dispatchEvent(new MouseEvent("dblclick", {bubbles:true}));
-    await wait(100);
-    if (fixture.showCalls) throw new Error("secondary double-click opened settings");
-  }
+
+  strip.dispatchEvent(new MouseEvent("dblclick", {bubbles:true}));
+  await wait(100);
+  if (fixture.showCalls) throw new Error("secondary double-click opened settings");
   strip.click();
   document.querySelector<HTMLButtonElement>(".island-heading .island-manage")!.click();
   if (fixture.showCalls !== 1) throw new Error("secondary settings button");
@@ -122,7 +132,7 @@ export async function checkScenes() {
     for (const edge of ["top", "left", "right"]) {
       const check = (ok: unknown, what: string) => { if (!ok) throw new Error(edge + " " + what); };
       await fixture.island(true, edge);
-      await fixture.preferences({hoverApps:true,autoRetract:true});
+      await fixture.preferences({autoRetract:true});
       await wait(4200);
       const last = fixture.sizes.at(-1)!;
       check(root.classList.contains("retracted") && (edge === "top" ?
@@ -131,11 +141,11 @@ export async function checkScenes() {
       pointer(strip,"enter");
       check(!root.classList.contains("retracted"), "wake");
       await wait(520);
-      check(panel.querySelector(".app-card"), "hover apps");
+      check(panel.querySelector(".app-grid") && panel.querySelector(".trend-card"), "adaptive hover");
       pointer(strip,"leave");
       pointer(panel,"enter");
       await wait(420);
-      check(panel.querySelector(".app-card"), "panel crossing");
+      check(panel.querySelector(".app-grid"), "panel crossing");
       pointer(panel,"leave");
       await wait(420);
       check(!panel.childElementCount, "hover close");
@@ -218,14 +228,35 @@ export async function checkEfficiency() {
       if (!clips.scrollTop || !clips.classList.contains("scrolling") || clips.clientWidth !== width) {
         throw new Error("Clipboard scrollbar did not track scrolling");
       }
+      // A delayed list failure must not overwrite the response to a newer user action.
+      let failRead!: () => void;
+      fixture.clipRead = new Promise<never>((_,reject) => {failRead=()=>reject(Error("late list"));});
+      const readsBefore = fixture.clipActions.length;
+      await wait(820);
+      if (fixture.clipActions.length === readsBefore || fixture.clipActions.at(-1) !== "list") throw Error("Missing delayed list");
+      fixture.clipRead = null;
       fixture.clips = [1,2];
       click(".clip-copy");
+      await wait();
+      failRead();
+      await wait();
+      if (find(".clipboard-pane .tool-note").textContent !== "已复制") throw Error("Stale list overrode copy");
       await wait();
       if (clips.scrollHeight > clips.clientHeight || clips.offsetWidth !== clips.clientWidth) {
         throw new Error("Short clipboard list retained scrollbar");
       }
-      click(".clipboard-pane .clip-bar button");
-      await wait();
+      const channel = new BroadcastChannel("island.clipboard.change");
+      let changes = 0;
+      channel.onmessage = () => { changes++; };
+      const store = Storage.prototype.setItem;
+      try {
+        Storage.prototype.setItem = () => { throw Error("storage unavailable"); };
+        click(".clipboard-pane .clip-bar button");
+        await wait();
+        if (find(".clip-bar button").textContent !== "恢复记录" || changes !== 1) throw new Error("Pause lost on storage failure");
+      } finally {
+        Storage.prototype.setItem = store;
+      }
       if (!fixture.clipPaused || !fixture.clipActions.includes("copy")) throw new Error("Clipboard actions failed");
       const count = fixture.clipActions.length;
       await wait(810);
@@ -236,9 +267,16 @@ export async function checkEfficiency() {
       if (document.querySelectorAll(".clip-copy").length !== 1) throw new Error("Delete failed");
       click(".clipboard-pane .clip-bar button:last-child");
       await wait();
-      if (document.querySelector(".clip-copy")) throw new Error("Clear failed");
+      if (document.querySelector(".clip-copy") || Number(changes) !== 3) throw new Error("Clear failed");
+      fixture.clipPaused = false;
+      channel.postMessage("changed");
+      await wait(850);
+      channel.close();
+      if (find(".clip-bar button").textContent !== "暂停记录") throw Error("External resume did not refresh");
       click(".clipboard-pane .clip-bar button");
       await wait();
+      // Switch away in the same tick, before the resume reply has arrived.
+      click(".clipboard-pane .clip-bar button");
       fixture.trafficDenied = true;
       click("[data-tab=bandwidth]");
       await wait();
@@ -257,6 +295,7 @@ export async function checkEfficiency() {
         throw new Error("Unrelated settings reset the bandwidth tab");
       }
       await wait(1100);
+      if (fixture.clipActions.at(-1) !== "poll") throw Error("Closing clipboard during resume stalled recording");
       if (fixture.trafficReads !== reads + 1 || !find(".bandwidth-row").textContent?.includes("上传.exe")) {
         throw new Error("Expected one-second refresh with upload selected");
       }
@@ -326,6 +365,19 @@ export async function checkCodingTasks() {
         !cards[1].textContent?.includes("等待确认") || cards[0].scrollWidth > cards[0].clientWidth) {
         throw new Error("Coding state or layout " + edge);
       }
+      const list = cards[0].parentElement!;
+      const width = cards[0].offsetWidth;
+      const thumb = () => getComputedStyle(list).getPropertyValue("--tool-thumb");
+      const idle = thumb();
+      list.scrollTop = 48;
+      await wait(100);
+      if (!list.scrollTop || thumb() === idle || cards[0].offsetWidth !== width) {
+        throw new Error("Coding scrollbar did not appear without shifting cards " + edge);
+      }
+      await wait(900);
+      if (thumb() !== idle || cards[0].offsetWidth !== width || !list.scrollTop) {
+        throw new Error("Coding scrollbar failed to hide in place " + edge);
+      }
       const brands = ["codex", "claude", "antigravity", "geminicli"];
       for (const [index, card] of cards.entries()) {
         const img = card.querySelector<HTMLImageElement>(".coding-icon img");
@@ -358,6 +410,18 @@ export async function checkCodingTasks() {
           !notices[0].textContent?.includes("测试回复正文")) throw new Error("Completion merge failed " + edge);
       click(".notice-details");
       click(".notice-launch");
+      if (!document.querySelector(".coding-task:first-child.from-notice")?.textContent?.includes("AppKit")) {
+        throw new Error("Missing linked task");
+      }
+      const linked = document.querySelector(".coding-task.from-notice")!;
+      for (const git of ["0","1"]) {
+        await fixture.preferences({islandOptions:{git}});
+        if (!linked.isConnected || !document.querySelector('[aria-label="返回通知中心"]') ||
+            !!document.querySelector(".git-view") !== (git === "1")) {
+          throw new Error("Git preference lost notification session or back navigation");
+        }
+      }
+      click(".coding-task.from-notice button");
       await wait(70);
       if (fixture.codingLinks.at(-1) !== "task-110003") throw new Error("Incorrect notification target");
       await fixture.input("toggle");
@@ -385,104 +449,97 @@ export async function checkMusicHover() {
   const { playing, mediaAvailable, mediaTitle, mediaCover, canPrevious } = fixture;
   const results: string[] = [];
   try {
-    for (const islandStyle of ["adaptive", "classic"]) {
-      for (const edge of ["top", "left", "right"]) {
-        const check = (ok: unknown, why: string) => {
-          if (!ok) throw new Error([islandStyle, edge, why].join(" "));
-        };
-        fixture.playing = fixture.mediaAvailable = fixture.canPrevious = true;
-        fixture.mediaTitle = mediaTitle.repeat(20);
-        fixture.mediaCover = "/brands/codex.svg";
-        await fixture.island(true, edge);
-        await fixture.preferences({ islandStyle, hoverTrends: edge !== "left", hoverApps: edge === "left" });
-        await fixture.notify("保持未读", "windows", "ChatGPT");
-        click(".island-dismiss");
-        await wait(90);
-        check(strip.dataset.activity === "music", "missing activity");
-        pointer(strip, "enter");
-        await wait(250);
-        const player = panel.querySelector<HTMLElement>(".hover-player")!;
-        check(player?.querySelector(".player-cover img") && player.querySelector(".player-text strong")?.textContent === fixture.mediaTitle &&
-          player.querySelector(".player-text span")?.textContent === "演示艺人" && player.querySelector("[data-icon=pause]") &&
-          player.scrollWidth === player.clientWidth && panel.querySelector(".trend-card") &&
-          panel.querySelectorAll(".app-grid .app-pin").length === 2 && panel.querySelectorAll(".hover-unread .inbox-entry").length === 1,
-          "combined music preview");
-        pointer(strip, "leave");
-        await wait(100);
-        pointer(panel, "enter");
-        await wait(300);
-        await fixture.notify("播放中收到消息", "windows", "日历");
-        check(player.isConnected && panel.querySelectorAll(".hover-unread .inbox-entry").length === 2 && strip.dataset.unread === "2", "notification interruption");
-        click(".player-toggle");
-        await wait(320);
-        check(!fixture.playing && !strip.dataset.activity && player.querySelector("[data-icon=play]"), "pause");
-        click(".player-toggle");
-        await wait(320);
-        fixture.mediaTitle = "切换后的曲目";
-        click("[data-icon=next]");
-        await wait(320);
-        check(fixture.playing && player.querySelector(".player-text strong")?.textContent === fixture.mediaTitle &&
-          strip.querySelector(".soundtrack strong")?.textContent === fixture.mediaTitle, "track change");
-        if (islandStyle === "adaptive") {
-          pointer(strip.querySelector(".unread-inbox")!, "enter");
-          await wait(230);
-          check(panel.querySelectorAll(".inbox-entry").length === 2 && !player.isConnected, "inbox");
-          pointer(strip.querySelector("[data-metric]")!, "over");
-          await wait(230);
-          check(panel.querySelector(".hover-player strong")?.textContent === fixture.mediaTitle, "return to music");
-        }
-        if (edge === "right") {
-          await fixture.preferences({ trayPins: Array.from({length: 12}, (_, i) => i + ".exe") });
-          await wait(60);
-          for (let i = 0; i < 100; i++) await fixture.notify("消息 " + i);
-          const grid = panel.querySelector<HTMLElement>(".app-grid")!;
-          const list = panel.querySelector<HTMLElement>(".hover-unread-list")!;
-          check(grid.childElementCount === 12 && grid.scrollHeight > grid.clientHeight &&
-            list.childElementCount === 100 && list.scrollHeight > list.clientHeight &&
-            panel.scrollWidth === panel.clientWidth && panel.offsetHeight < 480, "bounded lists");
-          grid.scrollTop = grid.scrollHeight;
-          check(grid.scrollTop && !list.scrollTop, "independent app scrolling");
-          list.scrollTop = 300;
-          const offset = list.children[5].getBoundingClientRect().top;
-          await fixture.notify("最新消息", "windows", "日历");
-          check(Math.abs(list.children[6].getBoundingClientRect().top - offset) <= 1 &&
-            list.childElementCount === 100 && grid.scrollTop > 0, "reading position");
-          await fixture.preferences({ trayPins: [], privatePreviews: true });
-          check(!panel.querySelector(".app-grid") && panel.querySelector(".hover-player .player-toggle") &&
-            !panel.textContent?.includes("最新消息"), "empty pins and privacy");
-          click(".player-track");
-          await wait(80);
-          check(panel.querySelector(".tools-card .player-time"), "full player");
-          await fixture.input("dismiss");
-        } else if (edge === "left") {
-          fixture.mediaAvailable = false;
-          await wait(1250);
-          check(!player.offsetHeight && panel.querySelector(".trend-card") && panel.querySelector(".app-pin"), "session ended");
-          click(".hover-unread .inbox-read");
-          check(!panel.querySelector(".hover-unread") && strip.dataset.unread === "0", "read in overview");
-          click(".app-pin");
-          await wait(60);
-          check(!panel.childElementCount && fixture.opened.at(-1) === "sysora.exe", "launch from overview");
-        } else {
-          pointer(panel, "leave");
-          await wait(450);
-          check(!panel.childElementCount && strip.dataset.activity === "music", "leave");
-          const reads = fixture.mediaActions.length;
-          await wait(1150);
-          check(fixture.mediaActions.length === reads, "hover timer leaked");
-        }
-        await fixture.island(false);
-        results.push(islandStyle + " " + edge);
+    for (const edge of ["top", "left", "right"]) {
+      const check = (ok: unknown, why: string) => {
+        if (!ok) throw new Error([edge, why].join(" "));
+      };
+      fixture.playing = fixture.mediaAvailable = fixture.canPrevious = true;
+      fixture.mediaTitle = mediaTitle.repeat(20);
+      fixture.mediaCover = "/brands/codex.svg";
+      await fixture.island(true, edge);
+
+      await fixture.notify("保持未读", "windows", "ChatGPT");
+      click(".island-dismiss");
+      await wait(90);
+      check(strip.dataset.activity === "music", "missing activity");
+      pointer(strip, "enter");
+      await wait(250);
+      const player = panel.querySelector<HTMLElement>(".hover-player")!;
+      check(player?.querySelector(".player-cover img") && player.querySelector(".player-text strong")?.textContent === fixture.mediaTitle &&
+        player.querySelector(".player-text span")?.textContent === "演示艺人" && player.querySelector("[data-icon=pause]") &&
+        player.scrollWidth === player.clientWidth && panel.querySelector(".trend-card") &&
+        panel.querySelectorAll(".app-grid .app-pin").length === 2 && panel.querySelectorAll(".hover-unread .inbox-entry").length === 1,
+        "combined music preview");
+      pointer(strip, "leave");
+      await wait(100);
+      pointer(panel, "enter");
+      await wait(300);
+      await fixture.notify("播放中收到消息", "windows", "日历");
+      check(player.isConnected && panel.querySelectorAll(".hover-unread .inbox-entry").length === 2 && strip.dataset.unread === "2", "notification interruption");
+      click(".player-toggle");
+      await wait(320);
+      check(!fixture.playing && !strip.dataset.activity && player.querySelector("[data-icon=play]"), "pause");
+      click(".player-toggle");
+      await wait(320);
+      fixture.mediaTitle = "切换后的曲目";
+      click("[data-icon=next]");
+      await wait(320);
+      check(fixture.playing && player.querySelector(".player-text strong")?.textContent === fixture.mediaTitle &&
+        strip.querySelector(".soundtrack strong")?.textContent === fixture.mediaTitle, "track change");
+      pointer(strip.querySelector(".unread-inbox")!, "enter");
+      await wait(230);
+      check(panel.querySelectorAll(".inbox-entry").length === 2 && !player.isConnected, "inbox");
+      pointer(strip.querySelector("[data-metric]")!, "over");
+      await wait(230);
+      check(panel.querySelector(".hover-player strong")?.textContent === fixture.mediaTitle, "return to music");
+      if (edge === "right") {
+        await fixture.preferences({ trayPins: Array.from({length: 12}, (_, i) => i + ".exe") });
+        await wait(60);
+        for (let i = 0; i < 100; i++) await fixture.notify("消息 " + i);
+        const grid = panel.querySelector<HTMLElement>(".app-grid")!;
+        const list = panel.querySelector<HTMLElement>(".hover-unread-list")!;
+        check(grid.childElementCount === 12 && grid.scrollHeight > grid.clientHeight &&
+          list.childElementCount === 100 && list.scrollHeight > list.clientHeight &&
+          panel.scrollWidth === panel.clientWidth && panel.offsetHeight < 480, "bounded lists");
+        grid.scrollTop = grid.scrollHeight;
+        check(grid.scrollTop && !list.scrollTop, "independent app scrolling");
+        list.scrollTop = 300;
+        const offset = list.children[5].getBoundingClientRect().top;
+        await fixture.notify("最新消息", "windows", "日历");
+        check(Math.abs(list.children[6].getBoundingClientRect().top - offset) <= 1 &&
+          list.childElementCount === 100 && grid.scrollTop > 0, "reading position");
+        await fixture.preferences({ trayPins: [], privatePreviews: true });
+        check(!panel.querySelector(".app-grid") && panel.querySelector(".hover-player .player-toggle") &&
+          !panel.textContent?.includes("最新消息"), "empty pins and privacy");
+        click(".player-track");
+        await wait(80);
+        check(panel.querySelector(".tools-card .player-time"), "full player");
+        await fixture.input("dismiss");
+      } else if (edge === "left") {
+        fixture.mediaAvailable = false;
+        await wait(1250);
+        check(!player.offsetHeight && panel.querySelector(".trend-card") && panel.querySelector(".app-pin"), "session ended");
+        click(".hover-unread .inbox-read");
+        check(!panel.querySelector(".hover-unread") && strip.dataset.unread === "0", "read in overview");
+        click(".app-pin");
+        await wait(60);
+        check(!panel.childElementCount && fixture.opened.at(-1) === "sysora.exe", "launch from overview");
+      } else {
+        pointer(panel, "leave");
+        await wait(450);
+        check(!panel.childElementCount && strip.dataset.activity === "music", "leave");
+        const reads = fixture.mediaActions.length;
+        await wait(1150);
+        check(fixture.mediaActions.length === reads, "hover timer leaked");
       }
+      await fixture.island(false);
+      results.push(edge);
     }
     await fixture.island(true, "right");
     await wait(90);
     pointer(strip, "enter");
     await wait(520);
-    if (panel.childElementCount) throw new Error("Classic hover disabled");
-    await fixture.preferences({ hoverTrends: true });
-    pointer(strip, "enter");
-    await wait(250);
+    if (!panel.querySelector(".trend-card")) throw new Error("Default adaptive hover missing");
     await fixture.input("drag");
     if (panel.childElementCount) throw new Error("Drag failed to dismiss player");
     fixture.playing = false;
@@ -513,7 +570,7 @@ export async function checkMiniPlayer() {
       fixture.mediaTitle = title.repeat(10);
       fixture.mediaCover = "/brands/codex.svg";
       await fixture.island(true, edge);
-      await fixture.preferences({islandStyle:"adaptive"});
+
       await fixture.input("toggle");
       await wait(80);
       const initial = document.querySelector<HTMLElement>(".app-card")!.offsetHeight;
@@ -529,6 +586,13 @@ export async function checkMiniPlayer() {
         throw new Error("Mini player layout or capabilities " + edge);
       }
       if (!mini.querySelector(".player-cover img")) throw new Error("Missing track cover");
+      fixture.failTransport = true;
+      click(".mini-player .player-toggle");
+      await wait(80);
+      fixture.failTransport = false;
+      if (mini.querySelector(".player-toggle:disabled") || !mini.querySelector("[data-icon=previous]:disabled")) {
+        throw new Error("Transport controls not restored after failed action");
+      }
       await fixture.notify("播放中收到通知");
       if (mini !== visible()) throw new Error("Notification restarted player");
       click(".mini-player .player-toggle"); // A second click during the request should be ignored.
@@ -651,12 +715,12 @@ export async function checkIslandControls() {
       await fixture.island(true, edge, 5000, ["dark.exe"], fixture.items);
       fixture.volumeSteps.length = 0;
       if (!scroll(strip)) throw new Error("Disabled volume captured wheel");
-      await fixture.preferences({wheelVolume:true, hoverTrends:true, islandIconSize:20, islandFontSize:18});
+      await fixture.preferences({wheelVolume:true, islandIconSize:20, islandFontSize:18});
       await fixture.publish(2000, 3000, 47);
       enter();
       await wait(550);
       const trends = card();
-      if (!trends || trends.querySelectorAll("path").length !== 4 || !trends.textContent?.includes("47%")) {
+      if (!trends || trends.querySelectorAll("[data-metric] path").length !== 4 || !trends.textContent?.includes("47%")) {
         throw new Error("Missing trend data on " + edge);
       }
       if (!scroll(trends) || scroll(strip)) throw new Error("Unexpected wheel target");
@@ -675,7 +739,7 @@ export async function checkIslandControls() {
       if (!card()) throw new Error("Trends did not reopen");
       await fixture.notify("抢占曲线 " + edge);
       await wait(100);
-      if (card() || !document.querySelector(".notice-surface")) throw new Error("Notice was blocked");
+      if (!card() || !document.querySelector(".hover-unread .inbox-entry")) throw new Error("Missing inline hover notification");
       await fixture.island(false);
       if (!scroll(strip) || card()) throw new Error("Controls still active in taskbar");
       results.push(edge);
@@ -715,13 +779,13 @@ export async function checkIslandPanel() {
     document.body.style.width = width + "px";
     document.body.style.height = height + "px";
     await wait(380);
-    const grid = root.querySelector<HTMLElement>(".ov-grid")!;
+    const grid = root.querySelector<HTMLElement>(".compact-strip")!;
     const g = grid.getBoundingClientRect();
     const p = panel.getBoundingClientRect();
-    verify(expanded() && !!g.width && !!p.width && !!grid.querySelector(".val") &&
+    verify(expanded() && !!g.width && !!p.width && grid.querySelectorAll("[data-metric]").length === 3 &&
       Math.min(g.left, p.left, g.top, p.top) >= -0.5 && Math.max(g.right, p.right) <= width + .5 &&
       Math.max(g.bottom, p.bottom) <= height + .5, edge + " panel clipped");
-    verify(edge === "top" ? width > height && g.bottom <= p.top :
+    verify(edge === "top" ? g.bottom <= p.top :
       (edge === "left" ? g.right <= p.left : g.left >= p.right), edge + " covered readings");
     return width + "×" + height;
   }
@@ -744,7 +808,7 @@ export async function checkIslandPanel() {
     const left = tile.left;
     const right = pins[1].getBoundingClientRect().right;
     const bounds = panel.getBoundingClientRect();
-    verify(controls.length === 3 && !!panel.querySelector(".island-quiet") && Math.abs(left + right - bounds.left - bounds.right) < 1,
+    verify(controls.length === 2 && !panel.querySelector(".island-quiet") && Math.abs(left + right - bounds.left - bounds.right) < 1,
       edge + " heading or centered pins");
     const appsSize = latest();
     checkCard(".app-card");
@@ -785,7 +849,7 @@ export async function checkIslandPanel() {
     await fixture.notify("编程完成");
     result.push(edge + " notice " + await fit(edge));
     const row = panel.querySelector<HTMLElement>(".notice-row")!;
-    verify(getComputedStyle(row).flexDirection === (edge === "top" ? "row" : "column"), edge + " notice direction");
+    verify(getComputedStyle(row).flexDirection === "row", edge + " notice direction");
     checkCard(".notice-open");
     const surface = panel.querySelector<HTMLElement>(".notice-surface")!;
     const from = edge === "top" ? "translateY(-28px)" : edge === "left" ? "translateX(-28px)" : "translateX(28px)";
@@ -801,26 +865,31 @@ export async function checkIslandPanel() {
     verify(Math.abs(gap - 12) <= 1 && latest().side?.[3] === 12, edge + " missing native gap");
     await fixture.notify("连续完成");
     const next = panel.querySelector<HTMLElement>(".notice-surface")!;
-    verify(!!next && next !== surface && next.textContent!.includes("连续完成"), "Lost queued animation");
+    verify(!!next && next !== surface && next.hasAttribute("data-replacing"), "Lost queued animation");
     verify(reduced ? !next.getAnimations({subtree: true}).length :
       next.getAnimations().some(a => a instanceof CSSAnimation && a.animationName === "notice-in"),
       edge + " queued notice motion");
-    verify(next.querySelector(".notice-count")?.textContent === "2 条", edge + " missing stack");
+    verify(next.querySelector(".notice-count")?.textContent === "2 条未读", edge + " missing stack");
     await fixture.notify("其他来源", "windows");
     click(".notice-open");
+    verify(panel.dataset.view === "tools" && panel.textContent?.includes("编程任务"), "Missing task panel");
+    click('[aria-label="返回通知中心"]');
     checkCard(".recent-heading");
     checkCard(".recent-list .notice-row");
     verify(panel.dataset.view === "history" && panel.querySelectorAll(".notice-row").length === 2 &&
       !panel.textContent?.includes("其他来源"), "Group leaked other sources");
-    click(".notice-details");
     verify(!!panel.querySelector(".detailed"), "History did not expand");
+    click(".notice-details");
+    verify(!panel.querySelector(".detailed"), "History did not collapse");
     click(".notice-remove");
     verify(panel.querySelectorAll(".notice-row").length === 1, "Remove one failed");
     click(".recent-heading .island-manage");
     verify(panel.textContent?.includes("其他来源") === true, "Group clear lost other sources");
     click(".island-dismiss");
     await wait();
-    verify(!expanded() && latest().width === collapsed.width && latest().height === collapsed.height, edge + " notice did not recover");
+    const restored = root.querySelector<HTMLElement>(".compact-strip")!;
+    verify(!expanded() && latest().width === restored.offsetWidth && latest().height === restored.offsetHeight,
+      edge + " notice did not recover");
     result.push(edge + " restored");
   }
   await fixture.island(false);
@@ -833,8 +902,8 @@ export async function checkIslandPanel() {
   const tiles = icons.map(img => img.closest<HTMLElement>(".app-pin")!);
   verify(icons.length === 3 && icons.slice(0, 2).every(img => img.width >= 34 && !img.draggable) &&
     tiles.every(tile => !tile.title && !tile.textContent && !!tile.getAttribute("aria-label")), "Icon-only tray layout");
-  verify(tiles[0].classList.contains("light-tile") && !tiles[1].classList.contains("light-tile") &&
-    getComputedStyle(icons[0].parentElement!).backgroundColor !== getComputedStyle(icons[1].parentElement!).backgroundColor, "Tray contrast");
+  verify(tiles.slice(0, 2).every(tile =>
+    getComputedStyle(tile.querySelector(".pin-art")!).backgroundColor === "rgba(0, 0, 0, 0)"), "Dock tile background");
   verify(icons[2].getBoundingClientRect().width * devicePixelRatio <= 20.1 &&
     tiles[2].getBoundingClientRect().width === tiles[0].getBoundingClientRect().width, "Upscaled small icon or resized drag target");
   verify(tiles.every(tile => tile.offsetTop === tiles[0].offsetTop), "Three pins should fit on one row");
@@ -853,23 +922,26 @@ export async function checkIslandPanel() {
   await fixture.input("dismiss");
   verify(!expanded(), "Outside click failed to close panel after menu");
   await rightClick(root.querySelector(".ov-strip")!);
-  verify(fixture.popupCalls === popupCalls + 1, "Island body menu lost");
+  verify(fixture.popupCalls === popupCalls, "Island body opened the taskbar menu");
+  await fixture.island(false);
+  await rightClick(root.querySelector(".ov-strip")!);
+  verify(fixture.popupCalls === popupCalls + 1, "Taskbar menu lost");
   result.push("pin context menu and retry");
   for (const edge of ["right", "left"] as const) {
     await fixture.island(false);
     await fixture.island(true, edge, 5000, undefined, ["net-up", "net-down", "cpu", "cpu-temp", "mem", "fan-rpm"]);
+    await fixture.preferences({overviewSections:["apps","unread"]});
     await fixture.publish(100, 200);
     await fixture.input("toggle");
     await wait();
     const sidePanel = panel.getBoundingClientRect();
     const strip = root.querySelector<HTMLElement>(".ov-strip")!.getBoundingClientRect();
     const centerX = sidePanel.x + sidePanel.width / 2;
-    verify(latest().side?.[2] === panel.offsetHeight && sidePanel.height < strip.height &&
+    verify(latest().side?.[2] === panel.offsetHeight && latest().height === Math.max(strip.height, panel.offsetHeight) &&
       getComputedStyle(root).backgroundColor === "rgba(0, 0, 0, 0)", "Black side panel padding");
     for (const y of [sidePanel.top - 10, sidePanel.bottom + 10]) {
       verify(!root.contains(document.elementFromPoint(centerX, y)), "Invisible side area intercepts input");
     }
-    const originalHeight = latest().height;
     await fixture.notify("完成");
     await wait();
     const preview = panel.querySelector<HTMLElement>(".recent-list .notice-row")!;
@@ -877,7 +949,7 @@ export async function checkIslandPanel() {
     checkCard(".recent-list .notice-row");
     verify(preview.querySelector(".notice-mark img")?.getBoundingClientRect().width! > 0,
       edge + " missing notification logo");
-    verify(latest().height === originalHeight && latest().side?.[2] === panel.offsetHeight &&
+    verify(latest().height === Math.max(strip.height, panel.offsetHeight) && latest().side?.[2] === panel.offsetHeight &&
       panel.offsetHeight > sidePanel.height, "Panel-only height change missed");
     click(".recent-heading .island-manage");
     verify(latest().side?.[2] === panel.offsetHeight, "Panel did not shrink after clear");
@@ -918,17 +990,17 @@ export async function checkIslandPanel() {
   await fixture.notify("本轮回复已完成");
   await fixture.notify("<img src=x>", "windows");
   await fixture.notify("<img src=x>", "windows");
-  verify(panel.textContent!.includes("本轮回复已完成"), "Queue overwritten");
+  verify(panel.querySelector(".notice-meta span")?.textContent === "Codex", "Queue overwritten");
   click(".island-dismiss");
-  verify(panel.textContent!.includes("<img src=x>") && !panel.querySelector("img"), "Notice not escaped");
+  verify(panel.querySelector(".notice-meta span")?.textContent === "Windows" && !panel.querySelector("img"), "Notice not escaped");
   verify(!!panel.querySelector(".notice-surface[data-kind=windows] .notice-mark svg") &&
     !panel.querySelector(".notice-done"), "Wrong Windows notice badge");
   click(".notice-open");
   await wait();
-  verify(panel.querySelectorAll(".notice-row").length === 2, "Duplicate or missing history");
+  verify(panel.querySelectorAll(".notice-row").length === 2 && panel.textContent?.includes("<img src=x>") === true && !panel.querySelector(".notice-copy img"), "History count or escaping");
   click(".recent-heading .island-manage");
   verify(expanded() && !!panel.querySelector(".undo-bar") && !panel.querySelector(".notice-row"), "Clear failed");
-  for (let i = 1; i <= 100; i++) await fixture.notify("通知 " + i);
+  for (let i = 1; i <= 100; i++) await fixture.notify("通知 " + i,"windows","邮件");
   const list = panel.querySelector<HTMLElement>(".recent-list")!;
   list.focus();
   const hiddenScrollbar = () => getComputedStyle(list).scrollbarWidth === "none" ||
@@ -937,7 +1009,7 @@ export async function checkIslandPanel() {
   list.scrollTop = 400;
   const anchor = list.children[6];
   const before = anchor.getBoundingClientRect().top;
-  await fixture.notify("通知 101");
+  await fixture.notify("通知 101","windows","邮件");
   const titles = [...list.querySelectorAll("strong")].map(node => node.textContent);
   verify(titles.length === 100 && titles.every((t, i) => t === "通知 " + (101 - i)), "History eviction order");
   verify(list.scrollTop > 400 && Math.abs(anchor.getBoundingClientRect().top - before) <= 1 &&
@@ -956,13 +1028,16 @@ export async function checkIslandPanel() {
     const rowsHeight = grid.clientHeight - parseFloat(getComputedStyle(grid).paddingTop)
       - parseFloat(getComputedStyle(grid).paddingBottom);
     verify(first.left - viewport.left >= 6 && first.top - viewport.top >= 4 &&
-      grid.childElementCount === 12 && rowsHeight <= 82 &&
+      grid.childElementCount === 12 && rowsHeight <= 88 &&
       grid.scrollWidth === grid.clientWidth && history.scrollHeight > history.clientHeight,
       "Unbounded panel on " + edge);
     if (edge !== "top") {
-      verify(panel.offsetHeight <= 288 && grid.scrollHeight > grid.clientHeight, "Oversize side panel");
-      grid.scrollTop = grid.scrollHeight;
-      verify(grid.scrollTop > 0 && history.scrollTop === 0, "Pin scroll affected history");
+      verify(!!panel.querySelector(".trend-card") && panel.offsetHeight <= Math.min(640, innerHeight),
+        "Oversize side panel");
+      if (grid.scrollHeight > grid.clientHeight) {
+        grid.scrollTop = grid.scrollHeight;
+        verify(grid.scrollTop > 0 && history.scrollTop === 0, "Pin scroll affected history");
+      }
     }
     const last = grid.lastElementChild!.getBoundingClientRect();
     verify(viewport.bottom - last.bottom >= 6 && viewport.right - last.right >= 6,
@@ -994,13 +1069,13 @@ export async function checkIslandPanel() {
   verify(!panel.querySelector(".recent-list"), "History not cleared");
   result.push("hidden scrollbar", "scroll position", "100 newest");
   click(".island-dismiss");
-  await fixture.notify("计时测试");
+  await fixture.notify("计时测试","windows","计时器");
   await wait(5000);
   verify(!expanded() && root.classList.contains("has-unread"), "Missing unread marker on timeout");
   await fixture.input("toggle");
   verify(!root.classList.contains("has-unread"), "Unread marker survived opening");
   click(".recent-open");
-  verify(panel.querySelector(".recent-heading strong")?.textContent === "Codex", "Recent card did not open group");
+  verify(panel.querySelector(".recent-heading strong")?.textContent === "计时器", "Recent card did not open group");
   click(".recent-heading .history-action");
   verify(panel.querySelector(".recent-heading strong")?.textContent === "通知中心", "Missing all notifications");
   click(".history-back");
@@ -1034,7 +1109,7 @@ export async function checkIslandPanel() {
 export async function checkIslandStability() {
   const root = document.querySelector<HTMLElement>("#root")!;
   const panel = root.querySelector<HTMLElement>(".island-panel")!;
-  const grid = root.querySelector<HTMLElement>(".ov-grid")!;
+  const grid = root.querySelector<HTMLElement>(".compact-strip")!;
   const bodyStyle = document.body.style.cssText;
   const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
   const latest = () => fixture.sizes.at(-1)!;
@@ -1060,7 +1135,10 @@ export async function checkIslandStability() {
           if (Math.abs(s.left - (320 - s.width) * x) > 1 || Math.abs(s.top - (640 - s.height) * y) > 1) {
             throw new Error(edge + " strip not on expected anchor");
           }
-          return [r.left, r.top, s.left, s.top, s.width, s.height];
+          // The adaptive bell extends the strip. Compare the anchored point,
+          // and still check that each state uses its precise intrinsic size.
+          if (s.width !== r.width || s.height !== r.height) throw new Error(edge + " clipped strip");
+          return [Math.round(s.left + s.width*x), Math.round(s.top + s.height*y)];
         };
         const origin = screenPosition();
         let drift = 0;
@@ -1214,7 +1292,7 @@ export async function checkNoticePreferences() {
     await fixture.island(true, edge, 5000, ["dark.exe"]);
     await fixture.notify("秘密标题", "windows", "Dark", "秘密正文");
     await wait();
-    verify(find(".notice-mark img") && panel.textContent?.includes("秘密正文"), "Missing app icon or message");
+    verify(find(".notice-mark img") && panel.textContent?.includes("Dark") && !panel.textContent.includes("秘密正文"), "Missing app icon or unexpected message");
     await fixture.preferences({privatePreviews:true});
     verify(!panel.textContent?.includes("秘密") && find(".notice-open"), "Live banner privacy");
     await click(".island-dismiss");
@@ -1241,20 +1319,16 @@ export async function checkNoticePreferences() {
     await fixture.notify("编程完成", "coding", "Dark");
     verify(!!find(".notice-open"), "Wrong feed muted");
     await fixture.notify("新排队", "windows", "Else");
-    await fixture.preferences({quietIsland:true});
-    verify(!panel.children.length, "Pending queue not dropped");
-    await fixture.notify("勿扰消息", "coding");
-    verify(!panel.children.length, "Quiet mode banner shown");
+    await click(".island-dismiss");
+    verify(find(".notice-open")?.textContent?.includes("Else"), "Pending banner missing");
+    await click(".island-dismiss");
     await fixture.notify("通知预览", "preview", "Sysora");
-    verify(find(".notice-open")?.textContent?.includes("通知预览"), "Manual preview suppressed");
+    verify(find(".notice-open")?.textContent?.includes("Sysora"), "Manual preview suppressed");
     await click(".island-dismiss");
     await fixture.input("toggle");
     await wait();
-    verify(find(".island-quiet")?.getAttribute("aria-pressed") === "true", "Wrong moon");
-    await click(".island-quiet");
-    verify(find(".island-quiet")?.getAttribute("aria-pressed") === "false", "Quiet toggle failed");
     await click(".open-history");
-    verify(panel.textContent?.includes("静音消息") && panel.textContent.includes("勿扰消息"), "Silent records missing");
+    verify(panel.textContent?.includes("静音消息") && panel.textContent.includes("新排队"), "Silent records missing");
     const mutedRow = [...panel.querySelectorAll<HTMLElement>(".notice-row")].find(e => e.textContent?.includes("静音消息"))!;
     mutedRow.querySelector<HTMLElement>(".notice-details")!.click();
     const list = find(".recent-list")!;
@@ -1275,37 +1349,10 @@ export async function checkIslandTiming() {
   const find = (s: string) => panel.querySelector<HTMLElement>(s)!;
   const wait = (ms = 60) => new Promise(resolve => setTimeout(resolve, ms));
   const verify = (ok: unknown, message: string) => { if (!ok) throw new Error(message); };
-  const choose = () => find(".island-quiet").dispatchEvent(
-    new MouseEvent("contextmenu", {button:2, bubbles:true, cancelable:true}));
-  for (const edge of ["top", "left", "right"]) {
-    await fixture.island(false);
-    await fixture.island(true, edge);
-    await fixture.publish(100, 200);
-    await fixture.input("toggle");
-    await wait(230);
-    const {popupCalls} = fixture;
-    const height = panel.offsetHeight;
-    verify(find(".island-quiet").title.includes("开启勿扰"), "Missing moon help");
-    choose();
-    verify(find(".quiet-picker").scrollWidth <= find(".quiet-picker").clientWidth &&
-      panel.offsetHeight === height && fixture.popupCalls === popupCalls, edge + " duration menu overflow");
-    find(".quiet-back").click();
-    verify(!!find(".island-quiet"), "Missing back");
-    choose();
-    find(".quiet-choice").click();
-    await wait();
-    verify(find(".island-quiet").title.includes("自动恢复"), edge + " missing deadline");
-    find(".island-quiet").click();
-    await wait();
-    verify(find(".island-quiet").getAttribute("aria-pressed") === "false", "Cancel timer");
-  }
-  const end = Math.ceil(Date.now() / 1000) + 1;
-  await fixture.preferences({quietUntil:end, noticeDurationMs:3000});
-  verify(find(".island-quiet").getAttribute("aria-pressed") === "true", "Start timer");
-  await fixture.notify("静默期间");
-  await wait(end * 1000 - Date.now() + 120);
-  verify(find(".island-quiet").getAttribute("aria-pressed") === "false", "Timer did not expire");
-  await fixture.input("dismiss");
+  await fixture.island(false);
+  await fixture.island(true, "top");
+  await fixture.publish(100, 200);
+  await fixture.preferences({noticeDurationMs:3000});
   await fixture.notify("阅读中");
   const surface = find(".notice-surface");
   verify(surface.style.getPropertyValue("--notice-duration") === "3000ms", "Duration");
@@ -1320,13 +1367,13 @@ export async function checkIslandTiming() {
   await wait(800);
   verify(find(".notice-surface") === surface, "Early exit");
   await wait(1550);
-  verify(panel.textContent?.includes("同来源下一条"), "Lost queue or restarted countdown");
+  verify(find(".notice-surface") !== surface && find(".notice-meta span")?.textContent === "Codex", "Lost queue or restarted countdown");
   find(".island-dismiss").click();
-  verify(panel.textContent?.includes("其他来源"), "Wrong queue order");
+  verify(find(".notice-meta span")?.textContent === "Windows", "Wrong queue order");
   find(".island-dismiss").click();
-  verify(!panel.children.length, "Muted messages replayed");
+  verify(!panel.children.length, "Unexpected banner after queue drained");
   await fixture.island(false);
-  return "timer, expiry, early cancel, pause, resume, queue";
+  return "timer, pause, resume, queue";
 }
 
 export async function checkHistoryManagement() {
@@ -1409,7 +1456,7 @@ export async function checkStripDrag() {
   try {
     for (const edge of ["top", "left", "right"]) {
       await fixture.island(true, edge, 5000, ["dark.exe"]);
-      await fixture.preferences({islandStyle:"adaptive", autoRetract:true});
+      await fixture.preferences({autoRetract:true});
       const drag = async (late = false) => {
         pointer("down");
         if (!late) {
@@ -1460,7 +1507,7 @@ async function checkUnreadInbox(edge: string) {
     target.dispatchEvent(new PointerEvent("pointer" + type, { bubbles: type !== "enter", screenX: x, button: 0 }));
   const dismiss = () => panel.querySelector<HTMLButtonElement>(".island-dismiss")!.click();
   await fixture.island(true, edge);
-  await fixture.preferences({islandStyle:"adaptive", privatePreviews:true,islandOptions:{groups:"0"}});
+  await fixture.preferences({privatePreviews:true,islandOptions:{groups:"0"}});
   const empty = strip.querySelector<HTMLElement>(".compact-strip")!;
   const original = [empty.offsetWidth, empty.offsetHeight].join();
   await fixture.notify("机密标题", "windows", "测试", "机密正文");
@@ -1528,7 +1575,7 @@ export async function checkCompactStyles() {
       const top = edge === "top";
       await checkUnreadInbox(edge);
       await fixture.island(true, edge, 5000, ["dark.exe","light.exe"]);
-      await fixture.preferences({islandStyle:"adaptive", hoverApps:true, privatePreviews:true});
+      await fixture.preferences({privatePreviews:true});
       await fixture.publish(51000, 1048576, 27);
       await wait(60);
       check(icons.children.length === 3 && icons.offsetWidth === strip.offsetWidth &&
@@ -1600,7 +1647,7 @@ export async function checkCompactStyles() {
       await wait(120);
       check(!panel.textContent?.includes("隐藏正文") && panel.querySelectorAll(".app-pin").length === 2, "Recent privacy or pins");
       check(panel.querySelectorAll(".island-tools button[aria-label][title] svg").length === 3 &&
-        !panel.querySelector(".island-tools")?.textContent, "Tool icons or labels missing");
+        panel.querySelectorAll(".island-tools button span").length === 3, "Tool icons or labels missing");
       const pin = panel.querySelector<HTMLElement>(".app-pin")!;
       if (!top) check([...panel.querySelectorAll(".app-pin .pin-art")].every(el =>
         getComputedStyle(el).backgroundColor === "rgba(0, 0, 0, 0)" && getComputedStyle(el).boxShadow === "none"),
@@ -1613,25 +1660,24 @@ export async function checkCompactStyles() {
       check(fixture.opened.at(-1) === "dark.exe" && !panel.childElementCount, "App activation");
       await fixture.preferences({islandStyle:"classic", hoverApps:false, hoverTrends:true});
       await wait(50);
-      check(!icons.offsetWidth && strip.querySelector<HTMLElement>(".ov-grid")!.offsetWidth, "Classic restore");
+      check(icons.offsetWidth && !strip.querySelector<HTMLElement>(".ov-grid")!.offsetWidth &&
+        document.body.dataset.islandStyle === (top ? "notch" : "dock"), "Legacy preference restored classic layout");
       await fixture.publish(1024, 2048);
       strip.dispatchEvent(new PointerEvent("pointerenter"));
       await wait(520);
-      for (const direction of ["up", "down"]) {
-        const row = panel.querySelector<HTMLElement>(`.trend-card [data-metric=${direction}]`)!;
-        check(row.offsetHeight && row.querySelector("strong")?.textContent === (direction === "up" ? "1.0 KB/s" : "2.0 KB/s") &&
-          row.querySelectorAll("svg path").length === 1 && row.querySelector(`path[data-direction=${direction}]`)?.getAttribute("d"),
-          edge + " classic speed restoration " + direction);
-      }
+      const speed = panel.querySelector<HTMLElement>(".trend-card [data-metric=down]")!;
+      check(speed.querySelector('[data-direction=up]')?.textContent === "1.0 KB/s" &&
+        speed.querySelector('[data-direction=down]')?.textContent === "2.0 KB/s" &&
+        speed.querySelectorAll("svg path").length === 2, edge + " legacy config lost combined speeds");
       window.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape"}));
-      await fixture.preferences({islandStyle:"adaptive",desktop:false});
+      await fixture.preferences({desktop:false});
       await wait(50);
       check(!icons.offsetWidth && !document.body.classList.contains("compact"), "Taskbar reset");
     }
   } finally {
     await fixture.island(false);
   }
-  return "top/left/right, combined speeds, unread, privacy, pins, classic, taskbar";
+  return "top/left/right, combined speeds, unread, privacy, pins, migrated settings, taskbar";
 }
 
 export async function checkTopNotch() {
@@ -1647,62 +1693,81 @@ export async function checkTopNotch() {
   const { playing } = fixture;
   try {
     fixture.playing = false;
-    for (const islandStyle of ["classic", "adaptive"]) {
-      const check = (ok: unknown, why: string) => {
-        if (!ok) throw new Error(islandStyle + " top strip " + why);
-      };
-      await fixture.island(true, "top", 5000, [], ["cpu","mem","net-up","net-down","fan-rpm","cpu-temp"]);
-      await fixture.preferences({islandStyle, hoverTrends:true, islandOptions:{errors:"0"}});
-      await fixture.publish(1048576, 12345678, 26);
-      await wait(80);
-      const idle = rect().width;
-      await fixture.singleTask("分析中", 414000);
-      await wait(420);
-      const s = rect();
-      const style = getComputedStyle(strip);
-      const lowerRadius = islandStyle === "adaptive" ? "19px" : "21px";
-      check(style.borderTopLeftRadius === "0px" && style.borderTopRightRadius === "0px" &&
-        style.borderBottomLeftRadius === lowerRadius && style.borderBottomRightRadius === lowerRadius,
-        "flat top and rounded lower corners");
-      const left = orbit.getBoundingClientRect().left - s.left - 3;
-      const right = s.right - timer.getBoundingClientRect().right;
-      check(label.scrollWidth === label.clientWidth && label.clientWidth > 0 && s.width < 218 &&
-        Math.min(left,right) >= 12 && Math.max(left,right) <= 22 && Math.abs(left-right) <= 4 &&
-        latest().width === s.width, "spacing");
-      const count = fixture.sizes.length;
-      await fixture.singleTask("分析中", 425000);
-      await wait(80);
-      check(fixture.sizes.length === count, "timer resize");
-      strip.dispatchEvent(new PointerEvent("pointerenter"));
-      await wait(600);
-      check(panel.dataset.view === "overview" && latest().side?.[0] === s.width &&
-        rect().left === s.left && strip.dataset.activity === "coding", "hover");
-      await fixture.notify("消息", "windows", "日历");
-      await wait(80);
-      const bell = strip.querySelector<HTMLElement>(".unread-inbox");
-      check(label.clientWidth === label.scrollWidth && latest().side?.[0] === rect().width &&
-        (!bell || timer.getBoundingClientRect().right + 6 < bell.getBoundingClientRect().left), "badge");
-      await fixture.input("dismiss");
-      await wait(100);
-      const normal = rect().width;
-      await fixture.singleTask("正在执行测试", 7849000);
-      await wait(420);
-      check(rect().width > normal && label.clientWidth === label.scrollWidth &&
-        timer.clientWidth === timer.scrollWidth, "new phase and long timer");
-      await fixture.input("toggle");
-      await wait(100);
-      check(!strip.dataset.activity && rect().width >= idle, "restore metrics");
-      await fixture.input("dismiss");
-      await fixture.tasks("done", "done");
-      await wait(120);
-      check(rect().width === idle && !strip.dataset.activity, "idle");
-      await fixture.preferences({islandOptions:{dynamic:"0",errors:"0"}});
-      await fixture.singleTask("分析中", 414000);
-      await wait(80);
-      check(rect().width === idle, "fixed width");
-      results.push({islandStyle, width:s.width, left, right});
-      await fixture.island(false);
-    }
+    const check = (ok: unknown, why: string) => {
+      if (!ok) throw new Error("top strip " + why);
+    };
+    await fixture.island(true, "top", 5000, [], ["cpu","mem","net-up","net-down","fan-rpm","cpu-temp"]);
+    await fixture.preferences({islandOptions:{errors:"0"}});
+    await fixture.publish(1048576, 12345678, 26);
+    await wait(80);
+    const idle = rect().width;
+    await fixture.singleTask("分析中", 414000);
+    await wait(420);
+    const s = rect();
+    const style = getComputedStyle(strip);
+    const lowerRadius = "19px";
+    check(style.borderTopLeftRadius === "0px" && style.borderTopRightRadius === "0px" &&
+      style.borderBottomLeftRadius === lowerRadius && style.borderBottomRightRadius === lowerRadius,
+      "flat top and rounded lower corners");
+    const left = orbit.getBoundingClientRect().left - s.left - 3;
+    const right = s.right - timer.getBoundingClientRect().right;
+    check(label.querySelector(".phase-project")?.textContent === "Sysora" &&
+      label.scrollWidth === label.clientWidth && label.clientWidth > 0 && s.width < 280 &&
+      Math.min(left,right) >= 10 && Math.max(left,right) <= 12 && Math.abs(left-right) <= 1 &&
+      latest().width === s.width, "spacing");
+    const count = fixture.sizes.length;
+    await fixture.singleTask("分析中", 425000);
+    await wait(80);
+    check(fixture.sizes.length === count, "timer resize");
+    strip.dispatchEvent(new PointerEvent("pointerenter"));
+    await wait(600);
+    check(panel.dataset.view === "overview" && latest().side?.[0] === s.width &&
+      rect().left === s.left && strip.dataset.activity === "coding", "hover");
+    await fixture.singleTask("执行测试", 7410000, "VeryLongProjectNameForTesting", "Claude Code");
+    await wait(80);
+    const project = label.querySelector<HTMLElement>(".phase-project")!;
+    check(project.scrollWidth > project.clientWidth && project.clientWidth > 0 &&
+      label.clientWidth === label.scrollWidth && timer.clientWidth === timer.scrollWidth &&
+      rect().width > s.width, "long project should give way to phase and timer");
+    await fixture.singleTask("分析中", null, "");
+    await wait(80);
+    const short = rect();
+    const start = orbit.getBoundingClientRect().left - short.left - 3;
+    const end = short.right - timer.getBoundingClientRect().right;
+    check(short.width < s.width && Math.min(start,end) >= 10 && Math.max(start,end) <= 12 &&
+      Math.abs(start-end) <= 1 && latest().side?.[0] === short.width, "stale hover padding");
+    await fixture.input("dismiss");
+    await wait(80);
+    check(rect().width === short.width && rect().left === short.left &&
+      latest().width === short.width, "width jumped on dismissal");
+    await fixture.singleTask("分析中", 425000);
+    strip.dispatchEvent(new PointerEvent("pointerenter"));
+    await wait(600);
+    await fixture.notify("消息", "windows", "日历");
+    await wait(80);
+    const bell = strip.querySelector<HTMLElement>(".unread-inbox");
+    check(label.clientWidth === label.scrollWidth && latest().side?.[0] === rect().width &&
+      (!bell || timer.getBoundingClientRect().right + 6 < bell.getBoundingClientRect().left), "badge");
+    await fixture.input("dismiss");
+    await wait(100);
+    const normal = rect().width;
+    await fixture.singleTask("正在执行测试", 7849000);
+    await wait(420);
+    check(rect().width > normal && label.clientWidth === label.scrollWidth &&
+      timer.clientWidth === timer.scrollWidth, "new phase and long timer");
+    await fixture.input("toggle");
+    await wait(100);
+    check(!strip.dataset.activity && rect().width >= idle, "restore metrics");
+    await fixture.input("dismiss");
+    await fixture.tasks("done", "done");
+    await wait(120);
+    check(rect().width === idle && !strip.dataset.activity, "idle");
+    await fixture.preferences({islandOptions:{dynamic:"0",errors:"0"}});
+    await fixture.singleTask("分析中", 414000);
+    await wait(80);
+    check(rect().width === idle, "fixed width");
+    results.push({width:s.width, left, right});
+    await fixture.island(false);
     return results;
   } finally {
     fixture.playing = playing;
@@ -1720,57 +1785,55 @@ export async function checkIslandActivity() {
   const { mediaTitle, mediaCover, playing } = fixture;
   const results = [];
   try {
-    for (const islandStyle of ["classic", "adaptive"]) {
-      for (const edge of ["top", "left", "right"]) {
-        const check = (ok: unknown, why: string) => {
-          if (!ok) throw new Error([islandStyle, edge, why].join(" "));
-        };
-        fixture.playing = true;
-        fixture.mediaTitle = mediaTitle.repeat(20);
-        fixture.mediaCover = "/brands/codex.svg";
-        await fixture.island(true, edge, 5000, ["dark.exe", "light.exe", "solid.exe"]);
-        await fixture.preferences({ islandStyle });
-        await wait(240);
-        check(strip.dataset.activity === "music" && activity.querySelector("strong")?.textContent === fixture.mediaTitle &&
-          activity.querySelector("img") && activity.scrollWidth <= activity.clientWidth + 1 &&
-          activity.scrollHeight <= activity.clientHeight + 1, "music layout");
-        const size = fixture.sizes.at(-1);
-        await fixture.preferences({islandOptions:{errors:"0"}});
-        await fixture.tasks();
-        await wait(80);
-        check(activity.hasAttribute("data-waiting") && strip.dataset.activity==="dual" && activity.querySelector(".compiler strong")?.textContent === "Claude Code" &&
-          activity.querySelector("time")?.textContent === "待确认", "waiting priority");
-        await fixture.tasks("running","done");
-        await wait(80);
-        check(strip.dataset.activity === "dual" && activity.querySelector(".compiler strong")?.textContent === "Codex · 运行中" &&
-          activity.querySelector("time")?.textContent?.startsWith("1:3"), "coding priority");
-        await fixture.tasks("done","done");
-        await wait(80);
-        check(strip.dataset.activity === "music" && fixture.sizes.at(-1)?.width===size?.width && fixture.sizes.at(-1)?.height===size?.height, "restore dimensions");
-        await fixture.input("toggle");
-        await wait(50);
-        check(!strip.dataset.activity && (panel.getAnimations().length > 0) === !reduced, "panel motion");
-        await wait(340);
-        const pins = [...panel.querySelectorAll<HTMLElement>(".app-pin")];
-        const rect = pins[1].getBoundingClientRect();
-        const grid = panel.querySelector<HTMLElement>(".app-grid")!;
-        pins[1].dispatchEvent(new PointerEvent("pointermove", {
-          clientX: rect.x + rect.width / 2, clientY: rect.y + rect.height / 2, bubbles: true,
-        }));
-        await wait(240);
-        const width = (pin: HTMLElement) => pin.querySelector(".pin-art")!.getBoundingClientRect().width;
-        check(reduced ? width(pins[1]) === rect.width :
-          width(pins[1]) > width(pins[0]) && width(pins[0]) > rect.width, "distance zoom");
-        check(pins[1].getBoundingClientRect().width === rect.width &&
-          grid.getBoundingClientRect().top <= pins[1].querySelector(".pin-art")!.getBoundingClientRect().top,
-          "fixed hit area and unclipped artwork");
-        grid.dispatchEvent(new PointerEvent("pointerleave"));
-        await wait(200);
-        check(width(pins[1]) === rect.width, "zoom reset");
-        await fixture.island(false);
-        check(!strip.dataset.activity && !activity.textContent, "taskbar cleanup");
-        results.push(islandStyle + " " + edge);
-      }
+    for (const edge of ["top", "left", "right"]) {
+      const check = (ok: unknown, why: string) => {
+        if (!ok) throw new Error([edge, why].join(" "));
+      };
+      fixture.playing = true;
+      fixture.mediaTitle = mediaTitle.repeat(20);
+      fixture.mediaCover = "/brands/codex.svg";
+      await fixture.island(true, edge, 5000, ["dark.exe", "light.exe", "solid.exe"]);
+
+      await wait(240);
+      check(strip.dataset.activity === "music" && activity.querySelector("strong")?.textContent === fixture.mediaTitle &&
+        activity.querySelector("img") && activity.scrollWidth <= activity.clientWidth + 1 &&
+        activity.scrollHeight <= activity.clientHeight + 1, "music layout");
+      const size = fixture.sizes.at(-1);
+      await fixture.preferences({islandOptions:{errors:"0"}});
+      await fixture.tasks();
+      await wait(80);
+      check(activity.hasAttribute("data-waiting") && strip.dataset.activity==="dual" && activity.querySelector(".compiler strong")?.textContent === "Claude Code" &&
+        activity.querySelector("time")?.textContent === "待确认", "waiting priority");
+      await fixture.tasks("running","done");
+      await wait(80);
+      check(strip.dataset.activity === "dual" && activity.querySelector(".compiler strong")?.textContent === "Codex · 运行中" &&
+        activity.querySelector("time")?.textContent?.startsWith("1:3"), "coding priority");
+      await fixture.tasks("done","done");
+      await wait(80);
+      check(strip.dataset.activity === "music" && fixture.sizes.at(-1)?.width===size?.width && fixture.sizes.at(-1)?.height===size?.height, "restore dimensions");
+      await fixture.input("toggle");
+      await wait(50);
+      check(!strip.dataset.activity && (panel.getAnimations().length > 0) === !reduced, "panel motion");
+      await wait(340);
+      const pins = [...panel.querySelectorAll<HTMLElement>(".app-pin")];
+      const rect = pins[1].getBoundingClientRect();
+      const grid = panel.querySelector<HTMLElement>(".app-grid")!;
+      pins[1].dispatchEvent(new PointerEvent("pointermove", {
+        clientX: rect.x + rect.width / 2, clientY: rect.y + rect.height / 2, bubbles: true,
+      }));
+      await wait(240);
+      const width = (pin: HTMLElement) => pin.querySelector(".pin-art")!.getBoundingClientRect().width;
+      check(reduced ? width(pins[1]) === rect.width :
+        width(pins[1]) > width(pins[0]) && width(pins[0]) > rect.width, "distance zoom");
+      check(pins[1].getBoundingClientRect().width === rect.width &&
+        grid.getBoundingClientRect().top <= pins[1].querySelector(".pin-art")!.getBoundingClientRect().top,
+        "fixed hit area and unclipped artwork");
+      grid.dispatchEvent(new PointerEvent("pointerleave"));
+      await wait(200);
+      check(width(pins[1]) === rect.width, "zoom reset");
+      await fixture.island(false);
+      check(!strip.dataset.activity && !activity.textContent, "taskbar cleanup");
+      results.push(edge);
     }
     await fixture.island(true, "top");
     await fixture.preferences({islandOptions:{errors:"0"}});
@@ -1794,73 +1857,85 @@ export async function checkCodexReplies() {
   const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
   const results: string[] = [];
   try {
-    for (const islandStyle of ["adaptive", "classic"]) {
-      for (const edge of ["top", "left", "right"]) {
-        await fixture.island(true, edge);
-        await fixture.preferences({ islandStyle, windowsNotifications: false });
-        await fixture.codingNotice("**第一轮回复**，已完成检查。");
-        await fixture.codingNotice("第二轮回复，修复了 [通知列表](C:/demo/project)。\n" + "长消息".repeat(55) + "结尾");
-        if (!panel.querySelector(".notice-open .reply-excerpt")?.textContent?.startsWith("第二轮回复") ||
-            !panel.querySelector(".notice-count")?.textContent?.startsWith("2 条")) throw new Error("Missing banner excerpt");
-        click(".island-dismiss");
-        if (islandStyle === "adaptive") {
-          document.querySelector(".ov-strip")!.dispatchEvent(new PointerEvent("pointerenter"));
-          await wait(340);
-          if (!panel.querySelector(".hover-unread .reply-excerpt")?.textContent?.startsWith("第二轮回复")) throw new Error("Hover excerpt");
-          await fixture.preferences({ privatePreviews: true });
-          if (panel.textContent?.includes("第二轮回复")) throw new Error("Private hover");
-          await fixture.preferences({ privatePreviews: false });
-          click(".hover-unread .inbox-entry");
-          if (!panel.querySelector(".detailed .reply-excerpt")?.textContent?.endsWith("结尾")) throw new Error("Hover detail");
-          await fixture.input("dismiss");
-        }
-        await fixture.input("toggle");
-        await wait(390);
-        const recent = panel.querySelectorAll<HTMLElement>(".recent-open .reply-excerpt");
-        if (recent.length !== 2 || !recent[0].innerText.startsWith("第二轮回复，修复了 通知列表") ||
-            !recent[1].innerText.startsWith("第一轮回复") || panel.innerText.includes("本轮回复已完成") ||
-            recent[0].clientHeight > 31 || recent[0].clientHeight < 14) throw new Error("Missing excerpts " + edge);
-        click(".recent-open");
-        const list = panel.querySelector<HTMLElement>(".recent-list")!;
-        if (!panel.querySelector(".detailed .reply-excerpt")?.textContent?.endsWith("结尾") ||
-            !panel.querySelector(".detailed .notice-launch") || list.scrollWidth > list.clientWidth) {
-          throw new Error("Reply detail or link missing " + edge);
-        }
-        click(".history-back");
-        await fixture.preferences({ privatePreviews: true });
-        if (panel.textContent?.includes("回复，") || panel.querySelector(".reply-excerpt")) throw new Error("Private recent");
-        click(".open-history");
-        if (panel.querySelectorAll(".reply-excerpt").length !== 2) throw new Error("Missing private history");
-        await fixture.input("dismiss");
-        await fixture.codingNotice("私密摘录");
-        if (panel.textContent?.includes("私密摘录")) throw new Error("Private banner");
-        click(".island-dismiss");
-        await fixture.input("toggle");
-        await fixture.preferences({ privatePreviews: false });
-        await fixture.codingNotice();
-        if (!panel.querySelector(".recent-open")?.textContent?.includes("未提供回复正文")) throw new Error("Missing fallback");
-        await fixture.island(false);
-
-        await fixture.island(true, edge);
-        await fixture.preferences({ islandStyle });
-        const toast = () => fixture.notify("会话标题", "windows", "ChatGPT", "系统简讯");
-        if (edge === "left") await toast();
-        await fixture.codingNotice("**配对后的正文**");
-        if (edge === "top") await toast();
-        if (!panel.querySelector(".notice-open .reply-excerpt")?.textContent?.includes("配对后的正文")) throw new Error("Merged banner");
-        click(".notice-open");
-        if (edge === "right") await toast();
-        if (panel.querySelectorAll(".notice-row").length !== 1 ||
-            !panel.querySelector(".detailed")?.textContent?.includes("会话标题") ||
-            !panel.querySelector(".detailed .reply-excerpt")?.textContent?.includes("配对后的正文")) throw new Error("Merged detail");
-        click(".history-back");
-        await fixture.preferences({ privatePreviews: true });
-        if (/会话标题|配对后的正文|系统简讯/.test(panel.textContent ?? "")) throw new Error("Merged privacy");
-        await fixture.preferences({ privatePreviews: false, codingNotifications: false });
-        if (!panel.textContent?.includes("系统简讯") || panel.textContent.includes("配对后的正文")) throw new Error("Retained excerpt");
-        await fixture.island(false);
-        results.push(islandStyle + " " + edge);
+    for (const edge of ["top", "left", "right"]) {
+      await fixture.island(true, edge);
+      await fixture.preferences({ windowsNotifications: false });
+      await fixture.codingNotice("**第一轮回复**，已完成检查。");
+      await fixture.codingNotice("第二轮回复，修复了 [通知列表](C:/demo/project)。\n" + "长消息".repeat(200) + "结尾");
+      if (!panel.querySelector(".notice-open .reply-excerpt")?.textContent?.startsWith("第二轮回复") ||
+          !panel.querySelector(".notice-count")?.textContent?.startsWith("2 条")) throw new Error("Missing banner excerpt");
+      click(".island-dismiss");
+      document.querySelector(".ov-strip")!.dispatchEvent(new PointerEvent("pointerenter"));
+      await wait(340);
+      if (!panel.querySelector(".hover-unread .reply-excerpt")?.textContent?.startsWith("第二轮回复")) throw new Error("Hover excerpt");
+      await fixture.preferences({ privatePreviews: true });
+      if (panel.textContent?.includes("第二轮回复")) throw new Error("Private hover");
+      await fixture.preferences({ privatePreviews: false });
+      click(".hover-unread .inbox-entry");
+      if (!panel.querySelector(".tools-card")) throw new Error("Coding notification did not open tasks");
+      click('[aria-label="返回通知中心"]');
+      if (!panel.querySelector(".detailed .reply-excerpt")?.textContent?.endsWith("结尾")) throw new Error("Hover detail");
+      await fixture.input("dismiss");
+      await fixture.input("toggle");
+      await wait(390);
+      const recent = panel.querySelectorAll<HTMLElement>(".recent-open .reply-excerpt");
+      if (recent.length !== 2 || !recent[0].innerText.startsWith("第二轮回复，修复了 通知列表") ||
+          !recent[1].innerText.startsWith("第一轮回复") || panel.innerText.includes("本轮回复已完成") ||
+          recent[0].clientHeight > 31 || recent[0].clientHeight < 14) throw new Error("Missing excerpts " + edge);
+      click(".recent-open");
+      if (!panel.querySelector(".tools-card")) throw new Error("Coding notification did not open tasks");
+      click('[aria-label="返回通知中心"]');
+      const list = panel.querySelector<HTMLElement>(".recent-list")!;
+      if (!panel.querySelector(".detailed .reply-excerpt")?.textContent?.endsWith("结尾") ||
+          !panel.querySelector(".detailed .notice-launch") || list.scrollWidth > list.clientWidth) {
+        throw new Error("Reply detail or link missing " + edge);
       }
+      const detail = list.querySelector<HTMLElement>(".detailed")!;
+      const copy = detail.querySelector<HTMLElement>(".notice-copy")!;
+      if (detail.offsetHeight > list.clientHeight || copy.scrollHeight <= copy.clientHeight)
+        throw new Error("Reply layout " + [edge, detail.offsetHeight, list.clientHeight, copy.scrollHeight, copy.clientHeight]);
+      copy.scrollTop = copy.scrollHeight;
+      const readingAt = copy.scrollTop;
+      click(".detailed .notice-primary");
+      if (!panel.querySelector(".tools-card")) throw new Error("History card did not open tasks");
+      click('[aria-label="返回通知中心"]');
+      if (!readingAt || panel.querySelector(".detailed .notice-copy")?.scrollTop !== readingAt)
+        throw new Error("Reply reading position lost " + edge);
+      click(".history-back");
+      await fixture.preferences({ privatePreviews: true });
+      if (panel.textContent?.includes("回复，") || panel.querySelector(".reply-excerpt")) throw new Error("Private recent");
+      click(".open-history");
+      if (panel.querySelectorAll(".reply-excerpt").length !== 2) throw new Error("Missing private history");
+      await fixture.input("dismiss");
+      await fixture.codingNotice("私密摘录");
+      if (panel.textContent?.includes("私密摘录")) throw new Error("Private banner");
+      click(".island-dismiss");
+      await fixture.input("toggle");
+      await fixture.preferences({ privatePreviews: false });
+      await fixture.codingNotice();
+      if (!panel.querySelector(".recent-open")?.textContent?.includes("未提供回复正文")) throw new Error("Missing fallback");
+      await fixture.island(false);
+      await fixture.island(true, edge);
+
+      const toast = () => fixture.notify("会话标题", "windows", "ChatGPT", "系统简讯");
+      if (edge === "left") await toast();
+      await fixture.codingNotice("**配对后的正文**");
+      if (edge === "top") await toast();
+      if (!panel.querySelector(".notice-open .reply-excerpt")?.textContent?.includes("配对后的正文")) throw new Error("Merged banner");
+      click(".notice-open");
+      if (!panel.querySelector(".tools-card")) throw new Error("Coding notification did not open tasks");
+      click('[aria-label="返回通知中心"]');
+      if (edge === "right") await toast();
+      if (panel.querySelectorAll(".notice-row").length !== 1 ||
+          !panel.querySelector(".detailed")?.textContent?.includes("会话标题") ||
+          !panel.querySelector(".detailed .reply-excerpt")?.textContent?.includes("配对后的正文")) throw new Error("Merged detail");
+      click(".history-back");
+      await fixture.preferences({ privatePreviews: true });
+      if (/会话标题|配对后的正文|系统简讯/.test(panel.textContent ?? "")) throw new Error("Merged privacy");
+      await fixture.preferences({ privatePreviews: false, codingNotifications: false });
+      if (!panel.textContent?.includes("系统简讯") || panel.textContent.includes("配对后的正文")) throw new Error("Retained excerpt");
+      await fixture.island(false);
+      results.push(edge);
     }
     return results;
   } finally {
@@ -1885,7 +1960,7 @@ export async function checkIslandEnhancements() {
       fixture.previews.length = fixture.seeks.length = 0;
       await fixture.island(true,edge);
       const order = ["coding","music","apps","unread"];
-      await fixture.preferences({islandStyle:"adaptive",musicSpectrum:true,dockPreview:true,overviewSections:order,islandOptions:{errors:"0"}});
+      await fixture.preferences({musicSpectrum:true,dockPreview:true,overviewSections:order,islandOptions:{errors:"0"}});
       await fixture.tasks();
       enter();
       await wait(590);
@@ -1918,9 +1993,9 @@ export async function checkIslandEnhancements() {
       hover();
       await wait(500);
       check(fixture.previews.length===2 && panel.querySelector<HTMLDivElement>(".dock-peek div")?.hidden,"privacy");
-      click(".summary-next");
-      check(panel.querySelector(".summary-open")?.textContent?.includes("Codex"),"switch task");
-      click(".summary-open");
+      check(panel.querySelectorAll(".summary-open").length===2 &&
+        panel.querySelector(".summary-open:nth-child(2) .task-project")?.textContent==="已隐藏项目","private project names");
+      click(".summary-open:nth-child(2)");
       await wait(80);
       check(fixture.codingLinks.at(-1)==="task-110001","jump to session");
       await fixture.input("toggle");

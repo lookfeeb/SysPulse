@@ -1,21 +1,18 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { installRetraction } from "./retraction";
-import { changeDuration, durations, sceneSuppresses } from "../src/utils/islandSettings";
+import { changeDuration, durations } from "../src/utils/islandSettings";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { IslandApp, OverlayConfig, TrayState } from "@/bindings";
-import { noticeDuration, noticePin, showBanner, sourceKey, type Notice } from "./noticePreferences";
-import { isQuiet, quietEnd, quietOptions, timedQuiet, watchQuietEnd } from "../src/utils/islandTiming";
+import { priority, levels, enqueue, noticeDuration, noticePin, showBanner, sourceKey, type Notice } from "./noticePreferences";
 import { HISTORY_LIMIT, UNDO_MS, NoticeHistory, matchesFeed, codexCompletion, replyExcerpt, type Feed } from "./noticeHistory";
 import "./island.css";
 import "./compact.css";
 import "./glass.css";
 import "./overview.css";
-import { islandStyle } from "@/utils/islandAppearance";
 import { createMetricStrip, createTrends, type Reading } from "./trends";
 import { installTools, type MusicHover } from "./tools";
 import { reminders,reminderPicker } from "./reminders";
-import { priority,levels,enqueue } from "./noticePreferences";
 import { systemActivity } from "./systemActivity";
 import { alerts } from "./insights";
 import { enabled } from "@/utils/islandOptions";
@@ -24,7 +21,12 @@ import { installDock, installMotion } from "./motion";
 import { overviewSections, type Section } from "@/utils/islandSections";
 import { installDockPreview } from "./dockPreview";
 import { installSpectrum } from "./music";
-import { codingIcons, openCoding, taskSummary, activeTasks, type CodingTask } from "./coding";
+import { autoHideScrollbar, el as element, button as makeButton } from "./toolElements";
+import { codingIcons, taskSummary, type CodingTask } from "./coding";
+
+import "./material.css";
+import "./dock.css";
+import "./live.css";
 
 const noticeTime = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
 
@@ -32,28 +34,19 @@ function sameSource(a: Notice, b: Notice) {
   return a.kind === b.kind && a.source === b.source;
 }
 
-function element<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text = "") {
-  const node = document.createElement(tag);
-  node.className = cls;
-  node.textContent = text;
-  return node;
-}
-
 function button(cls: string, text: string, action: () => void) {
-  const node = element("button", cls, text);
-  node.type = "button";
-  node.onclick = action;
-  return node;
+  return makeButton(text, action, cls);
 }
 
 const paths = {
-  moon: "M20.5 14A9 9 0 0 1 10 3.5 9 9 0 1 0 20.5 14Z",
   back: "M15 4.5 7.5 12l7.5 7.5",
   close: "M6 6l12 12M18 6 6 18",
   settings: "M9.5 4 10 2h4l.5 2 2 1.2 2.1-.6 2 3.5-1.6 1.5v4.8l1.6 1.5-2 3.5-2.1-.6-2 1.2-.5 2h-4l-.5-2-2-1.2-2.1.6-2-3.5L5 14.4V9.6L3.4 8.1l2-3.5 2.1.6Z M15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0Z",
   bell: "M5.5 10a6.5 6.5 0 0 1 13 0v2c0 3 2 3 2 5H3.5c0-2 2-2 2-5z M10 20q2 2 4 0",
   terminal: "m4 6 6 6-6 6m9-1h7",
   check: "m5 12 5 5 9-10",
+  checks: "m2 12 4.5 4.5L16 7m-5 7 2.5 2.5L23 7",
+  down: "m6 9 6 6 6-6",
 };
 
 function symbol(name: keyof typeof paths) {
@@ -66,7 +59,7 @@ function symbol(name: keyof typeof paths) {
   return svg;
 }
 
-function iconButton(cls: string, label: string, icon: "back" | "close" | "settings" | "moon", action: () => void) {
+function iconButton(cls: string, label: string, icon: "back" | "close" | "settings", action: () => void) {
   const node = button(cls + " island-control", "", action);
   node.setAttribute("aria-label", label);
   node.title = label;
@@ -112,30 +105,22 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
   let config: OverlayConfig | undefined;
   let mode: "closed" | "apps" | "notice" | "history" | "hover" | "tools" = "closed";
   const strip = root.querySelector<HTMLElement>(".ov-strip")!;
-  const trends = createTrends();
-  const compact = () => islandStyle(config) !== "classic";
+  const trends = createTrends(iconButton("island-dismiss", "收起", "close", close));
   const metrics = createMetricStrip(trends.card);
   strip.append(metrics);
   const activity = installActivity(root, strip, panel, refit);
-  const motion = installMotion(panel, strip);
+  const motion = installMotion(panel);
   const spectrum = installSpectrum(root);
-  let smartQuiet=false;
-  const clearPreview = installDockPreview(panel, () => !!config?.dockPreview && !config.privatePreviews && config.scene !== "game" && !smartQuiet, collapse);
-  const system=systemActivity(root,refit,activity.system,notify,on=>{
-    if(smartQuiet===on)return;
-    smartQuiet=on;
-    clearPreview();
-    if(on) {
-      queue=queue.filter(n=>!suppressed(n));
-      if(current && suppressed(current)) close();
-    }
-    if(mode==="hover"){updateHoverNotice();refit();}
-    if(mode==="history")refreshHistory();
-    if(mode==="apps")refreshApps();
-  });
+  const clearPreview = installDockPreview(panel, () => !!config?.dockPreview && !config.privatePreviews && config.scene !== "game", collapse);
+  const system = systemActivity(root, refit, activity.system, notify);
   let tasks: CodingTask[] = [];
-  const summary = taskSummary(() => tasks, collapse, refit, () => tools.showCoding(), () => enabled(config,"phase"));
-  const sections = () => overviewSections(config?.overviewSections);
+  const summary = taskSummary(() => tasks, collapse, refit, () => tools.showCoding(), () => config);
+  type HoverTarget = "music" | "coding" | "inbox" | "overview";
+  let pendingHover: HoverTarget | undefined;
+  const sections = (): Section[] => {
+    const focus = panel.dataset.focus;
+    return focus === "music" || focus === "coding" ? [focus] : overviewSections(config?.overviewSections);
+  };
   function insertSection(key: Section, node: HTMLElement) {
     const order = sections();
     if (!order.includes(key)) return;
@@ -152,9 +137,7 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
   inbox.append(symbol("bell"), countLabel);
   const secondary = getCurrentWindow().label.startsWith("overlay-screen-");
   const later=reminders(n=>receive({...n,paired:undefined,reminder:true,title:"稍后提醒 · "+n.title.replace(/^稍后提醒 · /,"")}),refit,!secondary);
-  let transientApps = false;
   let hoverMusic: MusicHover | undefined;
-  const hoverEnabled = () => compact() || !!(config?.desktop && (config.hoverTrends || config.hoverApps));
   let hoverTimer = 0;
   let leaveTimer = 0;
   let staleTimer = 0;
@@ -164,96 +147,124 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     motion.stay();
     window.clearTimeout(leaveTimer);
   }
-  function cancelHover() {
+  function clearPendingHover() {
     window.clearTimeout(hoverTimer);
+    pendingHover = undefined;
+  }
+  function cancelHover() {
+    delete panel.dataset.focus;
+    clearPendingHover();
     cancelLeave();
     window.clearInterval(staleTimer);
     hoverMusic = undefined;
-    transientApps = false;
   }
   function requestHover(e: PointerEvent, messages = false) {
     cancelLeave();
-    if (e.buttons || !hoverEnabled() || (mode !== "closed" && mode !== "hover")) return;
-    window.clearTimeout(hoverTimer);
-    if (mode === "hover" && messages === (panel.dataset.view === "inbox")) return;
+    if (e.buttons || !config?.desktop || (mode !== "closed" && mode !== "hover")) return;
+    const zone = messages ? undefined : activity.zoneAt(e);
+    const target = messages ? "inbox" : zone ?? "overview";
+    if (pendingHover === target) return;
+    clearPendingHover();
+    if (mode === "hover" && target === panel.dataset.focus) return;
+    pendingHover = target;
     hoverTimer = window.setTimeout(() => {
-      if (!hoverEnabled() || (mode !== "closed" && mode !== "hover") || pressing ||
+      pendingHover = undefined;
+      if (!config?.desktop || (mode !== "closed" && mode !== "hover") || pressing ||
           root.matches(".tray-hover, .menu-open")) return;
-      if (messages && (!compact() || !unread.size)) return;
-      if (mode === "closed") {
-        const track = activity.nowPlaying();
-        if (compact() || track || activeTasks(tasks, Date.now()).length) hoverMusic = { track, onTrack: activity.fromPlayer };
-      }
-      if (!hoverMusic && !compact() && config?.hoverApps) {
-        showApps();
-        transientApps = true;
-        return;
-      }
+      if (messages && !unread.size) return;
+      hoverMusic ??= { track: activity.nowPlaying(), onTrack: activity.fromPlayer };
       mode = "hover";
       window.clearInterval(staleTimer);
-      panel.dataset.view = messages ? "inbox" : hoverMusic ? "overview" : "trends";
+      const split = strip.dataset.activity === "dual";
+      panel.dataset.focus = messages || split ? target : "overview";
+      if (!messages && !sections().includes("music")) tools.reset();
+      panel.dataset.view = messages ? "inbox" : "overview";
       if (messages) {
         tools.reset();
         stopTray();
       } else {
-        if (hoverMusic) {
-          panel.replaceChildren(element("div","overview-empty","暂无动态"));
-          if (sections().includes("music")) {
-            if (!panel.querySelector(".hover-player")) hoverMusic.track = activity.nowPlaying() ?? hoverMusic.track;
-            const player = element("section", "hover-player");
-            player.append(tools.musicPreview(hoverMusic), dismiss());
-            insertSection("music",player);
-          }
-          insertSection("metrics",trends.card);
-          summary.refresh();
-          insertSection("coding",summary.card);
-          loadOverviewPins();
-        } else panel.replaceChildren(trends.card);
+        panel.replaceChildren(element("div","overview-empty",panel.dataset.focus === "coding" ? "暂无进行中的任务" : "暂无动态"));
+        if (sections().includes("music")) {
+          hoverMusic.track = activity.nowPlaying() ?? hoverMusic.track;
+          const player = element("section", "hover-player");
+          player.append(tools.musicPreview(hoverMusic), dismiss());
+          insertSection("music",player);
+        }
+        insertSection("metrics",trends.card);
+        summary.refresh();
+        insertSection("coding",summary.card);
+        loadOverviewPins();
         trends.paint();
-        staleTimer = window.setInterval(() => {
-          if (trends.card.isConnected) trends.paint();
-          if (summary.card.isConnected) summary.refresh();
-        }, 1000);
+        watchOverview();
       }
       updateHoverNotice();
       document.body.classList.add("expanded");
       refit();
-    }, messages || hoverMusic?.track || activity.nowPlaying() ? 160 : compact() ? 260 : 450);
+    }, mode === "hover" ? 95 : messages || hoverMusic?.track || activity.nowPlaying() ? 160 : 260);
   }
-  strip.addEventListener("pointerenter", e => requestHover(e, inbox.matches(":hover")));
+  function watchOverview() {
+    window.clearInterval(staleTimer);
+    staleTimer = window.setInterval(() => {
+      if (trends.card.isConnected) trends.paint();
+      if (summary.card.isConnected) summary.refresh();
+    }, 1000);
+  }
+  // A split can appear or disappear under a stationary pointer. Re-evaluate
+  // only while it is over the strip, never while operating the preview itself.
+  let stripPointer: PointerEvent | undefined;
+  strip.addEventListener("pointerenter", e => {
+    stripPointer = e;
+    requestHover(e, inbox.matches(":hover"));
+  });
+  strip.addEventListener("pointermove", e => {
+    stripPointer = e;
+    if (strip.dataset.activity === "dual" || panel.dataset.view === "inbox")
+      requestHover(e, inbox.contains(e.target as Node));
+  });
   inbox.addEventListener("pointerenter", e => requestHover(e, true));
   metrics.addEventListener("pointerover", e => {
     if ((e.target as Element).matches("[data-metric]")) requestHover(e);
   });
   function leaveHover() {
-    window.clearTimeout(hoverTimer);
-    if (mode !== "hover" && !transientApps) return;
+    clearPendingHover();
+    if (mode !== "hover") return;
     if (isOverview() && ((pinPress && !pinPress.ended) || panel.matches(":has(.player-time input:active)"))) return;
     cancelLeave();
     motion.leave();
     leaveTimer = window.setTimeout(() => {
-      if ((mode === "hover" || transientApps) && !root.matches(".menu-open, .tray-hover")) collapse();
+      if (mode !== "hover") return;
+      if (root.matches(".menu-open, .tray-hover")) motion.stay();
+      else collapse();
     }, 350);
   }
-  strip.addEventListener("pointerleave", leaveHover);
+  strip.addEventListener("pointerleave", () => {
+    stripPointer = undefined;
+    leaveHover();
+  });
+  new MutationObserver(() => {
+    if (!stripPointer || (!pendingHover && (mode !== "hover" || panel.dataset.view === "inbox"))) return;
+    requestHover(stripPointer, inbox.matches(":hover"));
+  }).observe(strip, { attributes: true, attributeFilter: ["data-activity"] });
   panel.addEventListener("pointerenter", cancelLeave);
   panel.addEventListener("pointerleave", leaveHover);
   panel.addEventListener("lostpointercapture", e => {
     if ((e.target as Element).matches(".player-time input") && !root.matches(":hover")) leaveHover();
   });
-  strip.addEventListener("pointerdown", () => window.clearTimeout(hoverTimer));
-  strip.addEventListener("contextmenu", pinPanel);
-  function pinPanel() {
-    cancelLeave();
-    transientApps = false;
-  }
-  panel.addEventListener("pointerdown", pinPanel);
-  panel.addEventListener("contextmenu", pinPanel);
-  panel.addEventListener("focusin", pinPanel);
+  strip.addEventListener("pointerdown", e => {
+    if (e.button === 0) clearPendingHover();
+  });
+  panel.addEventListener("pointerdown", cancelLeave);
+  panel.addEventListener("contextmenu", cancelLeave);
+  panel.addEventListener("focusin", cancelLeave);
   let group: Notice | undefined;
   let appScroll = { pins: 0, notices: 0 };
+  function readAppScroll() {
+    return {
+      pins: panel.querySelector<HTMLElement>(".app-grid")?.scrollTop ?? 0,
+      notices: panel.querySelector<HTMLElement>(".recent-list")?.scrollTop ?? 0,
+    };
+  }
   let timer = 0;
-  let stopQuietWatch: (() => void) | undefined;
   let opening: string | undefined;
   let pressing = false;
   const retraction = installRetraction(root, refit, () => pressing || mode !== "closed");
@@ -264,7 +275,7 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
   function updateUnread() {
     root.classList.toggle("has-unread", unread.size > 0);
     strip.dataset.unread = unread.size > 99 ? "99+" : String(unread.size);
-    if (compact() && unread.size) {
+    if (config?.desktop && unread.size) {
       countLabel.textContent = strip.dataset.unread;
       inbox.setAttribute("aria-label", "打开通知中心，" + unread.size + " 条未读");
       if (!inbox.isConnected) metrics.append(inbox);
@@ -275,8 +286,7 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     updateUnread();
   }
   function bannerCount(n: Notice) {
-    const notices = compact() ? [...unread] : history.items;
-    return notices.filter(item => sameSource(item, n)).length;
+    return [...unread].filter(item => sameSource(item, n)).length;
   }
   let feed: Feed = "all";
   let undoTimer = 0;
@@ -363,7 +373,6 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
   }
 
   const dismiss = () => iconButton("island-dismiss", "收起", "close", close);
-  const closeTrends = dismiss();
 
   let writing = false;
   async function savePreference(patch: Partial<OverlayConfig>, control: HTMLButtonElement) {
@@ -375,7 +384,6 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     } catch {
       if (control.isConnected) {
         if (mode === "apps") {
-          if (control.closest(".quiet-picker")) renderApps();
           feedback("设置保存失败，请重试");
         }
         else actionError(control, "保存失败，请重试");
@@ -417,8 +425,28 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     void iconQuery.then(data => paint(data.find(app => app.id === id))).catch(() => {});
   }
 
+  function openNotice(n: Notice, source?: Notice, focus?: Notice) {
+    if (n.kind !== "coding" || !config?.codingNotifications) {
+      showHistory(source, "all", focus);
+      return;
+    }
+    unread.delete(n);
+    updateUnread();
+    const category = mode === "history" ? feed : "all";
+    const previous = mode === "history" ? group : source;
+    const offset = mode === "history"
+      ? [...panel.querySelectorAll(".detailed")].find(item => historyRows.get(item) === n)
+          ?.querySelector(".notice-copy")?.scrollTop
+      : undefined;
+    tools.showCoding(n.session, () => {
+      showHistory(previous, category, n, true);
+      const copy = panel.querySelector(".detailed .notice-copy");
+      if (copy && offset) copy.scrollTop = offset;
+    });
+  }
+
   function inboxEntry(n: Notice) {
-    const entry = button("inbox-entry", "", () => showHistory(undefined, "all", n));
+    const entry = button("inbox-entry", "", () => openNotice(n, undefined, n));
     entry.append(row(n));
     return entry;
   }
@@ -433,8 +461,8 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
       markRead();
       collapse();
     });
-    read.prepend(symbol("check"));
-    head.append(element("strong", "", "未读消息"), element("span", "inbox-total", String(unread.size)), read);
+    read.prepend(symbol("checks"));
+    head.append(symbol("bell"), element("strong", "", "未读消息"), element("span", "inbox-total", String(unread.size)), read);
     const items=history.items.filter(n=>unread.has(n));
     const groups=new Map<string,Notice[]>();
     for(const item of items) {
@@ -444,18 +472,31 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     }
     const entries=enabled(config,"groups")?[...groups.values()].map(group=>{
       const wrap=element("section","inbox-group");
-      const head=button("inbox-entry","",()=>{
+      wrap.dataset.depth = String(Math.min(3,group.length));
+      const direct = group.length === 1 && group[0].kind === "coding";
+      const toggle = button("inbox-entry", "", () => {
+        if (direct) return openNotice(group[0]);
         const expanded=wrap.classList.toggle("open");
-        head.ariaExpanded=String(expanded);
+        toggle.ariaExpanded=String(expanded);
         if(expanded)wrap.append(...group.map(inboxEntry));
         else wrap.querySelectorAll(".inbox-entry:not(:first-child)").forEach(n=>n.remove());
         refit();
       });
-      head.ariaExpanded="false";
-      head.append(row(group[0],group.length));
-      wrap.append(head,button("inbox-read","本组已读",()=>{
-        group.forEach(item=>unread.delete(item));updateUnread();renderInbox();refit();
-      }));
+      if (!direct) toggle.ariaExpanded = "false";
+      const preview = row(group[0], group.length);
+      const meta = preview.querySelector(".notice-meta")!;
+      if (!direct) meta.querySelector("time")!.before(symbol("down"));
+      toggle.append(preview);
+      const markGroup = button("inbox-read", "", () => {
+        group.forEach(item => unread.delete(item));
+        updateUnread();
+        renderInbox();
+        refit();
+      });
+      markGroup.title = "将本组标为已读";
+      markGroup.setAttribute("aria-label", "将来自“" + group[0].source + "”的消息标为已读");
+      markGroup.append(symbol("check"));
+      wrap.append(toggle, markGroup);
       return wrap;
     }):items.slice(0,3).map(inboxEntry);
     const all = button("inbox-all", "查看全部通知", () => showHistory());
@@ -554,19 +595,23 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     time.dateTime = new Date(n.at).toISOString();
     meta.append(element("span", "", n.source));
     node.dataset.priority=String(priority(n,config));
-    const compactBanner = compact() && mode === "notice" && n.kind !== "local";
+    const compactBanner = mode === "notice" && n.kind !== "local";
     if (compactBanner) meta.append(element("span", "notice-count", count + " 条未读"));
     else if (count > 1) meta.append(element("span", "notice-count", count + " 条"));
     meta.append(time);
     copy.append(meta);
     node.append(badge, copy);
     const codex = codexCompletion(n);
-    const hidden = suppressed(n) || config?.privatePreviews && (n.kind === "windows" || n.kind==="local" || codex || n.reminder) && mode !== "history";
+    const hidden = config?.privatePreviews && (n.kind === "windows" || n.kind==="local" || codex || n.reminder) && mode !== "history";
     if (compactBanner && !n.reminder && (!codex || hidden) && (n.kind!=="coding" || priority(n,config)<2)) return node;
     if (codex && !hidden) {
       const excerpt = n.paired ? n.body : replyExcerpt(n.body);
       if (n.paired && mode === "history") copy.append(element("strong", "", n.title));
-      if (excerpt) copy.append(element("strong", "reply-excerpt", excerpt));
+      // Flatten Markdown lists in the two-line inbox preview only.
+      const preview = panel.dataset.view === "inbox"
+        ? excerpt.replace(/\n\s*[-*+]\s+/g, " ").replace(/^[-*+]\s+/, "")
+        : excerpt;
+      if (preview) copy.append(element("strong", "reply-excerpt", preview));
       else copy.append(element("strong", "", n.title), element("small", "", "未提供回复正文"));
       return node;
     }
@@ -577,7 +622,17 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     return node;
   }
 
+  function stack(surface: HTMLElement, count: number) {
+    const depth = enabled(config,"groups") ? Math.min(2, Math.max(0,count - 1)) : 0;
+    if (surface.querySelectorAll(".notice-sheet").length === depth) return;
+    surface.querySelectorAll(".notice-sheet").forEach(sheet => sheet.remove());
+    surface.classList.toggle("stacked", depth > 0);
+    if (depth) surface.prepend(element("div","notice-sheet"));
+    if (depth === 2) surface.prepend(element("div","notice-sheet deep"));
+  }
+
   function display(n: Notice) {
+    const replacing = mode === "notice";
     window.clearTimeout(timer);
     mode = "notice";
     current = n;
@@ -586,18 +641,15 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     const count = bannerCount(n);
     const card = row(n, count);
     const open = button("notice-open", "", () =>
-      showHistory(bannerCount(n) > 1 ? n : undefined, "all", codexCompletion(n) ? n : undefined));
+      openNotice(n, bannerCount(n) > 1 ? n : undefined, codexCompletion(n) ? n : undefined));
     open.append(card);
     // A new surface restarts the entrance even for consecutive notices of the same kind.
     const surface = element("div", "notice-surface");
     surface.dataset.kind = n.kind;
     const duration = noticeDuration(n, config);
     surface.style.setProperty("--notice-duration", duration + "ms");
-    if (count > 1 && enabled(config,"groups")) {
-      surface.classList.add("stacked");
-      if (count > 2) surface.append(element("div", "notice-sheet deep"));
-      surface.append(element("div", "notice-sheet"));
-    }
+    surface.toggleAttribute("data-replacing", replacing);
+    stack(surface,count);
     surface.append(open, dismiss());
     panel.replaceChildren(surface);
     refit();
@@ -652,23 +704,35 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
       clearHistory(entry => entry === n, item);
     });
     const copy = item.querySelector<HTMLElement>(".notice-copy")!;
-    const details = button("notice-details", "", () => {
+    const meta = copy.querySelector<HTMLElement>(".notice-meta")!;
+    const coding = n.kind === "coding" && config?.codingNotifications;
+    const details = button("notice-details island-control", "", toggle);
+    details.title = details.ariaLabel = "消息详情";
+    details.setAttribute("aria-expanded", "false");
+    details.append(symbol("down"));
+    function toggle() {
       const expanded = item.classList.toggle("detailed");
       details.setAttribute("aria-expanded", String(expanded));
       refit();
-      if (expanded) item.scrollIntoView({ block: "nearest" });
+      if (expanded) item.scrollIntoView({ block: "start" });
+    }
+    const primary = button("notice-primary", "", coding ? () => openNotice(n) : toggle);
+    primary.title = coding ? "查看编程任务" : "消息详情";
+    primary.append(item.querySelector(".notice-mark")!, meta);
+    item.append(primary,details,remove,copy);
+    autoHideScrollbar(copy);
+    item.addEventListener("click", event => {
+      if ((event.target as Element).closest("button,select,input,.notice-actions")) return;
+      if (item.classList.contains("detailed") && copy.contains(event.target as Node) &&
+          (!coding || event.detail > 1 || !window.getSelection()?.isCollapsed)) return;
+      primary.click();
     });
-    details.setAttribute("aria-expanded", "false");
-    details.append(copy);
     const content = element("div", "notice-content");
-    content.append(details);
     if (n.kind !== "preview" && n.kind !== "local") {
       const actions = element("div", "notice-actions");
       const pin = noticePin(n, config?.trayPins ?? []);
-      if (n.kind === "coding" && ["Codex","Claude Code","Gemini CLI","Antigravity"].includes(n.source)) {
-        const jump = button("notice-launch", n.session ? "查看会话" : "打开工具", () =>
-          void openCoding(jump,n.source,n.session,collapse,refit));
-        actions.append(jump);
+      if (coding) {
+        actions.append(button("notice-launch", "查看会话", () => openNotice(n)));
       } else if (pin && enabled(config,"launch")) {
         const launch = button("notice-launch", "打开应用", async () => {
           if (opening || !config?.trayPins.includes(pin)) return;
@@ -739,7 +803,7 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
       },refit),result);
       content.append(actions);
     }
-    item.append(content, remove);
+    item.append(content);
     return item;
   }
 
@@ -817,12 +881,14 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
   function refreshHistory() {
     const list = panel.querySelector<HTMLElement>(".recent-list")!;
     const offset = list.scrollTop;
-    const expanded = new Set([...list.querySelectorAll(".detailed")].map(node => historyRows.get(node)));
+    const expanded = new Map([...list.querySelectorAll(".detailed")].map(node =>
+      [historyRows.get(node), node.querySelector(".notice-copy")!.scrollTop]));
     showHistory(group, feed, undefined, true);
     const updated = panel.querySelector<HTMLElement>(".recent-list")!;
     for (const node of updated.children) {
       if (!expanded.has(historyRows.get(node))) continue;
       node.classList.add("detailed");
+      node.querySelector(".notice-copy")!.scrollTop = expanded.get(historyRows.get(node)) ?? 0;
       node.querySelector(".notice-details")?.setAttribute("aria-expanded", "true");
     }
     updated.scrollTop = offset;
@@ -834,16 +900,12 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     cancelHover();
     // Switching from a group to all notifications stays in the same view.
     if (mode === "apps") {
-      appScroll = {
-        pins: panel.querySelector<HTMLElement>(".app-grid")?.scrollTop ?? 0,
-        notices: panel.querySelector<HTMLElement>(".recent-list")?.scrollTop ?? 0,
-      };
+      appScroll = readAppScroll();
     } else if (mode !== "history") {
       appScroll = { pins: 0, notices: 0 };
     }
     window.clearTimeout(timer);
     stopTray();
-    pinPanel();
     mode = "history";
     if(!preserveUnread && enabled(config,"groups") && (source||focus)){
       for(const item of unread) if(focus?item===focus:source && sameSource(item,source)) unread.delete(item);
@@ -970,7 +1032,15 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
   function bounce(node:HTMLElement,id:string) {
     if(!enabled(config,"bounce")||matchMedia("(prefers-reduced-motion:reduce)").matches||Date.now()-(jumps.get(id)??0)<5000)return;
     jumps.set(id,Date.now());
-    node.querySelector(".pin-art")?.animate([{translate:"0 0"},{translate:"0 -5px"},{translate:"0 0"},{translate:"0 -2px"},{translate:"0 0"}],{duration:510,easing:"ease-out"});
+    const art = node.querySelector<HTMLElement>(".pin-art");
+    if (!art || node.matches(":hover,:active")) return;
+    const lift = Math.min(6, art.getBoundingClientRect().top - node.parentElement!.getBoundingClientRect().top);
+    if (lift < 1) return;
+    art.animate([0,1,0,.43,0,.13,0].map((height,i) => ({
+      translate: "0 " + -lift * height + "px",
+      offset: [0,.245,.48,.65,.81,.91,1][i],
+      easing: i % 2 ? "ease-in" : "ease-out",
+    })), 600);
   }
   function updatePin(node: HTMLElement, app: IslandApp, state?: TrayState) {
     const count = state?.unread;
@@ -1053,45 +1123,10 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
 
   function recentItem(n: Notice) {
     const item = row(n);
-    const open = button("recent-open", "", () => showHistory(n, "all", codexCompletion(n) ? n : undefined));
+    const open = button("recent-open", "", () => openNotice(n, n, codexCompletion(n) ? n : undefined));
     open.append(...item.childNodes);
     item.append(open);
     return item;
-  }
-
-  function updateMoon() {
-    const moon = panel.querySelector<HTMLButtonElement>(".island-quiet");
-    if (!moon || !config) return;
-    const quiet = isQuiet(config);
-    const state = !quiet ? "开启勿扰" : config.quietIsland ? "关闭勿扰"
-      : "关闭勿扰（" + quietEnd(config.quietUntil) + " 自动恢复）";
-    moon.title = state + " · 右键选择时长";
-    moon.setAttribute("aria-pressed", String(quiet));
-    moon.setAttribute("aria-description", moon.title);
-  }
-
-  function quietPicker(heading: HTMLElement) {
-    const picker = element("div", "quiet-picker");
-    picker.setAttribute("role", "group");
-    picker.setAttribute("aria-label", "勿扰时长");
-    const restore = () => {
-      picker.replaceWith(heading);
-      updateMoon();
-    };
-    picker.append(iconButton("quiet-back", "返回应用", "back", restore));
-    for (const {minutes, label} of quietOptions) {
-      const choice = button("quiet-choice", label.replace(" ", ""), () => {
-        void savePreference(timedQuiet(minutes), choice);
-      });
-      choice.title = "勿扰 " + label;
-      picker.append(choice);
-    }
-    picker.addEventListener("contextmenu", e => {
-      e.stopPropagation();
-      e.preventDefault();
-      restore();
-    });
-    heading.replaceWith(picker);
   }
 
   function pinGrid(pins: string[]) {
@@ -1119,21 +1154,24 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
       collapse();
       void invoke("show_config_window");
     });
-    const moon = iconButton("island-quiet", "灵动岛勿扰", "moon", () => {
-      if (config) void savePreference({ quietIsland: !isQuiet(config), quietUntil: 0 }, moon);
-    });
-    moon.addEventListener("contextmenu", e => {
-      e.stopPropagation();
-      e.preventDefault();
-      quietPicker(heading);
-    });
-    heading.append(element("strong", "", "应用"), moon, manage, dismiss());
+    heading.append(element("strong", "", "概览"), manage, dismiss());
     const result = panel.querySelector(".drop-result");
     const card = element("div", "app-card");
-    card.append(heading);
+    // Keep all entry points above the fold even with music and recent notices.
+    card.append(heading, tools.nav());
     panel.replaceChildren(card);
-    updateMoon();
     if (result) panel.prepend(result);
+    // Keep the live sections when a click pins the preview. A split-strip
+    // hover only filters the transient preview, never the pinned dashboard.
+    const visible = overviewSections(config?.overviewSections);
+    if (visible.includes("coding")) {
+      summary.refresh();
+      card.append(summary.card);
+    }
+    if (visible.includes("metrics")) {
+      trends.paint();
+      card.append(trends.card);
+    }
     const pins = config?.trayPins ?? [];
     if (pins.length === 0) {
       const empty = element("div", "island-empty");
@@ -1142,7 +1180,7 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     } else {
       card.append(pinGrid(pins), element("div", "return-hint", "拖动排序或拖回托盘"));
     }
-    card.append(tools.musicPreview(), tools.nav(),system.box,later.box);
+    card.append(tools.musicPreview(),system.box,later.box);
     if (history.items.length) {
       const header = element("header", "recent-heading");
       const center = button("open-history", "最近通知 ›", () => showHistory());
@@ -1180,6 +1218,7 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     document.body.classList.add("expanded");
     panel.dataset.view = mode;
     renderApps();
+    watchOverview();
     const pins = config?.trayPins;
     if (pins?.length) loadTray(pins);
   }
@@ -1206,9 +1245,6 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     });
   }
 
-  function suppressed(n:Notice) {
-    return sceneSuppresses(config, smartQuiet, n);
-  }
   function allowed(n: Notice) {
     return !!config?.desktop && (n.kind === "preview" || n.kind === "local" || (n.kind === "coding" ? config.codingNotifications : config.windowsNotifications));
   }
@@ -1219,6 +1255,8 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
 
   await listen<boolean>("island:tray-hover", ({payload}) => {
     root.classList.toggle("tray-hover", !!config?.desktop && payload);
+    if (payload) cancelLeave();
+    else if (!root.matches(":hover")) leaveHover();
   });
   // The native input hook confirms the release was inside Explorer's tray.
   // Hit-test the original press in CSS pixels, not the final pointer position.
@@ -1298,10 +1336,9 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     // Native release can open the panel before Chromium dispatches this click.
     if ((pressedOpenStrip?.inbox && strip.contains(e.target as Node)) ||
         (e.detail === 0 && inbox.contains(e.target as Node))) {
-      if (compact() && unread.size) showHistory();
+      if (config?.desktop && unread.size) showHistory();
     } else if (pressedOpenStrip && mode !== "closed" && (e.target as Element).closest(".ov-strip")) {
       if (mode === "hover") showApps();
-      else if (transientApps) pinPanel();
       else close();
     } else if (secondary && config?.desktop && mode === "closed" && strip.contains(e.target as Node)) {
       showApps();
@@ -1389,7 +1426,7 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
       return;
     }
     const appId=noticePin(n,config?.trayPins??[]);
-    if(appId && cfg && !suppressed(n) && showBanner(n,cfg))
+    if(appId && cfg && showBanner(n,cfg))
       for(const pin of panel.querySelectorAll<HTMLElement>(".app-pin"))if(pin.dataset.pin===appId)bounce(pin,appId);
     const hadUndo = history.canUndo;
     const evicted = history.push(n);
@@ -1432,20 +1469,20 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
       refit();
       return;
     }
-    if (!config || !showBanner(n, config) || suppressed(n)) return;
+    if (!config || !showBanner(n, config)) return;
     unread.add(n);
     updateUnread();
     if (mode === "tools") {
-      if (compact()) refit();
+      refit();
       return;
     }
-    if (mode === "hover" && (isOverview() || (compact() && !pressing))) {
+    if (mode === "hover" && (isOverview() || !pressing)) {
       updateHoverNotice(n);
       refit();
       return;
     }
     if (mode === "hover") collapse();
-    window.clearTimeout(hoverTimer);
+    clearPendingHover();
     // Keep one pending banner per source. An active burst stacks in place
     // without resetting the deadline for other apps waiting their turn.
     if(current && priority(n,config)>priority(current,config) && !panel.querySelector(".notice-surface.reading")){
@@ -1465,12 +1502,12 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     const previous = config;
     config = cfg;
     root.toggleAttribute("data-dots",enabled(cfg,"dots"));
-    root.toggleAttribute("data-glass",enabled(cfg,"glass"));
     root.dataset.theme=cfg.islandOptions?.theme??"auto";
     root.dataset.dynamic=enabled(cfg,"dynamic")?"on":"off";
     root.toggleAttribute("data-spin",enabled(cfg,"spin"));
     root.toggleAttribute("data-vinyl",enabled(cfg,"vinyl"));
     activity.configure(cfg);
+    if (previous?.privatePreviews !== cfg.privatePreviews) summary.refresh();
     system.configure(cfg);
     later.configure(cfg.desktop && enabled(cfg,"snooze"));
     clearPreview();
@@ -1478,20 +1515,16 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     if (isOverview() && previous?.overviewSections?.join() !== cfg.overviewSections?.join()) collapse();
     tools.configure();
     retraction.configure(!!(cfg.desktop && cfg.autoRetract));
-    const changed = islandStyle(previous) !== islandStyle(cfg) || previous?.anchor?.edge !== cfg.anchor?.edge;
-    trends.setCompact(compact(), closeTrends);
-    if (transientApps && (!cfg.hoverApps || changed)) collapse();
-    if (!hoverEnabled() || changed) cancelHover();
-    if (!hoverEnabled()) trends.clear();
-    if (mode === "hover" && (changed || !hoverEnabled() || (panel.dataset.view === "trends" && !cfg.hoverTrends))) collapse();
-    stopQuietWatch?.();
-    stopQuietWatch = cfg.desktop ? watchQuietEnd(cfg.quietUntil, updateMoon) : undefined;
+    const changed = previous?.anchor?.edge !== cfg.anchor?.edge;
+    if (!config?.desktop || changed) cancelHover();
+    if (!cfg.desktop) trends.clear();
+    if (mode === "hover" && (changed || !cfg.desktop)) collapse();
     for (const id of jumps.keys()) if (!cfg.trayPins?.includes(id)) jumps.delete(id);
     for (const id of snapshots.keys()) if (!cfg.trayPins?.includes(id)) snapshots.delete(id);
     for (const id of states.keys()) if (!cfg.trayPins?.includes(id)) states.delete(id);
     history.retain(allowed);
     if (!history.canUndo) window.clearTimeout(undoTimer);
-    queue = queue.filter(n => allowed(n) && showBanner(n, cfg) && !suppressed(n)).sort((a,b)=>priority(b,cfg)-priority(a,cfg));
+    queue = queue.filter(n => allowed(n) && showBanner(n, cfg)).sort((a,b)=>priority(b,cfg)-priority(a,cfg));
     for (const n of unread) if (!history.items.includes(n) || !showBanner(n, cfg)) unread.delete(n);
     updateUnread();
     if (!cfg.desktop) {
@@ -1499,7 +1532,7 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
       pressedOpenStrip = undefined;
       root.classList.remove("tray-hover");
     }
-    if (!cfg.desktop || (current && (!allowed(current) || !showBanner(current, cfg) || suppressed(current)))) {
+    if (!cfg.desktop || (current && (!allowed(current) || !showBanner(current, cfg)))) {
       if (mode !== "closed") collapse();
       drain();
     } else if (mode === "hover") {
@@ -1508,14 +1541,8 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
       refit();
     } else if (mode === "apps") {
       if (previous?.anchor?.edge === cfg.anchor?.edge) {
-        appScroll = {
-          pins: panel.querySelector<HTMLElement>(".app-grid")?.scrollTop ?? 0,
-          notices: panel.querySelector<HTMLElement>(".recent-list")?.scrollTop ?? 0,
-        };
-        const wasTransient = transientApps;
+        appScroll = readAppScroll();
         backToApps();
-        transientApps = wasTransient;
-        if (wasTransient && !root.matches(":hover")) leaveHover();
       } else showApps();
     } else if (mode === "history") {
       if (history.items.length) refreshHistory();
@@ -1528,9 +1555,12 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
   // Update content without restarting the entrance or the dismissal timer.
   function refreshBanner(n: Notice) {
     const surface = panel.querySelector<HTMLElement>(".notice-surface");
-    if (surface) surface.dataset.kind = n.kind;
+    if (surface) {
+      surface.dataset.kind = n.kind;
+      stack(surface,bannerCount(n));
+    }
     panel.querySelector(".notice-open")?.replaceChildren(row(n, bannerCount(n)));
     refit();
   }
-  return { configure, notify, sample(reading: Reading) { if (hoverEnabled()) trends.push(reading); } };
+  return { configure, notify, sample(reading: Reading) { if (config?.desktop) trends.push(reading); } };
 }

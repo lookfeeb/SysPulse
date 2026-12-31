@@ -1,0 +1,66 @@
+/* The HWND is clipped to two rectangles. Paint only inside each rounded
+   surface so transparent corners, gaps and the top notch stay transparent. */
+body.island.expanded #root[data-tone] .island-panel[data-view] {
+  --divider: 1px solid color-mix(in srgb,var(--muted) 15%,transparent);
+  --rim: #ffffff37;
+  --shade: #02091a33;
+  --ink-soft: color-mix(in srgb,var(--ink) 76%,var(--surface));
+  font-family: "Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI",sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+body.island.expanded #root[data-tone=light] .island-panel[data-view] {
+  --rim: #ffffffed;
+  --shade: #26457422;
+}
+body.island.expanded #root[data-glass][data-tone] .island-panel[data-view] {
+  --edge: inset 0 1px 1px var(--rim), inset 0 0 0 1px var(--shade), inset 0 -4px 12px #0f203009;
+  --frost: radial-gradient(ellipse at 10% 0%,#ffffff16,transparent 58%),
+    linear-gradient(145deg,color-mix(in srgb,var(--system-accent,#679ade) 8%,transparent),transparent 64%,#8bb9ed0d);
+  --glass: var(--frost), var(--surface);
+}
+body.island.expanded #root[data-glass][data-tone] .island-panel:is([data-view=overview],[data-view=tools],[data-view=inbox]),
+body.island.expanded #root[data-glass][data-tone] .notice-surface {
+  background: var(--frost),color-mix(in srgb,var(--surface) 86%,transparent);
+  box-shadow: var(--edge);
+  backdrop-filter: blur(24px) saturate(145%);
+}
+#root[data-glass] .island-panel[data-view=tools] > .tools-card {background:transparent;box-shadow:none}
+/* Dense task tables need an opaque surface even over white editor windows. */
+body.island.expanded #root[data-tone] .island-panel[data-view=tools]:has(.coding-tabs) {
+  background:var(--glass);
+  backdrop-filter:none;
+}
+body.island.compact.vertical #root:not([data-glass],.retracted) .ov-strip {
+  background: #eaf1fc;
+}
+body.island.compact.vertical #root[data-tone=dark]:not([data-glass],.retracted) .ov-strip {
+  background: #151923;
+}
+#root[data-glass] .island-panel:is([data-view=overview],[data-view=tools],[data-view=inbox])::after,
+#root[data-glass] .notice-surface::after,
+#root[data-glass] [data-view=apps] > .app-card::after {
+  content:""; position:absolute; inset:0; pointer-events:none; border-radius:inherit;
+  padding:1px;
+  background:radial-gradient(135px 100px at var(--glint-x,24%) var(--glint-y,0%),var(--rim),transparent);
+  mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);
+  mask-composite:exclude;
+}
+#root[data-glass] [data-view=apps] > .app-card {position:relative}
+@supports (corner-shape:superellipse(1.45)) {
+  body.island :is(.island-panel,.app-card,.notice-surface,
+    .notice-open,.task-summary,.mini-player,.pin-art,.dock-peek,.inbox-group) {corner-shape:superellipse(1.45)}
+  body.island :is(.island-panel,.app-card,.notice-surface)::after {corner-shape:inherit}
+}
+/* Keep the strip on Chromium's antialiased round-rect path. Mask only
+   descendants, without painting an opaque rectangle around the corners. */
+body.island #root .ov-strip {
+  overflow:clip;
+  isolation:isolate;
+}
+body.island #root .ov-strip .volume-feedback { corner-shape:inherit; }
+@media (prefers-reduced-transparency:reduce), (forced-colors:active) {
+  body.island.expanded #root[data-glass][data-tone] .island-panel:is([data-view=overview],[data-view=tools],[data-view=inbox]),
+  body.island.expanded #root[data-glass][data-tone] .notice-surface {
+    backdrop-filter:none; background:var(--surface);
+  }
+}

@@ -11,12 +11,16 @@ export function installDockPreview(panel: HTMLElement, allowed: () => boolean, c
   let timer = 0;
   let pending = Promise.resolve();
   let requested = false;
+  let generation = 0;
   // Serialize registration and disposal even if the pointer changes pins mid-lookup.
   function clear() {
     clearTimeout(leave);
     window.clearTimeout(timer);
+    generation++;
     target = undefined;
     card.remove();
+    image.replaceChildren();
+    label.replaceChildren();
     if (!requested) return;
     requested = false;
     pending = pending.then(async () => {
@@ -25,32 +29,43 @@ export function installDockPreview(panel: HTMLElement, allowed: () => boolean, c
   }
   function show(pin: HTMLElement,page=0) {
     if (!pin.isConnected || !panel.contains(pin)) return clear();
+    const session = ++generation;
     const rect = pin.getBoundingClientRect();
     const area = panel.getBoundingClientRect();
     const above = rect.top - area.top;
     const below = area.bottom - rect.bottom;
     const up = above >= below;
-    const available = Math.max(above,below) - 16;
-    if (available < 24) return;
-    const height = allowed() && available >= 60 ? Math.min(96, available-26) : 0;
-    card.style.width=(height?area.width-12:146)+"px";
+    // 9px for the enlarged artwork and another 6px for the dot below.
+    const gap = up ? 12 : 18;
+    const available = Math.max(above,below) - gap - 5;
+    if (available < 24) return clear();
+    const height = allowed() && available >= 60 ? Math.min(96, available-29) : 0;
+    card.classList.toggle("label-only", !height);
+    card.dataset.side = up ? "above" : "below";
+    card.style.width = height ? area.width-12+"px" : "max-content";
     image.replaceChildren();
     image.style.height = height + "px";
     image.hidden = !height;
     label.textContent = pin.ariaLabel;
     card.style.left = height ? "50%" : Math.min(area.width - 80,Math.max(80,rect.left - area.left + rect.width/2)) + "px";
-    card.style.top = up ? "auto" : (rect.bottom - area.top + 6) + "px";
-    card.style.bottom = up ? (area.bottom - rect.top + 6) + "px" : "auto";
+    card.style.top = up ? "auto" : (rect.bottom - area.top + gap) + "px";
+    card.style.bottom = up ? (area.bottom - rect.top + gap) + "px" : "auto";
     panel.append(card);
     if (!height) return;
     requested = true;
     pending = pending.then(async () => {
-      if (target !== pin || !allowed() || !pin.isConnected) return;
+      if (generation !== session || target !== pin || !allowed() || !pin.isConnected) return;
       const r = image.getBoundingClientRect();
       const bounds = [r.left,r.top,r.right,r.bottom].map(x => Math.round(x*devicePixelRatio));
       const list = await invoke<[number,string,boolean][]>("island_dock_preview", {id:pin.dataset.pin,bounds,page}).catch(()=>[]);
-      if(target!==pin || !allowed())return;
-      if(!Array.isArray(list)||!list.length){image.hidden=true;return;}
+      if(generation !== session || target!==pin || !allowed())return;
+      if (page && Array.isArray(list) && list.length && page * 3 >= list.length) return show(pin);
+      if(!Array.isArray(list)||!list.length){
+        image.hidden=true;
+        card.classList.add("label-only");
+        card.style.width="max-content";
+        return;
+      }
       label.textContent="";
       for(const [activate,title,live] of list.slice(page*3,page*3+3)){
         const button=el("button");
@@ -61,6 +76,7 @@ export function installDockPreview(panel: HTMLElement, allowed: () => boolean, c
           if(!allowed()||button.disabled)return;
           button.disabled=true;
           const opened=await invoke<unknown[]>("island_dock_preview",{id:pin.dataset.pin,bounds:null,activate}).catch(()=>[]);
+          if (generation !== session || target !== pin) return;
           if(opened.length) {clear();close();}
           else {button.disabled=false;button.textContent="无法激活";}
         };
@@ -77,13 +93,17 @@ export function installDockPreview(panel: HTMLElement, allowed: () => boolean, c
   }
   let leave=0;
   card.onpointerenter=()=>clearTimeout(leave);
-  card.onpointerleave=e=>{if(!target?.contains(e.relatedTarget as Node))clear();};
+  card.onpointerleave=e=>{
+    if (!(e.relatedTarget instanceof Node)) clear();
+    else if (!target?.contains(e.relatedTarget)) leave=window.setTimeout(clear,220);
+  };
   panel.addEventListener("pointerover", e => {
     const pin = (e.target as Element).closest<HTMLElement>(".app-pin");
-    if (e.buttons || e.pointerType === "touch" || !pin || pin === target) return;
+    if (e.buttons || e.pointerType === "touch" || !pin) return;
+    if (pin === target) return clearTimeout(leave);
     clear();
     target = pin;
-    timer = window.setTimeout(() => show(pin),420);
+    timer = window.setTimeout(() => show(pin),allowed() ? 420 : 270);
   });
   panel.addEventListener("pointerout", e => {
     if (!target || card.contains(e.target as Node) || (e.relatedTarget instanceof Node && (target.contains(e.relatedTarget)||card.contains(e.relatedTarget)))) return;

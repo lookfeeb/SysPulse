@@ -21,7 +21,7 @@ export function reminderPicker(save:(minutes:number)=>void,refit:()=>void) {
 export function reminders(fire:(n:Notice)=>void,refit:()=>void,primary:boolean){
   const box=el("div","reminders");
   let cache:ReturnType<typeof storage>|undefined;
-  let timer=0,active=false,version=0;
+  let timer=0,active=false,version=0, suspended=false;
   const channel=new BroadcastChannel(dbName);
   const get=()=>cache??=storage();
   const error=()=>{void cache?.then(c=>c.db.close()).catch(()=>{});cache=undefined;box.textContent="稍后提醒存储不可用";if(box.isConnected)refit();};
@@ -30,7 +30,7 @@ export function reminders(fire:(n:Notice)=>void,refit:()=>void,primary:boolean){
     const tx=db.transaction("queue","readwrite");
     const store=tx.objectStore("queue");
     const old:Stored|undefined=await request(store.get(id));
-    if(expected!==old?.at) return false;
+    if(!active || suspended || expected!==old?.at) return false;
     if(value)store.put(value);else store.delete(id);
     await new Promise<void>((resolve,reject)=>{tx.oncomplete=()=>resolve();tx.onabort=()=>reject(tx.error);});
     channel.postMessage("changed");
@@ -51,7 +51,9 @@ export function reminders(fire:(n:Notice)=>void,refit:()=>void,primary:boolean){
   }
   async function load(seq:number) {
     const {key,db}=await get();
+    if(seq!==version)return;
     const items:Stored[]=await request(db.transaction("queue").objectStore("queue").getAll());
+    if(seq!==version)return;
     const fragment=document.createDocumentFragment();
     let next=Infinity;
     for(const item of items.sort((a,b)=>a.at-b.at)){
@@ -63,7 +65,8 @@ export function reminders(fire:(n:Notice)=>void,refit:()=>void,primary:boolean){
       }catch{notice={kind:"local",title:"原消息不可用",source:"稍后提醒",at,body:""};}
       if(seq!==version)return;
       if(at<=Date.now() && primary){
-        if(await change(id,at))fire(notice);
+        if(await change(id,at) && active && !suspended)fire(notice);
+        if(seq!==version)return;
         continue;
       }
       next=Math.min(next,at);
@@ -79,12 +82,19 @@ export function reminders(fire:(n:Notice)=>void,refit:()=>void,primary:boolean){
   }
   function sync(){
     clearTimeout(timer);version++;
-    if(active)void load(version).catch(error);
+    const seq=version;
+    if(active && !suspended)void load(seq).catch(()=>{if(seq===version)error();});
     else box.replaceChildren();
   }
   channel.onmessage=sync;
-  window.addEventListener("pageshow",sync);
+  window.addEventListener("pageshow",()=>{suspended=false;sync();});
   document.addEventListener("visibilitychange",sync);
-  window.addEventListener("pagehide",()=>{active=false;sync();channel.close();void cache?.then(c=>c.db.close()).catch(()=>{});},{once:true});
+  window.addEventListener("pagehide",event=>{
+    suspended=true;
+    sync();
+    if(!event.persisted)channel.close();
+    void cache?.then(c=>c.db.close()).catch(()=>{});
+    cache=undefined;
+  });
   return {box,schedule,configure(on:boolean){if(active!==on){active=on;sync();}}};
 }

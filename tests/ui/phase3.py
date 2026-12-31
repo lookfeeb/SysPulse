@@ -24,7 +24,7 @@ with sync_playwright() as p:
             Date.now=()=>now()+shift;
             window.f=window.overlayFixture;
             await f.island(true,"top");
-            await f.preferences({islandStyle:"adaptive",islandOptions:{theme:"light"}});
+            await f.preferences({islandOptions:{theme:"light"}});
         }""",shift)
     def click(selector):
         page.locator(selector).first.evaluate("n=>n.click()")
@@ -44,6 +44,13 @@ with sync_playwright() as p:
     assert page.locator(".inbox-total").inner_text()=="3"
     assert page.locator(".inbox-group").count()==2
     group=".inbox-group:last-of-type "
+    assert page.locator(group+".inbox-read").get_attribute("aria-label") == "将来自“日历”的消息标为已读"
+    assert page.locator(group+".inbox-entry").evaluate("""entry=>{
+        const time=entry.querySelector("time").getBoundingClientRect();
+        const action=entry.nextElementSibling.getBoundingClientRect();
+        const text=entry.querySelector("strong").getBoundingClientRect();
+        return time.right < action.left && text.top >= action.bottom && text.right > action.left;
+    }""")
     click(group+".inbox-entry")
     assert page.locator(group+".inbox-entry").count()==3
     page.wait_for_timeout(380)
@@ -59,6 +66,11 @@ with sync_playwright() as p:
     page.get_by_text("已设置",exact=True).first.wait_for()
     boot()
     page.evaluate('()=>f.input("toggle")')
+    page.wait_for_selector(".reminders section")
+    page.evaluate("""()=>{
+        for(const type of ["pagehide","pageshow"])
+            window.dispatchEvent(new PageTransitionEvent(type,{persisted:true}));
+    }""")
     page.wait_for_selector(".reminders section")
     page.locator(".reminders select").select_option("custom")
     page.locator(".reminders input").fill("1")
@@ -85,17 +97,20 @@ with sync_playwright() as p:
         await f.notify("会话名称","windows","ChatGPT","系统通知内容");
     }""")
     click(".notice-open")
+    page.wait_for_selector('.tools-card [aria-label="返回通知中心"]')
+    click('.tools-card [aria-label="返回通知中心"]')
     page.locator(".detailed .reminder-picker select").select_option("5")
     page.get_by_text("已设置",exact=True).first.wait_for()
     boot(301000)
     page.wait_for_selector(".notice-open")
-    page.evaluate("""()=>f.preferences({privatePreviews:true,islandStyle:"classic"})""")
+    page.evaluate("""()=>f.preferences({privatePreviews:true})""")
     assert "只在详情展示的摘录" not in page.locator(".notice-open").inner_text()
     click(".island-dismiss")
     page.evaluate('()=>f.input("toggle")')
     page.wait_for_selector(".recent-open")
     assert "只在详情展示的摘录" not in page.locator(".recent-list").inner_text()
     click(".recent-open")
+    click('.tools-card [aria-label="返回通知中心"]')
     assert "只在详情展示的摘录" in page.locator(".recent-list").inner_text()
     assert "稍后提醒" in page.locator(".recent-list").inner_text()
     print("paired Codex reminder privacy OK",flush=True)
@@ -129,22 +144,23 @@ with sync_playwright() as p:
     assert not errors,errors
     boot()
     page.evaluate("""async()=>{
-        f.quiet=true;
-        await f.preferences({islandOptions:{smart:"1",exceptions:"邮件"}});
+        await f.preferences({islandStyle:"classic",quietIsland:true,quietUntil:4294967295,islandOptions:{smart:"1"}});
+        await f.notify("普通消息","windows","日历","正常提醒");
     }""")
-    page.wait_for_timeout(100)
-    page.evaluate("""()=>f.notify("受保护消息","windows","日历","私密提醒")""")
-    assert not page.locator(".notice-open").count()
-    page.evaluate("""()=>f.notify("例外消息","windows","邮件","可见")""")
     page.wait_for_selector(".notice-open")
-    click(".notice-open")
-    assert "私密提醒" not in page.locator(".recent-list").inner_text()
-    page.evaluate("""async()=>{await f.input("dismiss");await f.preferences({quietIsland:true});await f.notify("手动优先","windows","邮件")}""")
-    assert not page.locator(".notice-open").count()
-    page.evaluate("""async()=>{f.quiet=false;await f.preferences({quietIsland:false,islandOptions:{smart:"0"}});await f.notify("恢复测试","windows","日历")}""")
-    page.wait_for_selector(".notice-open")
+    # Compact Windows banners show the source and unread count. Check full previews in Recents.
+    assert "日历" in page.locator(".notice-open").inner_text()
+    assert "正常提醒" not in page.locator(".notice-open").inner_text()
+    click(".island-dismiss")
+    page.evaluate('()=>f.input("toggle")')
+    page.wait_for_selector(".island-manage")
+    assert "正常提醒" in page.locator(".recent-list").inner_text()
+    page.evaluate("""()=>f.preferences({privatePreviews:true})""")
+    assert "正常提醒" not in page.locator(".recent-list").inner_text()
+    assert "收到新通知" in page.locator(".recent-list").inner_text()
+    assert not page.locator(".island-quiet").count()
     assert not errors,errors
-    print("smart privacy, exception, manual quiet and recovery OK",flush=True)
+    print("legacy preferences ignored, preview privacy OK",flush=True)
     boot()
     page.evaluate("""async()=>{
         f.usb=[{key:"disk1",name:"测试移动盘",volumes:[
@@ -162,10 +178,14 @@ with sync_playwright() as p:
     page.wait_for_function("()=>f.usbActions[0]==='E'")
     click(".system-list section button:last-of-type")
     page.wait_for_function("()=>document.querySelector('.system-list small').textContent.includes('占用')")
-    page.evaluate("()=>{f.transfers[0].percent=73}")
+    page.evaluate("()=>{f.usb[0].volumes[0].free=1073741824;f.transfers[0].percent=73}")
     page.wait_for_function("()=>document.querySelector('.system-list p').textContent.includes('73%')")
     assert "占用" in page.locator(".system-list small").inner_text()
+    assert "1.0 GiB" in page.locator(".system-list section").inner_text()
     page.locator(".island-panel").first.screenshot(path=out/"devices.png")
+    page.evaluate("()=>{f.usb=null}")
+    page.wait_for_function("()=>document.querySelector('.system-list').innerText.includes('USB 信息不可用')")
+    assert not page.locator(".system-list section button").count()
     page.evaluate("async()=>{await f.input('dismiss');f.transfers=[];f.usb=[]}")
     page.wait_for_selector(".notice-open")
     assert "已移除" in page.locator(".notice-open").inner_text()
@@ -196,38 +216,37 @@ with sync_playwright() as p:
         page.evaluate("async()=>{window.f=window.overlayFixture}")
         page.mouse.move(900,670)
         for edge in ("top","left","right"):
-            for style in ("adaptive","classic"):
-                for theme in ("dark","light"):
-                    page.evaluate("""async([edge,islandStyle,theme])=>{
-                        await f.island(false);
-                        f.playing=true;f.mediaCover="/app-icon.png";
-                        await f.island(true,edge,5000,["sysora.exe","dark.exe","light.exe"]);
-                        await f.preferences({islandStyle,hoverApps:true,islandOptions:{theme,errors:"0"}});
-                        await f.publish(153600,2879900,26);
-                        await f.tasks("running","done");
-                    }""",[edge,style,theme])
-                    page.wait_for_selector('.ov-strip[data-activity=dual]')
-                    page.wait_for_timeout(410)
-                    assert page.evaluate("""()=>[...document.querySelectorAll(".zone")].every(z=>!z.hidden && z.offsetWidth && z.offsetHeight) && document.querySelector("#root").dataset.tone""")==theme
-                    strip=page.locator(".ov-strip[data-shape]")
-                    bounds=strip.bounding_box()
-                    assert bounds["width"]<=940 and bounds["height"]<=720
-                    if scale==1.5 and ((theme=="light" and edge=="left") or (theme=="dark" and edge!="left")):
-                        strip.screenshot(path=out/f"{style}-{edge}.png")
-                    page.evaluate("""async()=>{await f.notify("例会即将开始","windows","日历");}""")
-                    page.wait_for_selector(".notice-open")
-                    page.evaluate("""async()=>{await f.notify("等待确认","coding","Codex")}""")
-                    assert "Codex" in page.locator(".notice-open").inner_text()
-                    page.locator(".island-dismiss").evaluate("n=>n.click()")
-                    assert "日历" in page.locator(".notice-open").inner_text()
-                    page.locator(".island-dismiss").evaluate("n=>n.click()")
-                    page.wait_for_selector('.ov-strip[data-activity=dual]')
-                    if scale==1.5 and style=="adaptive":
-                        page.evaluate("""()=>document.querySelector(".ov-strip").dispatchEvent(new PointerEvent("pointerenter"))""")
-                        page.wait_for_selector('[data-view=overview] .summary-open')
-                        page.wait_for_timeout(560)
-                        page.locator(".island-panel").first.screenshot(path=out/f"overview-{edge}-{theme}.png")
-                    print(scale,edge,style,theme,"OK",flush=True)
+            for theme in ("dark","light"):
+                page.evaluate("""async([edge,theme])=>{
+                    await f.island(false);
+                    f.playing=true;f.mediaCover="/app-icon.png";
+                    await f.island(true,edge,5000,["sysora.exe","dark.exe","light.exe"]);
+                    await f.preferences({islandOptions:{theme,errors:"0"}});
+                    await f.publish(153600,2879900,26);
+                    await f.tasks("running","done");
+                }""",[edge,theme])
+                page.wait_for_selector('.ov-strip[data-activity=dual]')
+                page.wait_for_timeout(410)
+                assert page.evaluate("""()=>[...document.querySelectorAll(".zone")].every(z=>!z.hidden && z.offsetWidth && z.offsetHeight) && document.querySelector("#root").dataset.tone""")==theme
+                strip=page.locator(".ov-strip[data-shape]")
+                bounds=strip.bounding_box()
+                assert bounds["width"]<=940 and bounds["height"]<=720
+                if scale==1.5 and ((theme=="light" and edge=="left") or (theme=="dark" and edge!="left")):
+                    strip.screenshot(path=out/f"adaptive-{edge}.png")
+                page.evaluate("""async()=>{await f.notify("例会即将开始","windows","日历");}""")
+                page.wait_for_selector(".notice-open")
+                page.evaluate("""async()=>{await f.notify("等待确认","coding","Codex")}""")
+                assert "Codex" in page.locator(".notice-open").inner_text()
+                page.locator(".island-dismiss").evaluate("n=>n.click()")
+                assert "日历" in page.locator(".notice-open").inner_text()
+                page.locator(".island-dismiss").evaluate("n=>n.click()")
+                page.wait_for_selector('.ov-strip[data-activity=dual]')
+                if scale==1.5:
+                    page.evaluate("""()=>document.querySelector(".ov-strip").dispatchEvent(new PointerEvent("pointerenter"))""")
+                    page.wait_for_selector('[data-view=overview] .summary-open')
+                    page.wait_for_timeout(560)
+                    page.locator(".island-panel").first.screenshot(path=out/f"overview-{edge}-{theme}.png")
+                print(scale,edge,theme,"OK",flush=True)
         page.close()
     page=b.new_page(viewport={"width":1000,"height":930},device_scale_factor=1.25)
     page.on("pageerror",lambda e: errors.append(str(e)))
@@ -238,11 +257,11 @@ with sync_playwright() as p:
     page.wait_for_selector(".island-settings",timeout=5000)
     for width in (620,800,1000):
         page.set_viewport_size({"width":width,"height":930})
-        for tab in ["general","appearance","music","ai","apps","system","notifications","performance"]:
+        for tab in ["general","apps","system","notifications"]:
             page.locator('.island-tabs [data-node-key="'+tab+'"] [role=tab]').click(timeout=2500)
             page.wait_for_timeout(300)
             assert page.locator(".island-settings").evaluate("(e)=>e.scrollWidth<=e.clientWidth+1"),(width,tab)
-            if width==1000 and tab in ("ai","music","general"):
+            if width==1000 and tab in ("apps","notifications","general"):
                 page.locator(".island-settings").screenshot(path=out/f"settings-{tab}.png")
         print(width,"settings ok",flush=True)
     assert not errors,errors

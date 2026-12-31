@@ -28,11 +28,7 @@ export default function SideMenu() {
     <Sider
       width={176}
       theme="light"
-      style={{
-        borderRight: "1px solid #e8eaed",
-        background: "#fafbfc",
-        boxShadow: "1px 0 0 #e8eaed",
-      }}
+      className="sysora-sidebar"
     >
       {/* Logo 区域 */}
       <div
@@ -41,12 +37,14 @@ export default function SideMenu() {
           display: "flex",
           alignItems: "center",
           justifyContent: "center",
-          borderBottom: "1px solid #e8eaed",
-          marginBottom: 8,
+          marginBlock: 6,
         }}
       >
         <Tooltip title={`Sysora · 星枢${version ? ` v${version}` : ""}`} placement="right">
-          <div
+          <button
+            type="button"
+            className="sysora-brand"
+            aria-label="在 GitHub 查看 Sysora"
             onClick={() => void openUrl(PROJECT_URL)}
             style={{
               gap: 9,
@@ -58,10 +56,7 @@ export default function SideMenu() {
               flexShrink: 0,
               overflow: "hidden",
               cursor: "pointer",
-              transition: "transform 0.15s ease",
             }}
-            onMouseEnter={(e) => { e.currentTarget.style.transform = "scale(1.1)"; }}
-            onMouseLeave={(e) => { e.currentTarget.style.transform = "scale(1)"; }}
           >
             <img
               src="/app-icon.png"
@@ -69,7 +64,7 @@ export default function SideMenu() {
               style={{ width: 32, height: 32, display: "block" }}
             />
             <strong style={{ fontSize: 18, letterSpacing: "-0.4px" }}>Sysora</strong>
-          </div>
+          </button>
         </Tooltip>
       </div>
 

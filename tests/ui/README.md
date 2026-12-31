@@ -98,15 +98,15 @@ CPU 温度应为 62°C，缺失占用显示未知；等待 6 秒后读数标记�
 - 设 `mcpFixture.failNextRead = true` 后手动刷新，旧列表应保留；切页不重试，再手动刷新可恢复。
 - 向 `cleanupFixture.directoryChoices` 放入合成路径后，“添加目录”和“替换目录”的选择框返回该路径。检查空态、长路径、16 项上限、取消移除及保存后重新打开；全部操作只改变模拟数据和此测试页面的本地存储。
 
-在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkCodingTasks()`，用模拟事件验证三边编程面板、同工具多会话、跳转标识、额度和关闭清理。主窗口隔离页的 `sessionFixture.jump(source, sessionId)` 可验证资料库精确匹配和回退。
+在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkCodingTasks()`，用模拟事件验证三边编程面板、同工具多会话、跳转标识、切换 Git 后的会话与返回入口、额度和关闭清理。主窗口隔离页的 `sessionFixture.jump(source, sessionId)` 可验证资料库精确匹配和回退。
 
-在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkCodexReplies()`，检查连续多轮的 Codex 摘录、横幅与悬停预览、点击展开、隐私和无正文回退。开启 Windows 通知时，验证两种到达顺序、阅读中合并及关闭编程提醒后移除摘录。
+在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkCodexReplies()`，检查连续多轮的 Codex 摘录、横幅与悬停预览、点击直达编程任务、返回详情、长文滚动、隐私和无正文回退。开启 Windows 通知时，验证两种到达顺序、阅读中合并及关闭编程提醒后移除摘录。
 
-在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkIslandActivity()`，检查经典及自适应三边的播放与编程状态优先级、暂停恢复、动画、图标距离放大和点击区域。启用系统减少动画后再运行一次。
+在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkIslandActivity()`，检查自适应三边的播放与编程状态优先级、暂停恢复、动画、图标距离放大和点击区域。启用系统减少动画后再运行一次。
 
-在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkMiniPlayer()`，模拟三边应用面板播放、暂停恢复、切歌、长标题、通知刷新、打开完整播放器、结束收起和停止轮询。
+在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkMiniPlayer()`，模拟三边应用面板播放、操作失败后恢复可用按钮、暂停恢复、切歌、长标题、通知刷新、打开完整播放器、结束收起和停止轮询。
 
-同页运行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkMusicHover()`，检查经典及自适应三边的音乐悬停、系统概览、固定应用和未读列表同屏显示，以及铃铛切换、跨间隙、切歌、暂停恢复和移开后的轮询清理。
+同页运行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkMusicHover()`，检查自适应三边的音乐悬停、系统概览、固定应用和未读列表同屏显示，以及铃铛切换、跨间隙、切歌、暂停恢复和移开后的轮询清理。
 
 在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkIslandTools()`，检查三边媒体图标、切换会话、停止轮询、外部文件拖入不影响当前面板及工具栏入口。使用模拟接口，不运行程序或改动文件。
 
@@ -124,9 +124,9 @@ CPU 温度应为 62°C，缺失占用显示未知；等待 6 秒后读数标记�
 
 在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkPinUpdates()`，检查应用排序、取消、保存失败、动态图标、同步与未读标记、退出隐藏、全部离线、重启恢复原顺序和重新展开时清理旧图标，收起后应停止刷新。模拟排序只记录请求，配置回传由测试触发。Windows 上另可用已固定的应用验证重启后顺序，以及从岛内拖回系统托盘。
 
-在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkNoticePreferences()`，覆盖顶部、左侧、右侧的固定应用图标、通知唤起和失败重试、来源静音、同名来源隔离、勿扰清理待弹队列、隐私设置实时生效、手动预览与记录保留。
+在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkNoticePreferences()`，覆盖顶部、左侧、右侧的固定应用图标、通知唤起和失败重试、来源静音、同名来源隔离、横幅依次出队、隐私设置实时生效、手动预览与记录保留。
 
-在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkIslandTiming()`，检查三边的月亮右键菜单、提前结束、到期自动恢复、横幅计时、暂停期间同来源和其他来源的通知队列。设置页可用 `/tests/ui/index.html?overlay-order`，进入「通用 → 桌面灵动岛 → 通知与隐私」，验证定时勿扰和横幅停留时间。
+在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkIslandTiming()`，检查横幅计时、暂停期间同来源和其他来源的通知队列。设置页可用 `/tests/ui/index.html?overlay-order`，进入「通用 → 桌面灵动岛 → 通知与隐私」，验证横幅停留时间和隐私设置。
 
 在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkHistoryManagement()`，检查三边分类计数、同名来源隔离、按分类及分组清除、5 秒内撤销、到期、撤销期间新通知、隐私遮挡及关闭提醒后的记录清理。
 
@@ -134,30 +134,30 @@ CPU 温度应为 62°C，缺失占用显示未知；等待 6 秒后读数标记�
 
 微信已启动且图标在任务栏可见时，可单独运行 `cargo test --manifest-path src-tauri/Cargo.toml --locked --lib live_weixin_visible_icon -- --ignored --test-threads=1 --nocapture`。它会读取高清图标、检查拖动起点、请求右键菜单并打开微信检查窗口响应，不修改固定列表。托盘的隐藏和恢复另用 `live_tray_hide_and_restore` 测试临时的 GUID 和 UID 图标。
 
-在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkEfficiency()`，用模拟数据检查三边告警与恢复、带宽权限失败和重试、首次采样、每秒刷新、切换后立即回显、关闭开关、长名称和收发顺序、剪贴板授权、暂停和清理、收起后的倒计时以及模拟系统唤醒。测试不访问系统剪贴板。进程流量实机探针可在有 ETW 系统跟踪权限的终端运行 `cargo test --manifest-path src-tauri/Cargo.toml --locked --lib island_tools::bandwidth::tests::live_traffic -- --ignored --nocapture --test-threads=1`，只发送本机 UDP 测试数据。
+在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkEfficiency()`，用模拟数据检查三边告警与恢复、带宽权限失败和重试、首次采样、每秒刷新、切换后立即回显、关闭开关、长名称和收发顺序、剪贴板授权、迟到的读取失败、暂停和清理、跨窗口恢复及恢复时切页、收起后的倒计时以及模拟系统唤醒。测试不访问系统剪贴板。进程流量实机探针可在有 ETW 系统跟踪权限的终端运行 `cargo test --manifest-path src-tauri/Cargo.toml --locked --lib island_tools::bandwidth::tests::live_traffic -- --ignored --nocapture --test-threads=1`，只发送本机 UDP 测试数据。
 
 ### 交互与场景
 
 - 在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkScenes()`。把鼠标停在页面空白处。检查三边收纳后的真实尺寸请求、恢复、延时展开、从监控条移动到面板、单击固定、阅读时收到新消息、单独时长、写入失败重试和来源隔离。
-- 在 `/tests/ui/overlay.html?secondary` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkSecondary()`。模拟辅助窗口，检查展开、失焦、通知和后台采集去重。两种样式的双击均不打开主窗口，单击面板中的设置按钮应打开主窗口。
-- 在 `/tests/ui/index.html?overlay-order` 的「通用 → 桌面灵动岛 → 基础与布局」切换鼠标悬停的三个选项，验证互斥。检查手动场景选择器已移除，通过隔离事件验证游戏期间横幅抑制、退出后恢复。依次切换三种屏幕模式，在模拟负坐标屏幕与 150% 缩放屏幕之间切换。检查 620、800、1000 像素宽度。
-- 实机多屏补验需使用扩展桌面。在不同缩放的显示器间移动鼠标并拖动监控条，检查三边定位、提醒和右键菜单。展开面板时拔掉所在屏幕，检查位置恢复、回接时无重复窗口、全屏仅隐藏同屏监控条，最后切回任务栏检查副屏退出。
+- 在 `/tests/ui/overlay.html?secondary` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkSecondary()`。模拟辅助窗口，检查展开、失焦、通知和后台采集去重。双击不打开主窗口，单击面板中的设置按钮应打开主窗口。
+- 在 `/tests/ui/index.html?overlay-order` 的「通用 → 桌面灵动岛 → 外观与交互」检查没有样式切换、样式预览和旧悬停模式。检查手动场景选择器已移除，通过隔离事件验证游戏场景切换前后均能显示横幅。检查不再显示手动选屏控件。原生多屏环境另测跨屏自动跟随、展开锁定和收起恢复。检查 620、800、1000 像素宽度。
+- 实机多屏补验需使用扩展桌面。在不同缩放的显示器间移动鼠标并拖动监控条，检查三边定位、提醒、岛体右键无菜单和应用图标右键菜单。展开面板时拔掉所在屏幕，检查位置恢复、回接时无重复窗口、全屏仅隐藏同屏监控条，最后切回任务栏检查副屏退出。
 
 ### 灵动岛设置分区
 
-- 新开 `/tests/ui/index.html?island-pins&overlay-order`，进入「通用」，执行 `await (await import("/tests/ui/overlay-order-check.ts")).checkIslandSettings()`。检查悬停互斥和失败回退、告警阈值、外观和排序、托盘按需扫描、通知授权和切走 8.3 秒后停止轮询。每次重新加载后运行。
+- 新开 `/tests/ui/index.html?island-pins&overlay-order`，进入「通用」，执行 `await (await import("/tests/ui/overlay-order-check.ts")).checkIslandSettings()`。检查双活动设置和保存失败回退、告警阈值、吸附位置和指标保留、托盘按需扫描、通知授权和切走 8.3 秒后停止轮询。每次重新加载后运行。
 - 在同一路径刷新，进入「通用 → 外观」，执行 `await (await import("/tests/ui/overlay-order-check.ts")).checkOverlayOrder()`。任务栏模式也应通过原有排序用例。
-- 在 620、800、1000 像素宽度切换八个分区，检查无横向裁切。检查「应用与 Dock」的托盘管理与缩略图开关，往返「通知与隐私」后仍可访问。模拟权限拒绝后可重新开启，授权未完成时离开「通知与隐私」再返回应保留原值。
+- 在 620、800、1000 像素宽度切换四个分区，检查无横向裁切。检查「应用与活动」的托盘管理与缩略图开关，往返「通知与隐私」后仍可访问。模拟权限拒绝后可重新开启，授权未完成时离开「通知与隐私」再返回应保留原值。
 
 ### 顶部刘海条和 Dock
 
-- 在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkTopNotch()`，核对顶部两种样式的四角、任务留白、长计时、悬停未读及收起恢复。原生窗口区域与命中由 Rust taskbar 测试独立验证。
+- 在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkTopNotch()`，核对顶部自适应刘海的四角、任务留白、长计时、悬停未读及收起恢复。原生窗口区域与命中由 Rust taskbar 测试独立验证。
 
-- 在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkCompactStyles()`，覆盖顶部和两侧的上下行读数及双色曲线、零速和长读数、切回经典时恢复独立曲线、悬停期间更新未读消息、移开保留未读、隐私、静音、侧边透明图标、应用菜单和模式切换。
+- 在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkCompactStyles()`，覆盖顶部和两侧的上下行读数及双色曲线、零速和长读数、旧样式配置自动使用合并曲线、悬停期间更新未读消息、移开保留未读、隐私、静音、侧边透明图标、应用菜单和模式切换。
 - 在同一页面执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkStripDrag()`，检查三边展开曲线、应用和通知时拖动常驻条，覆盖松手早于原生事件、轻移点击与取消。开启自动收纳后，将鼠标按住拖出常驻条再松手，确认约 4 秒后收纳，移入唤醒后仍能单击。原生吸附位置由 `expanded_strip_drags_without_moving_the_panel_or_losing_the_grab_point` 独立检查。
-- `checkIslandSettings()` 检查样式只显示「经典」和「自适应」，覆盖保存失败回退、三边预览、切换样式时保留屏幕和吸附位置、恢复经典显示项。Windows 实机另验跨屏拖动、不同缩放比例下的裁切和真实托盘菜单。
+- `checkIslandSettings()` 检查已移除样式选择及预览，覆盖保存失败回退、三边吸附位置和任务栏指标保留。Windows 实机另验跨屏拖动、不同缩放比例下的裁切和真实托盘菜单。
 
-在隔离页执行 checkIslandEnhancements()，检查三边的悬停模块顺序、频谱、封面取色、拖动提交、只读进度、缩略图关闭与隐私、待确认任务切换及跳转。使用模拟媒体、任务和窗口，不操作真实播放器。
+在隔离页执行 checkIslandEnhancements()，检查三边的悬停模块顺序、频谱、封面取色、拖动提交、只读进度、缩略图关闭与隐私、待确认优先及指定会话直达。使用模拟媒体、任务和窗口，不操作真实播放器。
 
 
 ### 第三阶段隔离回归
@@ -172,7 +172,7 @@ node node_modules/vite/bin/vite.js --host 127.0.0.1 --port 5186 --strictPort
 python -X utf8 tests/ui/phase3.py
 ~~~
 
-脚本只操作隔离页。覆盖通知分组与去重、稍后提醒重载和改期、智能勿扰及例外、USB 多分区和占用、复制进度降级、唱片暂停与减少动效、编程统计、副屏、三边双模式与双主题、100% / 125% / 150% 缩放、通知抢占和恢复，以及三档宽度下八个设置分区。临时截图写入缓存根目录下的 screenshots/island-ui/latest，圆角回归截图写入 screenshots/island-corners/latest。本机默认根目录为 Z:\SysoraBuildCache，可用 SYSORA_CACHE_DIR 覆盖。加 --quick 可跳过副屏、布局矩阵和设置页。界面为项目实际代码，输入为测试夹具。Windows 侧验证范围见 [第三阶段验收](../../docs/island-phase3.md)。
+脚本只操作隔离页。覆盖通知分组与去重、稍后提醒重载和改期、旧配置兼容与预览隐私、USB 多分区和占用、复制进度降级、唱片暂停与减少动效、编程统计、副屏、三边旧配置迁移与双主题、100% / 125% / 150% 缩放、通知抢占和恢复，以及三档宽度下四个设置分区。临时截图写入缓存根目录下的 screenshots/island-ui/latest，圆角回归截图写入 screenshots/island-corners/latest。本机默认根目录为 Z:\SysoraBuildCache，可用 SYSORA_CACHE_DIR 覆盖。加 --quick 可跳过副屏、布局矩阵和设置页。界面为项目实际代码，输入为测试夹具。Windows 侧验证范围见 [第三阶段验收](../../docs/island-phase3.md)。
 
 ## 品牌验收
 
@@ -192,11 +192,19 @@ python tests/ui/brand.py
 
 ### 灵动岛设置布局
 
-启动上面的 5186 端口隔离页后运行 `python -X utf8 tests/ui/island-settings.py`。覆盖 620、800 和 1040 像素窗口下的八个分类、排序面板、样式切换和保存回滚，检查权限请求和托盘扫描。截图写入构建缓存的 `screenshots/island-settings/`。
+启动上面的 5186 端口隔离页后运行 `python -X utf8 tests/ui/island-settings.py`。覆盖 620、800 和 1040 像素窗口下的四个分类、排序面板、自适应设置和保存回滚，检查权限请求和托盘扫描。截图写入构建缓存的 `screenshots/island-settings/`。
 
 运行 `python tests/ui/island-unread.py` 检查音乐、编程和两条未读消息同时出现时的布局与命中区域。覆盖 100%、125%、150%、200% 缩放、三边磁吸及动态伸缩开关。
 
-运行 `python tests/ui/island-hover.py`，在隔离页面移动鼠标，验证三边悬停前后音乐与编程状态保持可见、尺寸稳定、频谱同步和活动结束恢复。
+运行 `python tests/ui/island-hover.py`，在隔离页面移动鼠标，验证三边分栏悬停分别预览音乐和任务、切栏时活动条保持可见、尺寸稳定、频谱同步和活动结束恢复。
+
+运行 `python -X utf8 tests/ui/island-interactions.py`，验证三边右键、透明圆角、项目名称和推理与思考动效、单击概览、Git 原位展开、开关前后保留筛选与滚动位置、收起后的隐私切换和小视口工具入口。截图保存在构建缓存的 `screenshots/island-interactions/`。
+
+### 第四阶段动效和 Dock
+
+启动 5186 端口隔离页后运行 `python -X utf8 tests/ui/phase4.py`。脚本在顶部、左侧、右侧分别检查 100%、125%、150%、200% 的 Chromium 设备像素比，验证弹簧反向展开、任务阶段、图标间距、命中位置、减少动画时停止频谱请求，以及透明度和强制颜色降级。顶部额外检查托盘拖入、低分辨率图标、窗口分页、预览请求坐标和隐私切换时释放预览。
+
+截图写到构建缓存的 `screenshots/phase4/`。页面使用实际组件和隔离测试数据，未连接桌面 IPC。物理显示器缩放和 DWM 资源生命周期需要单独做 Windows 验证。
 
 ### 正式版主窗口样式
 

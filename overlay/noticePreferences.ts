@@ -1,4 +1,3 @@
-import { isQuiet } from "../src/utils/islandTiming";
 import type { OverlayConfig } from "@/bindings";
 
 export interface Notice {
@@ -23,7 +22,7 @@ export function sourceKey(n: Notice) {
 }
 
 export function showBanner(n: Notice, cfg: OverlayConfig) {
-  return n.kind === "preview" || !(isQuiet(cfg) || cfg.mutedSources?.includes(sourceKey(n))
+  return n.kind === "preview" || !(cfg.mutedSources?.includes(sourceKey(n))
     || (n.paired && cfg.mutedSources?.includes(sourceKey(n.paired.windows))));
 }
 

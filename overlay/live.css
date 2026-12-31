@@ -1,0 +1,94 @@
+/* Ambient colour comes from the current cover only. Keep controls above the light. */
+#root[data-vinyl] :is(.hover-player .mini-player,.island-player):not([hidden]) {
+  position:relative;
+  isolation:isolate;
+  overflow:clip;
+  background:linear-gradient(124deg,color-mix(in srgb,var(--art-color,transparent) 14%,transparent),transparent 78%);
+  box-shadow:inset 0 0 0 1px #afbfdf20;
+}
+#root[data-vinyl] :is(.hover-player .mini-player,.island-player):has(.record img)::before {
+  content:"";position:absolute;inset:0 -55% -45% 0;z-index:-1;pointer-events:none;
+  border-radius:inherit;
+  background:radial-gradient(ellipse at 28% 10%,color-mix(in srgb,var(--art-color,transparent) 25%,transparent),transparent 48%),
+    radial-gradient(ellipse at 76% 80%,color-mix(in srgb,var(--art-color,transparent) 19%,transparent),transparent 51%);
+}
+#root .hover-player .island-dismiss {z-index:1}
+#root .hover-player .transport .player-toggle {width:35px;height:35px;box-shadow:inset 0 1px 1px #ffffff44,0 2px 5px #0c20321a}
+#root .hover-player .transport .player-toggle svg {width:19px;height:19px}
+#root .hover-player .transport button:not(.player-toggle) svg {width:17px;height:17px}
+#root .hover-player .transport {gap:14px}
+#root [data-view=overview] .hover-player {border-bottom:0}
+#root [data-view=overview] .hover-unread {padding-top:5px}
+#root [data-view=overview] .notice-copy small {color:var(--muted)}
+#root [data-view=overview] .notice-meta time {color:var(--muted);font-weight:400}
+.compact:not(.vertical) #root :is([data-view=overview],[data-view=apps]) .trend-card :is([data-metric] span, strong small) {
+  color:var(--muted);
+}
+.compact:not(.vertical) #root :is([data-view=overview],[data-view=apps]) .trend-card [data-metric]:not(:first-of-type) {
+  border-left:var(--divider);
+}
+#root[data-tone=light] .trend-card [data-direction=down] {--speed-color:#007965}
+#root[data-tone=light] .trend-card [data-direction=up] {--speed-color:#b04f03}
+#root[data-tone=dark] .trend-card [data-direction=down] {--speed-color:#36ddba}
+#root[data-tone=dark] .trend-card [data-direction=up] {--speed-color:#ffb56d}
+#root .notice-surface[data-replacing] {--notice-start:translateY(-6px);animation-duration:.25s,.22s}
+#root .notice-sheet {background:color-mix(in srgb,var(--surface) 84%,var(--muted))}
+#root .notice-sheet.deep {background:color-mix(in srgb,var(--surface) 72%,var(--muted))}
+.vertical .strip-activity .phase-separator,
+.vertical .strip-activity .compiler[data-phase=""] .phase-text,
+.vertical .strip-activity .compiler:not([data-phase=""]) .phase-source {display:none}
+.vertical .strip-activity .compiler strong {letter-spacing:.06em;line-height:1.3}
+.vertical .strip-activity .compiler time {font-variant-numeric:tabular-nums;letter-spacing:.02em}
+.vertical .strip-activity .zone {gap:6px}
+.vertical .strip-activity .compiler {padding-bottom:2px}
+@media (prefers-reduced-motion:no-preference) {
+  #root[data-vinyl] :is(.hover-player .mini-player,.island-player)[data-playing=true]:not([hidden]):has(.record img)::before {
+    animation:cover-drift 14s ease-in-out infinite alternate;
+  }
+  #root .transport button {transition:background-color .18s,scale .16s}
+  #root .transport button:enabled:hover {scale:1.06}
+  #root .transport button:enabled:active {scale:.94}
+  #root .notice-sheet {animation:sheet-in .32s .08s ease-out backwards}
+  #root .notice-sheet.deep {animation-delay:.14s}
+  #root .inbox-group.open .inbox-entry:not(:first-child) {animation:row-in .18s ease-out}
+  @keyframes row-in {from {opacity:.3;translate:0 -4px}}
+  @keyframes sheet-in {from {opacity:0;translate:0 -7px}}
+  @keyframes cover-drift {to {transform:translate(-35%,-31%)}}
+}
+/* Each stage is derived from the same task snapshot as its text. */
+#root [data-phase=read] {--stage-icon:"≡";--stage-color:#096bd1}
+#root [data-phase=edit] {--stage-icon:"✎";--stage-color:#693fd2}
+#root [data-phase=command] {--stage-icon:"›_";--stage-color:#116764}
+#root [data-phase=test] {--stage-icon:"▷";--stage-color:#007754}
+#root [data-phase=build] {--stage-icon:"⚙";--stage-color:#ad5608}
+#root [data-phase=analyze] {--stage-icon:"⋯";--stage-color:#4459b8}
+#root [data-phase=think] {--stage-icon:"⋯";--stage-color:#7750da}
+#root [data-phase=reason] {--stage-icon:"✦";--stage-color:#126fc4}
+#root :is(.compiler,.summary-open)[data-phase]:not([data-phase=""]) .task-orbit::after {
+  content:var(--stage-icon);
+  position:absolute;bottom:-2px;right:-4px;
+  pointer-events:none;
+  display:grid;place-items:center;width:12px;height:12px;
+  font:700 10px/1 "Segoe UI Symbol","Segoe UI",sans-serif;
+  letter-spacing:-.3px;border-radius:50%;
+  color:white;background:var(--stage-color);box-shadow:0 0 0 1px #ffffffbc;
+}
+@media (prefers-reduced-motion:no-preference) {
+  #root[data-task-motion] :is(.compiler,.summary-open) {
+    &[data-phase=read] .task-orbit::after {animation:stage-read 1.7s ease-in-out infinite}
+    &[data-phase=edit] .task-orbit::after {animation:stage-write 1.4s ease-in-out infinite}
+    &[data-phase=build] .task-orbit::after {animation:stage-turn 4s linear infinite}
+    &:is([data-phase=test],[data-phase=command],[data-phase=analyze]) .task-orbit::after {animation:stage-pulse 1.5s ease-in-out infinite}
+    &[data-phase=reason] .task-orbit::after {animation:stage-reason 2s ease-in-out infinite}
+    &[data-phase=think] .task-orbit::after {animation:stage-think 1.35s ease-in-out infinite}
+  }
+  #root[data-task-motion] .coding-task:is([data-phase=think],[data-phase=reason]) > span::before {
+    background:var(--stage-color); animation:stage-think 1.35s ease-in-out infinite;
+  }
+  @keyframes stage-reason {50% {rotate:90deg;scale:1.12} to {rotate:180deg}}
+  @keyframes stage-think {50% {translate:0 -2px;box-shadow:0 0 0 3px color-mix(in srgb,var(--stage-color) 24%,transparent)}}
+  @keyframes stage-read {50% {translate:0 -2px}}
+  @keyframes stage-write {40% {rotate:-18deg;translate:-1px -1px}}
+  @keyframes stage-turn {to {rotate:1turn}}
+  @keyframes stage-pulse {50% {scale:.88}}
+}

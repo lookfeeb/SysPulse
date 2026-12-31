@@ -49,16 +49,16 @@ export default function App() {
           borderRadius: 8,
           colorBgContainer: "#ffffff",
           colorBgLayout: "#f0f2f5",
-          fontFamily: "'Inter', 'Microsoft YaHei UI', system-ui, sans-serif",
+          fontFamily: "'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', system-ui, sans-serif",
           fontSize: 13,
         },
         components: {
           Menu: {
-            itemBorderRadius: 8,
+            itemBorderRadius: 10,
             itemMarginInline: 8,
           },
           Card: {
-            borderRadiusLG: 10,
+            borderRadiusLG: 14,
           },
           Collapse: {
             borderRadiusLG: 8,

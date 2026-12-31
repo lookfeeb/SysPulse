@@ -10,7 +10,7 @@ from cache_paths import cache_dir
 out = cache_dir() / "screenshots" / "island-settings"
 out.mkdir(parents=True, exist_ok=True)
 url = "http://127.0.0.1:5186/tests/ui/index.html?island-pins&overlay-order"
-tabs = ("general", "appearance", "music", "ai", "apps", "system", "notifications", "performance")
+tabs = ("general", "apps", "system", "notifications")
 
 
 def open_settings(page):
@@ -36,19 +36,24 @@ with sync_playwright() as p:
     open_settings(page)
     panel = page.locator(".island-settings")
     assert panel.locator('.island-scenes, [aria-label="使用场景"]').count() == 0
-    assert panel.locator('.island-display [aria-label="显示位置"]').is_visible()
-    select_tab(page, "appearance")
-    page.locator(".island-look label").filter(has_text="自适应").click()
-    page.wait_for_selector(".sample-icons")
+    assert not panel.locator('[aria-label="显示位置"],[aria-label="所在屏幕"]').count()
+    assert panel.locator('[role=tab]').count() == 4
+    assert "自动跟随鼠标所在屏幕" in panel.inner_text()
+    select_tab(page, "general")
+    assert not panel.locator('.island-look, .appearance-preview, .island-metrics, [aria-label="灵动岛样式"]').count()
+    assert "经典" not in panel.inner_text() and "拖到顶部显示刘海条" not in panel.inner_text()
+    assert panel.locator('[aria-label="面板主题"]').is_visible()
     for width in (1040, 800, 620):
         page.set_viewport_size({"width": width, "height": 1080})
         for key in tabs:
             select_tab(page, key)
-            if width == 1040 or key in ("general", "ai", "notifications"):
+            if key == "notifications":
+                assert "勿扰" not in panel.inner_text() and "横幅停留时间" in panel.inner_text()
+            if width == 1040 or key in ("general", "apps", "notifications"):
                 panel.screenshot(path=out / f"{key}-{width}.png")
             clipped = panel.evaluate("""root => {
                 const els = root.querySelectorAll(
-                    '[role=tab], .ant-tabs-nav-wrap, .island-row, .island-group, .ant-segmented-item-label, .island-switches');
+                    '[role=tab], .ant-tabs-nav-wrap, .island-row, .island-group, .ant-segmented-item-label, .island-choices');
                 return [root, ...els].filter(el => el.clientWidth && el.scrollWidth > el.clientWidth + 1)
                     .map(el => [el.className, el.scrollWidth, el.clientWidth]);
             }""")
@@ -59,12 +64,6 @@ with sync_playwright() as p:
         panel.locator(".island-appearance[open] [role=switch]").first.wait_for()
         assert panel.evaluate("root => root.scrollWidth <= root.clientWidth + 1")
         panel.locator(".island-appearance summary").click()
-        select_tab(page, "appearance")
-        panel.locator(".island-look label").filter(has_text="经典").click()
-        panel.locator(".island-metrics").wait_for()
-        assert panel.evaluate("root => root.scrollWidth <= root.clientWidth + 1")
-        panel.locator(".island-look label").filter(has_text="自适应").click()
-        panel.locator(".sample-icons").wait_for()
     page.goto("http://127.0.0.1:5186/tests/ui/overlay.html")
     page.wait_for_function("() => !!window.overlayFixture")
     page.mouse.move(600, 940)
@@ -74,8 +73,10 @@ with sync_playwright() as p:
         await f.preferences({ scene: "game", items: ["cpu", "mem", "gpu-usage"] });
         await f.notify("游戏期间", "windows", "邮件");
     }""")
-    page.wait_for_selector('.ov-item[data-key="gpu-usage"]:not(.hidden)')
-    assert not page.locator(".notice-open").is_visible()
+    page.wait_for_selector('.compact-strip [data-metric="cpu"]')
+    page.wait_for_selector(".notice-open")
+    assert "邮件" in page.locator(".notice-open").inner_text()
+    page.locator(".island-dismiss").click()
     page.evaluate("""async () => {
         const f = window.overlayFixture;
         await f.preferences({ scene: "custom", items: ["cpu", "mem"] });

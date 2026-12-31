@@ -3,6 +3,9 @@
   --island-accent: #1769c4;
   --island-tint: #edf5ff;
   padding: 0;
+  border-radius: 17px;
+  background: #f2f5fa;
+  border-color: #dce5f1;
   box-shadow: 0 3px 12px #203e6606;
 }
 
@@ -12,7 +15,7 @@
   padding: 0 var(--island-gutter);
   min-height: 66px;
   background: linear-gradient(115deg, #f2f8ff, #e0eeff 52%, #edf4ff);
-  border-radius: 11px 11px 0 0;
+  border-radius: 16px 16px 0 0;
 }
 .island-settings .overlay-heading h3 { font-size: 17px; gap: 10px; }
 .island-edge {
@@ -48,15 +51,15 @@
   height: 100%;
   mask-image: linear-gradient(90deg, transparent, black 30% 70%, transparent);
 }
-.island-mark { width: 84px; margin-bottom: 7px; filter: drop-shadow(0 4px 5px #0c325740); }
+.island-mark { align-self: start; width: 90px; filter: drop-shadow(0 4px 5px #0c325740); }
 
 .island-settings .island-tabs { font-size: 13px; color: inherit; }
-.island-settings .island-tabs > .ant-tabs-nav { margin: 0; padding: 10px; }
+.island-settings .island-tabs > .ant-tabs-nav { margin: 0; padding: 8px 10px; background:#ffffff96; }
 .island-settings .island-tabs > .ant-tabs-nav::before { border-color: var(--overlay-line); }
 .island-tabs .ant-tabs-nav-wrap .ant-tabs-nav-list {
   display: grid;
   width: 100%;
-  grid-template-columns: repeat(8, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 3px;
 }
 .island-tabs .ant-tabs-nav .ant-tabs-tab {
@@ -72,8 +75,8 @@
   padding-block: 8px;
   align-items: center;
   justify-content: center;
-  flex-direction: column;
-  gap: 5px;
+  flex-direction: row;
+  gap: 7px;
   line-height: 18px;
 }
 .island-tabs .ant-tabs-tab .ant-tabs-tab-btn .ant-tabs-tab-icon {
@@ -83,7 +86,7 @@
 }
 .island-tabs .ant-tabs-tab .ant-tabs-tab-icon .anticon { margin: 0; }
 .island-tabs .ant-tabs-nav .ant-tabs-tab:not(.ant-tabs-tab-active):hover { background: #f6f9fd; color: var(--island-accent); }
-.island-tabs .ant-tabs-nav .ant-tabs-tab-active { background: #e7f1ff; }
+.island-tabs .ant-tabs-nav .ant-tabs-tab-active { background:#fff;box-shadow:0 1px 5px #2438501a,inset 0 0 0 1px #1e497810; }
 .island-tabs .ant-tabs-nav .ant-tabs-tab-active .ant-tabs-tab-btn {
   font-weight: 600;
   color: var(--island-accent);
@@ -91,16 +94,27 @@
 }
 .island-tabs .ant-tabs-ink-bar { display: none; }
 
-.island-tabs .ant-tabs-tabpane { padding-inline: var(--island-gutter); }
+.island-tabs .ant-tabs-tabpane { padding: 12px; }
+.island-tabs .island-group {
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: inset 0 0 0 1px #1d39540c, 0 1px 3px #23375308;
+}
+.island-tabs .ant-tabs-tabpane > * + * { margin-top: 10px; }
+.island-settings .island-row .ant-switch { box-shadow: inset 0 0 0 1px #20375a0e; }
+.island-settings .island-row .ant-switch-checked:not(:disabled) { background:#1577ee; }
+.island-settings .island-group .overlay-hint { color:#56677c; }
+.island-settings .island-symbol { background: #eaf2ff; color: #216fd5; }
+.island-settings .island-symbol.coding { color:#6949cc; background:#f0ecff; }
+.island-settings .island-symbol.music { color:#cc3c64; background:#fff0f3; }
+.island-settings[data-section=system] .island-symbol { color:#007e72; background:#e4f7f4; }
+.island-settings[data-section=notifications] .island-symbol { color:#c55817; background:#fff1e5; }
 .island-group {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   column-gap: 12px;
   row-gap: 4px;
-  padding: 16px 0;
-}
-.island-group + .island-group, .island-look + .island-group {
-  border-top: 1px solid var(--overlay-line);
+  padding: 14px 16px;
 }
 .island-group > :not(.island-symbol) { grid-column: 2; min-width: 0; }
 .island-symbol {
@@ -117,7 +131,6 @@
   align-self: center;
 }
 .island-group strong { font-size: 14px; }
-.island-display .island-position { margin: 0; }
 .island-settings .ant-segmented { background: #f1f4f9; color: #526580; border-radius: 9px; padding: 3px; }
 .island-settings .ant-segmented .ant-segmented-item-selected {
   color: var(--island-accent);
@@ -139,27 +152,27 @@
 .island-settings :is(.island-appearance, .island-muted, .island-pins)[open] { padding-bottom: 10px; }
 .island-settings .island-appearance[open] > .ant-btn { margin-top: 8px; }
 .island-settings .island-option { margin-top: 5px; padding-block: 3px; }
-.island-switches {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 4px 32px;
-  margin-top: 6px;
+.island-choices summary span { float:right; color:#61748c; font-size:12px; }
+.island-choices [role=group] { display:flex; flex-wrap:wrap; gap:7px; padding-block:4px; }
+.island-choices button {
+  border:1px solid #dae3ef; background:#fff; color:#52637a; font:inherit; font-size:12px;
+  border-radius:9px; padding:5px 10px; cursor:pointer;
 }
-.island-switches > .island-row { min-height: 36px; flex-wrap: nowrap; }
-.island-switches > .island-row > span { display: flex; align-items: center; gap: 0 10px; flex-wrap: wrap; }
-.island-look { padding-block: 16px; }
+.island-choices button[aria-pressed=true] { background:#e5f0ff; border-color:#b6d4ff; color:#135cad; }
+.island-choices button[aria-pressed=true]::before { content:"✓ "; }
+.island-choices button:hover { border-color:#5197ed; }
+.island-choices button:disabled { cursor:wait; }
+.island-settings details summary { cursor:pointer; }
+.island-settings details summary:hover { color:var(--island-accent); }
 .island-settings > :is(.island-footer, .island-warning) { margin-inline: var(--island-gutter); }
 
-@container (min-width: 600px) {
-  .island-switches { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .island-switches > :only-child { grid-column: 1 / -1; }
-}
 @container (max-width: 680px) {
-  .island-tabs .ant-tabs-nav-wrap .ant-tabs-nav-list { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .island-tabs .ant-tabs-tab .ant-tabs-tab-btn { flex-direction: row; gap: 6px; }
   .island-tabs .ant-tabs-tab .ant-tabs-tab-btn .ant-tabs-tab-icon { font-size: 14px; }
 }
 @container (max-width: 450px) {
+  .island-tabs .ant-tabs-tabpane { padding: 7px; }
+  .island-tabs .island-group { padding: 10px; }
   .island-settings .overlay-heading, .island-settings .island-tabs { --island-gutter: 12px; }
   .island-scenery { display: none; }
   .island-settings .overlay-heading { min-height: 54px; }

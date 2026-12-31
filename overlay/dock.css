@@ -1,0 +1,62 @@
+#root .dock-peek {
+  --peek-rim: #ffffff37;
+  background: linear-gradient(150deg,#363b49ed,#121620f5);
+  box-shadow: inset 0 0 0 1px var(--peek-rim), 0 2px 5px #131e3417, 0 8px 18px #0a102632;
+  border-radius: 14px;
+  padding: 5px 6px;
+  font-weight: 500;
+}
+#root[data-glass] .dock-peek {backdrop-filter:blur(16px) saturate(150%)}
+#root .dock-peek.label-only {
+  max-width:min(146px,100% - 12px);
+  padding:4px 11px;
+  font-size:12px;
+  border-radius:10px;
+}
+#root[data-tone=light] .dock-peek {
+  --peek-rim:#ffffffca;
+  background:linear-gradient(145deg,#ffffffee,#e1e9f6ef);
+}
+#root[data-tone=light] .dock-peek :is(.peek-name,.peek-next),
+#root[data-tone=light] .dock-peek.label-only {color:#182337}
+#root .dock-peek .peek-name {padding:0 3px}
+#root .dock-peek button {border-radius:8px}
+#root .dock-peek div {border-radius:9px;overflow:hidden}
+#root .dock-peek button + button {border-left:1px solid #ffffff25}
+#root .dock-peek[data-side=above] {transform-origin:bottom}
+#root .dock-peek[data-side=below] {transform-origin:top}
+#root .dock-peek.label-only > span {display:block}
+#root[data-dots] .app-pin[data-run]:not(.syncing)::before {
+  content:"";
+  position:absolute;
+  bottom:-6px;
+  left:50%;
+  translate:-50%;
+  width:4px;
+  height:4px;
+  border-radius:4px;
+  background:var(--muted);
+  pointer-events:none;
+  z-index:3;
+}
+#root[data-dots] .app-pin[data-run=front]:not(.syncing)::before {width:10px;background:var(--accent)}
+#root[data-dots] .app-pin[data-run]:not(.syncing,[data-unread=""])::before {background:#ff544d;box-shadow:0 0 4px #e52542}
+@media (prefers-reduced-motion:no-preference) {
+  /* DWM uses the measured image bounds for the entire preview lifetime. */
+  #root .dock-peek.label-only {animation:peek-in .19s cubic-bezier(.2,.8,.32,1)}
+  #root .dock-peek > span {animation:dock-fade .16s ease-out}
+  #root:not(.returning) .app-pin[data-run]:not(.syncing)::before,
+  #root:not(.returning) .app-pin::after,
+  #root:not(.returning) .app-pin .pin-live {
+    transform:translateX(var(--shift,0px));
+    transition:transform .16s cubic-bezier(.2,.8,.36,1),width .2s,background-color .2s,box-shadow .2s;
+  }
+  #root[data-dots]:not(.returning) .app-pin[data-run]:not(.syncing)::before {
+    transform:translate(var(--shift,0px),var(--drop,0px));
+  }
+  @keyframes peek-in {from {opacity:0;scale:.94}}
+}
+@media (prefers-reduced-motion:reduce) {
+  /* The card still needs its centering transform without animations. */
+  #root .island-panel .dock-peek {transform:translateX(-50%) !important}
+}

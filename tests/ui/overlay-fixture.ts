@@ -7,12 +7,13 @@ const monochrome = (color: string) => "data:image/svg+xml," + encodeURIComponent
 
 let settings: Record<string, unknown> = {};
 export const overlayFixture = {
-  quiet:false,
+  transparency:true,
   usb:[] as unknown[],
   transfers:[] as unknown[],
   usbActions:[] as string[],
   clips: [1,2],
   clipPaused: false,
+  clipRead: null as Promise<never> | null,
   clipActions: [] as string[],
   trafficReads: 0,
   trafficWarming: false,
@@ -24,21 +25,26 @@ export const overlayFixture = {
   ]),
   codingLinks: [] as string[],
   codingNotice: (body = "可返回查看结果") => emit("island:notice",{kind:"coding",source:"Codex",session:"task-110003",title:"本轮回复已完成",body}),
-  singleTask: (detail: string, elapsed: number) => emit("island:tasks", [{
-    source: "Codex", id: "task-110001", state: "running", updated: Date.now(), elapsed,
-    detail, quotaAt: 0, quota: [],
+  singleTask: (detail: string, elapsed: number | null, project = "Sysora", source = "Codex") => emit("island:tasks", [{
+    source, id: "task-110001", state: "running", updated: Date.now(), elapsed,
+    detail, project, quotaAt: 0, quota: [],
   }]),
   tasks: (first = "running", second = "waiting") => {
     const now = Date.now();
     return emit("island:tasks", ["Codex","Claude Code","Antigravity","Gemini CLI"].map((source,i)=>({
       source, id:"task-" + (110001+i), updated:now-10000, elapsed:85100+i*31400,
+      project:["Sysora","控制台","AppKit",undefined][i],
       state:[first,second,"done","failed"][i],
       quotaAt:i===0 ? now-60000 : 0, quota:i===0 ? [{minutes:300,used:24,reset:now+7200000}] : [],
     })));
   },
+  gitResult: null as [string,string,number,number,number,number|null] | null,
   mediaActions: [] as string[],
   seeks: [] as number[],
   previews: [] as string[],
+  previewBounds: [] as number[][],
+  previewWindows: [[101,"项目窗口",true],[102,"文档窗口",true]] as [number,string,boolean][],
+  spectrumReads: 0,
   canSeek: true,
   playing: false,
   mediaAvailable: true,
@@ -47,6 +53,7 @@ export const overlayFixture = {
   canPrevious: false,
   volumeSteps: [] as number[],
   failPreference: false,
+  failTransport: false,
   preferences: (patch: Record<string, unknown>) => {
     settings = { ...settings, ...patch };
     return emit("overlay:config-changed", structuredClone(settings));
@@ -68,8 +75,8 @@ export const overlayFixture = {
   drop: (message: string) => emit("island:drop", message),
   returnToTray: (x: number, y: number) => emit("island:return", [x, y]),
   island: (desktop = true, edge = "left", offset = 5000, trayPins = ["sysora.exe","dark.exe","offline.exe"], items = ["cpu", "mem"]) => emit("overlay:config-changed", settings = {
-    desktop, items, trayPins, islandStyle:"classic", hoverApps:false, autoRetract:false, monitorMode:"fixed", scene:"custom", scenes:[], noticeRules:[],
-    quietIsland: false, quietUntil: 0, noticeDurationMs: 4800, privatePreviews: false, mutedSources: [], hardwareAlerts:false, cpuAlertC:85, memoryAlertPct:90, bandwidthMonitor:false, clipboardHistory:false,
+    desktop, items, trayPins, autoRetract:false, monitorMode:"fixed", scene:"custom", scenes:[], noticeRules:[],
+    noticeDurationMs: 4800, privatePreviews: false, mutedSources: [], hardwareAlerts:false, cpuAlertC:85, memoryAlertPct:90, bandwidthMonitor:false, clipboardHistory:false,
     windowsNotifications: true, codingNotifications: true, anchor: {edge, offset}
   }),
   input: (action: string) => emit("island:input", action),
@@ -101,6 +108,7 @@ mockIPC((command, payload) => {
     case "island_clipboard_history": {
       const {action,id} = payload as {action:string,id:number};
       overlayFixture.clipActions.push(action);
+      if (action === "list" && overlayFixture.clipRead) return overlayFixture.clipRead;
       if (action==="pause") overlayFixture.clipPaused = true;
       if (action==="resume") overlayFixture.clipPaused = false;
       if (action==="clear") overlayFixture.clips = [];
@@ -112,18 +120,23 @@ mockIPC((command, payload) => {
     case "island_open_coding":
       overlayFixture.codingLinks.push((payload as {id:string}).id);
       return "session";
-    case "island_system_activity":return structuredClone({quiet:overlayFixture.quiet,color:"#2478db",operations:overlayFixture.transfers,usb:overlayFixture.usb});
+    case "island_system_activity":return structuredClone({transparency:overlayFixture.transparency,color:"#2478db",operations:overlayFixture.transfers,usb:overlayFixture.usb});
     case "island_usb_action":{
       const {letter}=payload as {letter:string};
       overlayFixture.usbActions.push(letter);
       if(!letter)throw "设备正被占用，请关闭文件后重试";
       return;
     }
-    case "island_git":return null;
-    case "island_spectrum": return [10,30,50,70,30,80,30,10];
-    case "island_dock_preview":
-      overlayFixture.previews.push((payload as {id:string}).id);
-      return [[101,"项目窗口",true],[102,"文档窗口",true]];
+    case "island_git":return overlayFixture.gitResult;
+    case "island_spectrum":
+      overlayFixture.spectrumReads++;
+      return [10,30,50,70,30,80,30,10];
+    case "island_dock_preview": {
+      const {id,bounds} = payload as {id:string;bounds:number[]|null};
+      overlayFixture.previews.push(id);
+      if (bounds) overlayFixture.previewBounds.push(bounds);
+      return structuredClone(overlayFixture.previewWindows);
+    }
     case "island_media": {
       const {source,action} = payload as {source:string;action:string};
       overlayFixture.mediaActions.push(action);
@@ -131,6 +144,7 @@ mockIPC((command, payload) => {
       if (!overlayFixture.mediaAvailable || (action === "nowPlaying" && !source && !overlayFixture.playing)) {
         return {sources:[], selected:"", playing:false};
       }
+      if (overlayFixture.failTransport && action === "toggle") throw Error("不可用");
       if (action === "toggle") overlayFixture.playing = !overlayFixture.playing;
       return {sources:["播放器 A","播放器 B"], selected:source || "播放器 A",
         title:source === "播放器 B" ? "第二个音源" : overlayFixture.mediaTitle, artist:"演示艺人",

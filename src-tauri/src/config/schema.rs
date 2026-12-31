@@ -51,8 +51,6 @@ pub struct OverlayConfig {
     pub desktop: bool,
     pub hide_fullscreen: bool,
     pub wheel_volume: bool,
-    pub hover_trends: bool,
-    pub hover_apps: bool,
     pub overview_sections: Vec<String>,
     pub music_spectrum: bool,
     #[serde(default)]
@@ -60,7 +58,6 @@ pub struct OverlayConfig {
     pub island_options: std::collections::BTreeMap<String, String>,
     pub dock_preview: bool,
     pub auto_retract: bool,
-    pub island_style: String,
     pub monitor_mode: String,
     pub scene: String,
     pub scenes: Vec<IslandScene>,
@@ -86,8 +83,6 @@ pub struct OverlayConfig {
     pub keep_tray_icons: Vec<String>,
     pub windows_notifications: bool,
     pub coding_notifications: bool,
-    pub quiet_island: bool,
-    pub quiet_until: u32,
     pub notice_duration_ms: u32,
     pub private_previews: bool,
     pub muted_sources: Vec<String>,
@@ -133,8 +128,6 @@ pub struct IslandScene {
     pub island_radius: u8,
     pub island_palette: String,
     pub hide_fullscreen: bool,
-    pub quiet_island: bool,
-    pub quiet_until: u32,
     pub notice_duration_ms: u32,
     pub private_previews: bool,
     pub muted_sources: Vec<String>,
@@ -147,8 +140,6 @@ impl Default for OverlayConfig {
             desktop: false,
             hide_fullscreen: false,
             wheel_volume: false,
-            hover_trends: false,
-            hover_apps: false,
             overview_sections: ["music", "coding", "metrics", "apps", "unread"]
                 .map(String::from)
                 .to_vec(),
@@ -156,8 +147,7 @@ impl Default for OverlayConfig {
             island_options: Default::default(),
             dock_preview: false,
             auto_retract: false,
-            island_style: "classic".into(),
-            monitor_mode: "fixed".into(),
+            monitor_mode: "follow".into(),
             scene: "custom".into(),
             scenes: vec![],
             notice_rules: vec![],
@@ -179,8 +169,6 @@ impl Default for OverlayConfig {
             keep_tray_icons: vec![],
             windows_notifications: false,
             coding_notifications: false,
-            quiet_island: false,
-            quiet_until: 0,
             notice_duration_ms: 4800,
             private_previews: false,
             muted_sources: vec![],
@@ -249,4 +237,4 @@ impl Default for AppConfig {
     }
 }
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 4;
+pub const CURRENT_SCHEMA_VERSION: u32 = 5;

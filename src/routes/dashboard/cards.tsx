@@ -23,7 +23,6 @@ export function MetricCard({
       <Card
         className="dashboard-card dashboard-card--third"
         styles={{ body: { minWidth: 0 } }}
-        style={{ borderRadius: 10 }}
       >
         <Statistic title={title} value={value} precision={precision} suffix={suffix} />
         <CardLines lines={lines} />
@@ -55,7 +54,6 @@ export function NetworkCard({
       <Card
         className="dashboard-card dashboard-card--half"
         styles={{ body: { minWidth: 0 } }}
-        style={{ borderRadius: 10 }}
       >
         <Typography.Text type="secondary">网速</Typography.Text>
         <SpeedRow>
@@ -95,7 +93,6 @@ export function GpuCard({ gpus }: { gpus: GpuHw[] }) {
       <Card
         className="dashboard-card dashboard-card--third"
         styles={{ body: { minWidth: 0 } }}
-        style={{ borderRadius: 10 }}
       >
         <Statistic title="显卡" value={usage ?? "--"} precision={1} suffix={usage == null ? undefined : "%"} />
         <CardLines
@@ -149,7 +146,6 @@ export function DiskCard({ disks }: { disks: DiskHw[] }) {
       <Card
         className="dashboard-card dashboard-card--half"
         styles={{ body: { minWidth: 0 } }}
-        style={{ borderRadius: 10 }}
       >
         <Typography.Text type="secondary">硬盘</Typography.Text>
         <SpeedRow>

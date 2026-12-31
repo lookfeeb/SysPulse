@@ -18,10 +18,9 @@ pub fn normalize(cfg: &mut AppConfig) -> bool {
     }
     normalize_overlay_item_groups(&mut cfg.overlay.items);
     let o = &mut cfg.overlay;
-    if !matches!(o.island_style.as_str(), "classic" | "adaptive") {
-        o.island_style = "classic".into();
-    }
     let mut sections = std::collections::HashSet::new();
+    o.island_options.remove("smart");
+    o.island_options.remove("exceptions");
     o.island_options
         .retain(|key, value| key.len() <= 200 && !value.is_empty() && value.len() <= 1024);
     while o.island_options.len() > 256 {
@@ -36,12 +35,8 @@ pub fn normalize(cfg: &mut AppConfig) -> bool {
     if o.overview_sections.is_empty() {
         o.overview_sections = vec!["metrics".into()];
     }
-    if o.hover_apps {
-        o.hover_trends = false;
-    }
-    if !matches!(o.monitor_mode.as_str(), "fixed" | "follow" | "all") {
-        o.monitor_mode = "fixed".into();
-    }
+    // Retire manual screen selection without changing the dock edge or offset.
+    o.monitor_mode = "follow".into();
     let mut names = std::collections::HashSet::new();
     o.scenes.retain(|p| {
         matches!(p.name.as_str(), "custom" | "office" | "game" | "coding")
@@ -93,12 +88,6 @@ pub fn normalize(cfg: &mut AppConfig) -> bool {
         .retain(|key| valid_source(key) && seen.insert(key.clone()));
     cfg.overlay.muted_sources.truncate(100);
 
-    // Timed quiet mode stores an absolute Unix second so restarting cannot extend it.
-    if cfg.overlay.quiet_island
-        || i64::from(cfg.overlay.quiet_until) <= chrono::Utc::now().timestamp()
-    {
-        cfg.overlay.quiet_until = 0;
-    }
     if !matches!(cfg.overlay.notice_duration_ms, 3000 | 4800 | 8000 | 15000) {
         cfg.overlay.notice_duration_ms = 4800;
     }
@@ -133,19 +122,12 @@ fn retire_manual_scene(o: &mut super::OverlayConfig) {
         island_radius,
         island_palette,
         hide_fullscreen,
-        quiet_island,
-        quiet_until,
         notice_duration_ms,
         private_previews,
         muted_sources,
         notice_rules
     );
     // Migration must never reveal content that the active profile protected.
-    // Only the old game preset enabled permanent quiet automatically.
-    if personal.name != "game" {
-        o.quiet_island |= personal.quiet_island;
-    }
-    o.quiet_until = o.quiet_until.max(personal.quiet_until);
     o.private_previews |= personal.private_previews;
     for key in &personal.muted_sources {
         if !o.muted_sources.contains(key) {
@@ -215,20 +197,32 @@ mod tests {
     }
 
     #[test]
-    fn island_style_preserves_old_configs_and_round_trips() {
-        let mut cfg = AppConfig {
-            overlay: serde_json::from_str(r#"{"desktop":true,"hoverApps":true}"#).unwrap(),
-            ..AppConfig::default()
-        };
-        assert_eq!(cfg.overlay.island_style, "classic");
+    fn retired_island_preferences_are_ignored_on_load_and_removed_on_save() {
         for style in ["adaptive", "classic", "unknown"] {
-            cfg.overlay.island_style = style.into();
+            let mut cfg: AppConfig = serde_json::from_value(serde_json::json!({"overlay":{
+                "desktop":true,"hoverApps":true,"hoverTrends":true,"islandStyle":style
+            }}))
+            .unwrap();
             normalize(&mut cfg);
-            let expected = if style == "unknown" { "classic" } else { style };
-            assert_eq!(cfg.overlay.island_style, expected);
-            assert!(cfg.overlay.hover_apps);
+            assert!(cfg.overlay.desktop);
             let saved = toml::to_string(&cfg).unwrap();
+            for field in ["islandStyle", "hoverApps", "hoverTrends"] {
+                assert!(!saved.contains(field));
+            }
             assert_eq!(toml::from_str::<AppConfig>(&saved).unwrap(), cfg);
+        }
+    }
+
+    #[test]
+    fn island_follows_cursor_after_migrating_manual_screen_modes() {
+        for mode in ["fixed", "all", "follow"] {
+            let mut cfg = AppConfig::default();
+            cfg.overlay.monitor_mode = mode.into();
+            cfg.overlay.island_options.insert("spin".into(), "0".into());
+            normalize(&mut cfg);
+            assert_eq!(cfg.overlay.monitor_mode, "follow");
+            assert_eq!(cfg.overlay.island_options["spin"], "0");
+            assert!(!normalize(&mut cfg));
         }
     }
 
@@ -249,8 +243,7 @@ mod tests {
             ..AppConfig::default()
         };
         normalize(&mut cfg);
-        assert_eq!(cfg.overlay.monitor_mode, "fixed");
-        assert!(cfg.overlay.hover_apps && !cfg.overlay.hover_trends);
+        assert_eq!(cfg.overlay.monitor_mode, "follow");
         assert_eq!(cfg.overlay.notice_rules.len(), 1);
         assert_eq!(cfg.overlay.notice_rules[0].duration_ms, 8000);
         let mut snapshot = serde_json::to_value(&cfg.overlay).unwrap();
@@ -265,25 +258,23 @@ mod tests {
     }
 
     #[test]
-    fn legacy_manual_quiet_preferences_survive_scene_retirement() {
-        for (name, permanent, until) in [
-            ("office", true, 0),
-            ("coding", false, u32::MAX),
-            ("game", false, u32::MAX),
-        ] {
-            let mut cfg = AppConfig::default();
-            let mut snapshot = serde_json::to_value(&cfg.overlay).unwrap();
-            snapshot["name"] = "custom".into();
-            cfg.overlay
-                .scenes
-                .push(serde_json::from_value(snapshot).unwrap());
-            cfg.overlay.scene = name.into();
-            cfg.overlay.quiet_island = permanent;
-            cfg.overlay.quiet_until = until;
-            normalize(&mut cfg);
-            assert_eq!(cfg.overlay.quiet_island, permanent);
-            assert_eq!(cfg.overlay.quiet_until, until);
-        }
+    fn legacy_scene_keeps_privacy_and_source_mutes_only() {
+        let mut cfg = AppConfig::default();
+        let mut snapshot = serde_json::to_value(&cfg.overlay).unwrap();
+        snapshot["name"] = "custom".into();
+        snapshot["quietIsland"] = true.into();
+        snapshot["quietUntil"] = u32::MAX.into();
+        snapshot["privatePreviews"] = true.into();
+        snapshot["mutedSources"] = serde_json::json!(["windows:Mail"]);
+        cfg.overlay
+            .scenes
+            .push(serde_json::from_value(snapshot).unwrap());
+        cfg.overlay.scene = "office".into();
+        normalize(&mut cfg);
+        assert!(cfg.overlay.private_previews);
+        assert_eq!(cfg.overlay.muted_sources, ["windows:Mail"]);
+        let saved = toml::to_string(&cfg).unwrap();
+        assert!(!saved.contains("quietIsland") && !saved.contains("quietUntil"));
     }
 
     #[test]
@@ -295,7 +286,6 @@ mod tests {
             .scenes
             .push(serde_json::from_value(snapshot).unwrap());
         cfg.overlay.scene = "game".into();
-        cfg.overlay.quiet_island = true;
         cfg.overlay.private_previews = true;
         cfg.overlay.hide_fullscreen = true;
         cfg.overlay.island_font_size = 17;
@@ -303,7 +293,7 @@ mod tests {
         assert!(normalize(&mut cfg));
         let o = &cfg.overlay;
         assert_eq!(o.scene, "custom");
-        assert!(!o.quiet_island && !o.hide_fullscreen && o.private_previews);
+        assert!(!o.hide_fullscreen && o.private_previews);
         assert_eq!(o.monitor_mode, "follow");
         assert_eq!(
             o.scenes
@@ -378,7 +368,6 @@ fn island_phase3_migration() {
     let mut cfg:AppConfig=serde_json::from_str(r#"{"overlay":{"desktop":true,"islandStyle":"adaptive","trayPins":["demo.exe"],"musicSpectrum":true}}"#).unwrap();
     normalize(&mut cfg);
     assert!(cfg.overlay.music_spectrum && cfg.overlay.island_options.is_empty());
-    assert_eq!(cfg.overlay.island_style, "adaptive");
     cfg.overlay.island_options.insert("spin".into(), "0".into());
     let value = serde_json::to_value(&cfg).unwrap();
     assert_eq!(value["overlay"]["islandOptions"]["spin"], "0");

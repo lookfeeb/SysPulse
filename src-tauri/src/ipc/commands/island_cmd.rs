@@ -12,6 +12,8 @@ pub(crate) mod hooks;
 #[cfg(windows)]
 mod notifications;
 #[cfg(windows)]
+mod process;
+#[cfg(windows)]
 pub(crate) mod takeover;
 #[cfg(windows)]
 mod tray_apps;
@@ -480,8 +482,8 @@ pub async fn island_system_activity(app: AppHandle) -> serde_json::Value {
         return serde_json::Value::Null;
     }
     let on = |k: &str| cfg.island_options.get(k).is_some_and(|x| x == "1");
-    let (copy, usb, smart) = (on("copy"), on("usb"), on("smart"));
-    tauri::async_runtime::spawn_blocking(move || system::read(copy, usb, smart))
+    let (copy, usb) = (on("copy"), on("usb"));
+    tauri::async_runtime::spawn_blocking(move || system::read(copy, usb))
         .await
         .unwrap_or_default()
 }

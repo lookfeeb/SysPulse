@@ -298,7 +298,7 @@ export type IslandDisplay = { name: string; x: number; y: number; scale: number;
 export type IslandEdge = "top" | "left" | "right"
 export type IslandMedia = { sources: string[]; selected: string; title: string; artist: string; cover: string | null; playing: boolean; canToggle: boolean; canNext: boolean; canPrevious: boolean; canSeek: boolean; elapsed: number; duration: number }
 export type IslandRule = { source: string; durationMs: number }
-export type IslandScene = { name: string; items: OverlayItem[]; islandFont: string; islandFontSize: number; islandIconSize: number; islandOpacity: number; islandRadius: number; islandPalette: string; hideFullscreen: boolean; quietIsland: boolean; quietUntil: number; noticeDurationMs: number; privatePreviews: boolean; mutedSources: string[]; noticeRules: IslandRule[] }
+export type IslandScene = { name: string; items: OverlayItem[]; islandFont: string; islandFontSize: number; islandIconSize: number; islandOpacity: number; islandRadius: number; islandPalette: string; hideFullscreen: boolean; noticeDurationMs: number; privatePreviews: boolean; mutedSources: string[]; noticeRules: IslandRule[] }
 export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
 export type LargeFile = { path: string; sizeBytes: number }
 export type LargeFileScanArgs = { root: string; minSizeMb: number; limit: number }
@@ -312,7 +312,7 @@ export type NetworkConfig = { monitorMode: NetworkMonitorMode; monitorInterfaces
 export type NetworkMonitorMode = "all" | "specified"
 export type NetworkSnapshot = { interfaces: InterfaceStats[]; total: InterfaceStats; sampleIntervalMs: number }
 export type OpenPathArgs = { path: string }
-export type OverlayConfig = { desktop: boolean; hideFullscreen: boolean; wheelVolume: boolean; hoverTrends: boolean; hoverApps: boolean; overviewSections: string[]; musicSpectrum: boolean; islandOptions?: Partial<{ [key in string]: string }>; dockPreview: boolean; autoRetract: boolean; islandStyle: string; monitorMode: string; scene: string; scenes: IslandScene[]; noticeRules: IslandRule[];
+export type OverlayConfig = { desktop: boolean; hideFullscreen: boolean; wheelVolume: boolean; overviewSections: string[]; musicSpectrum: boolean; islandOptions?: Partial<{ [key in string]: string }>; dockPreview: boolean; autoRetract: boolean; monitorMode: string; scene: string; scenes: IslandScene[]; noticeRules: IslandRule[];
 /**
  * Enable threshold-based hardware notices in the overlay.
  */
@@ -324,7 +324,7 @@ clipboardHistory: boolean; bandwidthMonitor: boolean; islandFont: string; island
 /**
  * Leave these pinned apps in their original Windows tray positions.
  */
-keepTrayIcons: string[]; windowsNotifications: boolean; codingNotifications: boolean; quietIsland: boolean; quietUntil: number; noticeDurationMs: number; privatePreviews: boolean; mutedSources: string[]; anchor: IslandAnchor | null; items: OverlayItem[] }
+keepTrayIcons: string[]; windowsNotifications: boolean; codingNotifications: boolean; noticeDurationMs: number; privatePreviews: boolean; mutedSources: string[]; anchor: IslandAnchor | null; items: OverlayItem[] }
 export type OverlayItem = "net-down" | "net-up" | "cpu" | "cpu-freq" | "mem" | "disk-read" | "disk-write" | "gpu" | "cpu-temp" | "gpu-temp" | "gpu-usage" | "disk-temp" | "fan-rpm" | "mb-temp"
 export type OverlayTooltipRegion = { key: string; left: number; top: number; right: number; bottom: number }
 export type OverlayTooltipRegionsArgs = { regions: OverlayTooltipRegion[] }

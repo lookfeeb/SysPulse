@@ -57,44 +57,43 @@ with sync_playwright() as p:
     page.set_default_timeout(5000)
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
-    for style in ("adaptive", "classic"):
-        for edge in ("right", "left", "top"):
-            page.goto("http://127.0.0.1:5186/tests/ui/overlay.html")
-            page.wait_for_function("()=>!!window.overlayFixture")
-            page.mouse.move(910, 690)
-            page.evaluate("""async ([edge, islandStyle])=>{
-                window.f=window.overlayFixture;
-                await f.island(true,edge);
-                await f.preferences({islandStyle,hoverApps:true,islandOptions:{theme:"light",errors:"0"}});
-                await f.publish(46000,24000,11);
-                window.task=(state,detail)=>window.emitFixture("island:tasks", [{
-                    id:"test-id",source:"Codex",detail,updated:Date.now(),elapsed:null,
-                    state,quota:[],quotaAt:0
-                }]);
-                await task("running","分析中");
-            }""", [edge, style])
-            page.wait_for_selector(".ov-strip[data-activity=coding]")
-            check(page, ".compiler")
-            gif = "--gif" in sys.argv and style == "adaptive" and edge == "right"
-            if gif:
-                page.evaluate('()=>f.preferences({islandOptions:{theme:"light",errors:"0"}})')
-                record(page, ".ov-strip", "task-strip")
-            page.evaluate('()=>task("waiting")')
-            assert sample(page, ".compiler")[0] == "none"
-            page.evaluate('()=>task("running","分析中")')
-            page.locator(".ov-strip").hover()
-            page.wait_for_selector(".summary-open")
-            check(page, ".task-summary")
-            if gif:
-                page.evaluate('()=>f.preferences({islandOptions:{theme:"light",errors:"0"}})')
-                record(page, ".island-panel", "task-hover")
-            page.evaluate('()=>task("running","执行测试")')
-            assert "执行测试" in page.locator(".summary-open").inner_text()
-            page.evaluate('()=>task("waiting")')
-            assert sample(page, ".task-summary")[0] == "none"
-            page.evaluate('()=>task("done")')
-            assert not page.locator(".task-summary").is_visible()
-            assert not page.evaluate('()=>document.getAnimations().some(a=>a.animationName?.startsWith("task-"))')
-            assert not errors, errors
-            print(style, edge, "OK", flush=True)
+    for edge in ("right", "left", "top"):
+        page.goto("http://127.0.0.1:5186/tests/ui/overlay.html")
+        page.wait_for_function("()=>!!window.overlayFixture")
+        page.mouse.move(910, 690)
+        page.evaluate("""async (edge)=>{
+            window.f=window.overlayFixture;
+            await f.island(true,edge);
+            await f.preferences({islandOptions:{theme:"light",errors:"0"}});
+            await f.publish(46000,24000,11);
+            window.task=(state,detail)=>window.emitFixture("island:tasks", [{
+                id:"test-id",source:"Codex",detail,updated:Date.now(),elapsed:null,
+                state,quota:[],quotaAt:0
+            }]);
+            await task("running","分析中");
+        }""", edge)
+        page.wait_for_selector(".ov-strip[data-activity=coding]")
+        check(page, ".compiler")
+        gif = "--gif" in sys.argv and edge == "right"
+        if gif:
+            page.evaluate('()=>f.preferences({islandOptions:{theme:"light",errors:"0"}})')
+            record(page, ".ov-strip", "task-strip")
+        page.evaluate('()=>task("waiting")')
+        assert sample(page, ".compiler")[0] == "none"
+        page.evaluate('()=>task("running","分析中")')
+        page.locator(".ov-strip").hover()
+        page.wait_for_selector(".summary-open")
+        check(page, ".task-summary")
+        if gif:
+            page.evaluate('()=>f.preferences({islandOptions:{theme:"light",errors:"0"}})')
+            record(page, ".island-panel", "task-hover")
+        page.evaluate('()=>task("running","执行测试")')
+        assert "执行测试" in page.locator(".summary-open").inner_text()
+        page.evaluate('()=>task("waiting")')
+        assert sample(page, ".task-summary")[0] == "none"
+        page.evaluate('()=>task("done")')
+        assert not page.locator(".task-summary").is_visible()
+        assert not page.evaluate('()=>document.getAnimations().some(a=>a.animationName?.startsWith("task-"))')
+        assert not errors, errors
+        print(edge, "OK", flush=True)
     browser.close()

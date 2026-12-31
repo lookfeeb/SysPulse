@@ -30,6 +30,34 @@ impl Tool {
         }
     }
 
+    // Read event tags only. Task state and the visible phase must agree.
+    fn thought_detail(self, v: &Value) -> Option<&'static str> {
+        let p = &v["payload"];
+        match self {
+            Self::Codex => {
+                let kind = match p["type"].as_str()? {
+                    "item_started" | "item_completed" => p["item"]["type"].as_str()?,
+                    other => other,
+                };
+                match kind {
+                    "Reasoning"
+                    | "reasoning"
+                    | "agent_reasoning"
+                    | "agent_reasoning_raw_content" => Some("推理中"),
+                    "Thinking" | "thinking" => Some("思考中"),
+                    _ => None,
+                }
+            }
+            Self::Claude => v["message"]["content"]
+                .as_array()?
+                .iter()
+                .any(|p| matches!(p["type"].as_str(), Some("thinking" | "redacted_thinking")))
+                .then_some("思考中"),
+            Self::Gemini => (!v["thoughts"].as_array()?.is_empty()).then_some("思考中"),
+            Self::Antigravity => None,
+        }
+    }
+
     fn accepts(self, path: &Path) -> bool {
         let name = path
             .file_name()
@@ -429,6 +457,39 @@ impl SessionWatch {
     }
 }
 
+// Hooks carry only a source name. Coalesce fallback signals, never actual session results.
+#[derive(Default)]
+struct HookFallbacks {
+    pending: HashMap<&'static str, Instant>,
+    last: HashMap<String, Instant>,
+}
+
+impl HookFallbacks {
+    fn signal(&mut self, name: &'static str, now: Instant) {
+        if !self
+            .last
+            .get(name)
+            .is_some_and(|at| now.duration_since(*at) < Duration::from_secs(4))
+        {
+            self.pending.entry(name).or_insert(now);
+        }
+    }
+    fn completed(&mut self, name: &str, now: Instant) {
+        self.pending.remove(name);
+        self.last.insert(name.into(), now);
+    }
+    fn flush(&mut self, now: Instant, mut notify: impl FnMut(&str)) {
+        self.pending.retain(|&name, start| {
+            if now.duration_since(*start) < Duration::from_millis(1800) {
+                return true;
+            }
+            self.last.insert(name.into(), now);
+            notify(name);
+            false
+        });
+    }
+}
+
 pub(super) fn start(app: AppHandle) {
     let Some(home) = dirs::home_dir() else {
         return;
@@ -437,8 +498,7 @@ pub(super) fn start(app: AppHandle) {
         let mut session = None;
         let mut tick = 0;
         let mut signals = vec![];
-        let mut last = HashMap::<String, Instant>::new();
-        let mut pending = Vec::<(&str, Instant)>::new();
+        let mut hooks = HookFallbacks::default();
         while !crate::app::is_shutting_down() {
             let cfg = app.state::<AppState>().config.snapshot().overlay;
             if cfg.desktop && cfg.coding_notifications {
@@ -448,14 +508,10 @@ pub(super) fn start(app: AppHandle) {
                     }
                 } else {
                     signals.clear();
+                    hooks.pending.clear();
                 }
                 for name in signals.iter().filter_map(|s| s.take()) {
-                    if !last
-                        .get(name)
-                        .is_some_and(|t| t.elapsed() < Duration::from_secs(4))
-                    {
-                        pending.push((name, Instant::now()));
-                    }
+                    hooks.signal(name, Instant::now());
                 }
                 if session.is_none() && tick == 0 {
                     match SessionWatch::new(&home) {
@@ -470,25 +526,16 @@ pub(super) fn start(app: AppHandle) {
                     let finished = w.collect();
                     w.tasks.publish(&app, tick == 0);
                     for notice in finished {
-                        let name = notice.source.as_str();
-                        if let Some(i) = pending.iter().position(|(n, _)| *n == name) {
-                            pending.remove(i);
-                        }
-                        last.insert(notice.source.clone(), Instant::now());
+                        hooks.completed(&notice.source, Instant::now());
                         let _ = notice.send(&app);
                     }
                 }
-                pending.retain(|(name, start)| {
-                    if start.elapsed() < Duration::from_millis(1800) {
-                        return true;
-                    }
+                hooks.flush(Instant::now(), |name| {
                     let _ = Notice::coding(name).send(&app);
-                    false
                 });
                 tick = (tick + 1) % 20;
             } else {
-                last.clear();
-                pending.clear();
+                hooks = HookFallbacks::default();
                 if session.is_some() {
                     tasks::clear();
                 }
@@ -509,6 +556,24 @@ pub(super) fn start(app: AppHandle) {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn hook_bursts_only_fall_back_once_per_source() {
+        let mut hooks = HookFallbacks::default();
+        let start_instant = Instant::now();
+        let at = |ms| start_instant + Duration::from_millis(ms);
+        hooks.signal("Codex", at(0));
+        hooks.signal("Codex", at(800));
+        hooks.signal("Claude Code", at(1000));
+        hooks.completed("Claude Code", at(1100));
+        hooks.flush(at(1799), |_| panic!("too early"));
+        let mut sent = vec![];
+        hooks.flush(at(1800), |name| sent.push(name.to_owned()));
+        assert_eq!(sent, ["Codex"]);
+        hooks.signal("Codex", at(2000));
+        hooks.flush(at(4500), |_| panic!("duplicate"));
+        hooks.signal("Codex", at(6000));
+        assert_eq!(hooks.pending.len(), 1);
+    }
     #[test]
     fn codex_uses_only_the_current_final_answer_and_limits_unicode() {
         let end = json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"a"}});

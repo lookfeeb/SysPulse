@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { noticePin, showBanner, type Notice } from "./noticePreferences";
-import { isQuiet, timedQuiet } from "../src/utils/islandTiming";
 import type { OverlayConfig } from "@/bindings";
 
 const notice: Notice = {kind:"windows", source:"微信", title:"Notion", body:"QQ", at:0};
@@ -15,32 +14,18 @@ describe("notification shortcuts", () => {
     expect(noticePin({...notice, kind:"preview"}, ["wechat.exe"])).toBeUndefined();
   });
 
-  it("isolates feeds and allows explicit previews in quiet mode", () => {
-    const cfg = { mutedSources:["windows:Codex"], quietIsland:false } as OverlayConfig;
-    expect(showBanner({...notice, source:"Codex"}, cfg)).toBe(false);
-    expect(showBanner({...notice, source:"Codex", kind:"coding"}, cfg)).toBe(true);
-    expect(showBanner(notice, cfg)).toBe(true);
-    cfg.quietIsland = true;
-    expect(showBanner(notice, cfg)).toBe(false);
-    expect(showBanner({...notice, kind:"preview"}, cfg)).toBe(true);
-  });
-});
-
-describe("timed quiet mode", () => {
-  it("uses a fixed deadline that survives a restart", () => {
-    const start = 1800000000000;
-    const cfg = timedQuiet(15, start);
-    expect(cfg.quietUntil).toBe(1800000900);
-    expect(isQuiet(cfg, start + 899999)).toBe(true);
-    expect(isQuiet(structuredClone(cfg), start + 900000)).toBe(false);
-    expect(isQuiet({quietIsland:true, quietUntil:0}, start)).toBe(true);
+  it("isolates feeds and allows explicit previews", () => {
+    const cfg = { mutedSources:["windows:Codex"] } as OverlayConfig;
+    const windows = {...notice, source:"Codex"};
+    const coding: Notice = {...windows, kind:"coding"};
+    expect(showBanner(windows, cfg)).toBe(false);
+    expect(showBanner(coding, cfg)).toBe(true);
+    expect(showBanner({...coding, paired:{coding,windows}}, cfg)).toBe(false);
+    expect(showBanner({...windows, kind:"preview"}, cfg)).toBe(true);
   });
 
-  it("keeps manual previews available and preserves source mutes on expiry", () => {
-    const cfg = { ...timedQuiet(60), mutedSources: ["windows:微信"] } as OverlayConfig;
-    expect(showBanner({...notice, source:"Mail"}, cfg)).toBe(false);
-    expect(showBanner({...notice, kind:"preview"}, cfg)).toBe(true);
-    cfg.quietUntil = 1;
+  it("ignores obsolete settings without losing source mutes", () => {
+    const cfg = {quietIsland:true, quietUntil:4294967295, mutedSources:["windows:微信"]} as unknown as OverlayConfig;
     expect(showBanner({...notice, source:"Mail"}, cfg)).toBe(true);
     expect(showBanner(notice, cfg)).toBe(false);
   });

@@ -6,7 +6,6 @@ import { button, el } from "./toolElements";
 import type { OverlayConfig, IslandMedia } from "@/bindings";
 import "./tools.css";
 
-import { islandStyle } from "@/utils/islandAppearance";
 import { codingView, type CodingTask } from "./coding";
 
 const labels = { music: "音乐", coding:"编程任务", efficiency:"监控与效率" };
@@ -119,16 +118,18 @@ function mediaView(body: HTMLElement, refit: () => void, initial: string,
     selected = source.value;
     player.hidden = true;
     message.textContent = "正在切换音源…";
+    refit();
     void refresh();
   };
   async function refresh(action = "read", snapshot?: IslandMedia, target?: number) {
     const current = ++request;
     window.clearTimeout(timer);
+    const controls = [progress, prev, toggle, next, source];
+    const disabled = controls.map(control => control.disabled);
     if (action !== "read") {
       transport.setAttribute("aria-busy", "true");
       editing = false;
-      progress.disabled = true;
-      prev.disabled = toggle.disabled = next.disabled = source.disabled = true;
+      for (const control of controls) control.disabled = true;
     }
     let delay = 1100;
     const hidden = player.hidden;
@@ -153,7 +154,7 @@ function mediaView(body: HTMLElement, refit: () => void, initial: string,
         editing = false;
         if (hover) hover.track = undefined;
         if (previous.length) {
-          cover.textContent = "♫";
+          recordCover(cover, player, null, false);
           title.textContent = title.title = artist.textContent = artist.title = "";
           track.removeAttribute("aria-label");
         }
@@ -203,6 +204,7 @@ function mediaView(body: HTMLElement, refit: () => void, initial: string,
         player.hidden = true;
         message.textContent = mini ? "" : "读取媒体会话失败，稍后重试";
       } else {
+        controls.forEach((control, i) => { control.disabled = disabled[i]; });
         message.textContent = "播放器未接受操作";
       }
       delay = 2300;
@@ -230,12 +232,13 @@ export async function installTools(panel: HTMLElement, refit: () => void, hooks:
 }) {
   const efficiency = installEfficiency(hooks,refit);
   let active: Tool | undefined;
-  let gitEnabled = true;
+  let coding: ReturnType<typeof codingView> | undefined;
   let tasks: CodingTask[] = [];
   await listen<CodingTask[]>("island:tasks", ({payload}) => {
     if (hooks.desktop() && hooks.coding()) {
       tasks = payload;
       hooks.onTasks(tasks);
+      coding?.sync();
     }
   });
   let stop = () => {};
@@ -244,19 +247,20 @@ export async function installTools(panel: HTMLElement, refit: () => void, hooks:
   let preview: HTMLElement | undefined;
   const reset = () => {
     stop();
+    coding = undefined;
     preview = undefined;
     stop = () => {};
     active = undefined;
   };
-  function show(tool: Tool) {
+  function show(tool: Tool, session?: string, returnTo?: () => void) {
     if (!hooks.desktop()) return;
     reset();
     hooks.enter();
     active = tool;
     const card = el("section", "app-card tools-card");
     const head = el("header", "island-heading");
-    const back = button("‹", hooks.back, "island-control");
-    back.setAttribute("aria-label", "返回应用");
+    const back = button("‹", returnTo ?? hooks.back, "island-control");
+    back.setAttribute("aria-label", returnTo ? "返回通知中心" : "返回应用");
     const close = button("×", hooks.close, "island-control");
     close.setAttribute("aria-label", "收起");
     head.append(back, el("strong", "", labels[tool]), close);
@@ -267,14 +271,16 @@ export async function installTools(panel: HTMLElement, refit: () => void, hooks:
       source = data.selected;
       if (data.playing) playingSource = source;
     });
-    if (tool === "coding") gitEnabled = hooks.config()?.islandOptions?.git !== "0";
-    if (tool === "coding") stop = codingView(body, () => tasks, refit, hooks.close, hooks.config);
+    if (tool === "coding") {
+      coding = codingView(body, () => tasks, refit, hooks.close, hooks.config, session);
+      stop = coding.dispose;
+    }
     if (tool === "efficiency") stop = efficiency.view(body);
     refit();
   }
   return {
     reset,
-    showCoding: () => show("coding"),
+    showCoding: (session?: string, back?: () => void) => show("coding", session, back),
     configure() {
       const rebuild = efficiency.configure();
       if (!hooks.desktop() || !hooks.coding()) {
@@ -285,8 +291,8 @@ export async function installTools(panel: HTMLElement, refit: () => void, hooks:
       if (!hooks.desktop()) {
         source = playingSource = "";
         reset();
-      } else if(active==="coding" && gitEnabled!==(hooks.config()?.islandOptions?.git!=="0")) {
-        show(active);
+      } else if (active === "coding") {
+        coding?.sync();
       } else if (active === "efficiency") {
         if (rebuild) show(active);
         else refit();
@@ -305,13 +311,12 @@ export async function installTools(panel: HTMLElement, refit: () => void, hooks:
     },
     nav() {
       const bar = el("nav", "island-tools");
-      const compact = islandStyle(hooks.config()) !== "classic";
       for (const tool of Object.keys(labels) as Tool[]) {
         if (tool === "coding" && !hooks.coding()) continue;
-        const label = { music:"音乐",coding:"编程",efficiency:"更多" }[tool];
-        const item = button(label, () => show(tool), "tool-" + tool);
+        const item = button("", () => show(tool), "tool-" + tool);
         item.title = item.ariaLabel = labels[tool];
-        if (compact) setButtonIcon(item, navIcons[tool]);
+        setButtonIcon(item, navIcons[tool]);
+        item.append(el("span","",tool === "efficiency" ? "监控与效率" : labels[tool]));
         bar.append(item);
       }
       return bar;

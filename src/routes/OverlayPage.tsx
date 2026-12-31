@@ -132,11 +132,11 @@ export function OverlaySettingsCard() {
         </div>
         <div className="overlay-hint placement-tip">
           {ov.desktop
-            ? "拖到顶部或左右两侧即可吸附并记住位置。单击展开后点齿轮打开设置，右键可切回任务栏。"
+            ? "拖到顶部或左右两侧即可吸附并记住位置。单击展开概览，点齿轮打开设置。"
             : "磁贴贴合任务栏通知区域，双击打开设置。"}
         </div>
       </section>
-      {ov.desktop ? <IslandSettings config={ov} save={apply} saving={saving}>{metrics}</IslandSettings> : metrics}
+      {ov.desktop ? <IslandSettings config={ov} save={apply} saving={saving} /> : metrics}
 
     </Space>
   );

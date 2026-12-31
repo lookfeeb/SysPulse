@@ -39,7 +39,7 @@ export function appearance(cfg: OverlayConfig) {
 
 // The anchor is the single source of truth, including after a native drag.
 export function islandStyle(cfg?: OverlayConfig) {
-  if (!cfg?.desktop || cfg.islandStyle !== "adaptive") return "classic";
+  if (!cfg?.desktop) return "taskbar";
   return (cfg.anchor?.edge ?? "top") === "top" ? "notch" : "dock";
 }
 

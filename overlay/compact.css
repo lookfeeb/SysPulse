@@ -1,4 +1,3 @@
-/* Keep the classic measurements and live value nodes intact across switches. */
 .compact-strip, .compact .ov-grid { display: none; }
 .compact .compact-strip {
   display: flex;
@@ -42,8 +41,7 @@
   background: #fff;
   box-shadow: 0 3px 9px #234d8826;
 }
-.compact #root:has([data-key=cpu-temp] .alert-value) .compact-strip [data-metric=cpu],
-.compact #root:has([data-key=mem] .alert-value) .compact-strip [data-metric=mem] { color: #fa632c; }
+.compact .compact-strip [data-metric].alert-value { color: #fa632c; }
 /* Keep the natural minimum in offsetWidth/Height, but anchor the button
    to the actual strip, which grows independently for music and coding. */
 .compact .ov-strip:has(.unread-inbox) {
@@ -167,24 +165,41 @@ body.compact.vertical.expanded #root .island-panel {
 }
 body.compact.vertical.expanded #root .island-panel[data-view] { width: 304px; }
 .compact .island-panel[data-view=inbox] {
+  --inbox-blue: #89c2ff;
+  --inbox-card: #ffffff0e;
+  --inbox-wash: color-mix(in srgb, var(--inbox-blue) 10%, transparent);
+  --inbox-edge: inset 0 0 0 1px color-mix(in srgb, var(--muted) 12%, transparent);
+  max-height: 480px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  padding: 10px;
   border-radius: 20px;
   background: var(--glass);
   box-shadow: var(--edge);
   color: var(--ink);
 }
-.compact .island-panel[data-view=inbox] { padding: 8px; }
+[data-tone=light] .island-panel[data-view=inbox] {
+  --inbox-blue: #195ec4;
+  --inbox-card: #ffffffd6;
+}
 .compact .inbox-heading, .compact .island-panel :is(.inbox-read, .inbox-all) {
   display: flex;
   align-items: center;
   gap: 5px;
 }
 .compact .inbox-heading { padding: 0 7px 4px 9px; }
+.compact [data-view=inbox] .inbox-heading { padding: 0 0 1px 5px; gap: 7px; }
+.inbox-heading > strong { font-size: 14px; font-weight: 650; }
+.inbox-heading > svg { color: var(--inbox-blue); width: 17px; height: 17px; }
 .compact .inbox-total {
-  color: var(--accent);
-  background: var(--chip);
-  font: 600 11px/17px "Segoe UI", sans-serif;
+  color: var(--surface);
+  background: var(--inbox-blue);
+  font: 650 11px/18px "Segoe UI", sans-serif;
+  text-align: center;
+  min-width: 18px;
+  box-sizing: border-box;
   border-radius: 9px;
-  padding: 0 6px;
+  padding: 0 5px;
 }
 .compact .island-panel :is(.inbox-read, .inbox-all) {
   font-size: 12px;
@@ -195,7 +210,10 @@ body.compact.vertical.expanded #root .island-panel[data-view] { width: 304px; }
   min-height: 28px;
 }
 .compact .island-panel .inbox-read { margin-left: auto; padding-inline: 7px; }
-.compact .island-panel .inbox-all { width: 100%; margin-top: 4px; background: var(--chip); }
+.compact [data-view=inbox] :is(.inbox-read, .inbox-all) { color: var(--inbox-blue); }
+.compact .island-panel .inbox-all {
+  width: 100%; background: var(--inbox-wash); min-height: 31px; font-weight: 600;
+}
 .compact .inbox-all svg { width: 12px; height: 12px; transform: rotate(180deg); }
 .compact .island-panel .inbox-entry {
   display: block;
@@ -207,6 +225,68 @@ body.compact.vertical.expanded #root .island-panel[data-view] { width: 304px; }
 .compact .inbox-entry .notice-meta span { min-width: 0; }
 .compact .inbox-entry .notice-copy { line-height: 16px; }
 .compact .island-panel :is(.inbox-entry, .inbox-read, .inbox-all):hover { background: var(--hover); }
+
+/* Keep the group action beside the timestamp, leaving the full line for the preview. */
+.inbox-group, .island-panel[data-view=inbox] > .inbox-entry {
+  background: var(--inbox-card);
+  border-radius: 14px;
+  box-shadow: var(--inbox-edge), 0 2px 4px #0c224609;
+  margin: 7px 0 9px;
+}
+.inbox-group {
+  position: relative;
+  max-height: 232px;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.inbox-group:not(.open):is([data-depth="2"],[data-depth="3"]) {
+  margin-bottom: 14px;
+  box-shadow: var(--inbox-edge), 0 10px 0 -6px color-mix(in srgb,var(--muted) 18%,transparent);
+}
+.inbox-group:not(.open)[data-depth="3"] {
+  margin-bottom: 18px;
+  box-shadow: var(--inbox-edge), 0 10px 0 -6px color-mix(in srgb,var(--muted) 18%,transparent),
+    0 20px 0 -12px color-mix(in srgb,var(--muted) 10%,transparent);
+}
+.compact [data-view=inbox] .inbox-entry { padding: 11px 12px; border-radius: 14px; }
+[data-view=inbox] .notice-row { align-items: flex-start; }
+[data-view=inbox] .notice-mark { margin-top: 2px; }
+[data-view=inbox] .notice-meta { line-height: 20px; }
+[data-view=inbox] .notice-copy strong { margin-top: 4px; }
+[data-view=inbox] .notice-copy :is(strong,small) { line-height: 18px; }
+.island-panel[data-view=inbox] .notice-copy .reply-excerpt {
+  line-height: 18px; font-weight: 400; color: var(--ink-soft); text-wrap: pretty;
+}
+.inbox-group > :first-child .notice-meta { padding-right: 32px; gap: 5px; }
+.inbox-group .notice-meta svg { flex: none; width: 13px; height: 13px; color: var(--muted); }
+.inbox-group.open .notice-meta svg { rotate: 180deg; }
+.inbox-group .notice-meta .notice-count {
+  color: var(--inbox-blue); background: var(--inbox-wash); font-weight: 600;
+  padding: 0 6px; line-height: 17px;
+}
+.compact .inbox-group .inbox-read {
+  position: absolute; top: 8px; right: 9px; padding: 0;
+  width: 26px; min-height: 26px; border-radius: 50%;
+  background: var(--inbox-wash); box-shadow: var(--inbox-edge);
+}
+.compact .inbox-group .inbox-read:is(:hover,:focus-visible) {
+  color: var(--surface); background: var(--inbox-blue);
+}
+.inbox-group .inbox-read svg { stroke-width: 2.5; }
+.inbox-group.open > :first-child time,
+.inbox-group.open > :first-child .notice-copy > :not(.notice-meta),
+.inbox-group.open .inbox-entry:not(:first-child) :is(.notice-mark,.notice-meta span) { display: none; }
+.inbox-group.open > :first-child .notice-mark:not(.calendar) { width: 24px; height: 24px; margin: 0; }
+.inbox-group.open > :first-child .notice-row { align-items: center; }
+.compact .inbox-group.open .inbox-entry:not(:first-child) {
+  border-top: var(--divider); border-radius: 0; padding: 8px 13px;
+}
+.inbox-group.open .inbox-entry:not(:first-child) .notice-meta { float: right; margin-left: 8px; }
+.inbox-group.open .inbox-entry:not(:first-child) strong { margin: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  [data-view=inbox] button { transition: background-color .15s, color .15s; }
+  .inbox-group .notice-meta svg { transition: rotate .18s; }
+}
 .compact .trend-card {
   grid-template-columns: 1fr;
   gap: 0;
@@ -366,10 +446,10 @@ body.compact.vertical.expanded #root .island-panel[data-view] { width: 304px; }
   grid-template-columns: repeat(auto-fit, 38px);
   grid-auto-rows: 38px;
   gap: 12px 9px;
-  padding: 10px 6px;
+  padding: 10px 6px 17px;
   margin: 2px -6px -8px;
   max-height: 88px;
-  scroll-padding-block: 10px;
+  scroll-padding-block: 10px 17px;
 }
 .compact .island-panel .app-pin { width: 38px; height: 38px; border-radius: 11px; }
 .compact.vertical .island-panel .app-pin .pin-art {
@@ -399,9 +479,7 @@ body.compact.vertical.expanded #root .island-panel[data-view] { width: 304px; }
 .compact #root [data-view=apps] .notice-mark { width: 34px; height: 34px; }
 .compact .notice-surface .notice-meta span:first-child { min-width: 0; }
 .compact .island-tools {
-  margin-top: 12px;
-  padding-top: 8px;
-  border-top: 1px solid color-mix(in srgb, var(--muted) 22%, transparent);
+  margin: 9px 0 3px;
   gap: 5px;
 }
 .compact .island-tools button {

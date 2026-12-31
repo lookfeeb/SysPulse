@@ -3,9 +3,6 @@
 #root .dock-peek button,#root .dock-peek .peek-name {min-width:0;flex:1;color:white;font-size:11px}
 #root .dock-peek button:hover{box-shadow:inset 0 0 0 2px var(--system-accent,#72baff)}
 #root .dock-peek .peek-next{max-width:20px;background:#ffffff23}
-#root[data-dots] .app-pin::before {content:"";position:absolute;bottom:-2px;left:50%;translate:-50%;width:4px;height:4px;border-radius:4px;background:var(--muted);z-index:3}
-#root[data-dots] .app-pin[data-run=front]::before {width:10px;background:var(--accent)}
-#root[data-dots] .app-pin:not([data-unread=""])::before {background:#ff544d;box-shadow:0 0 4px #e52542}
 body.island.expanded #root[data-tone] .island-panel[data-view] {
  --ink:#f6f8ff; --muted:#bfccde; --chip:#bdcfff18; --hover:#cce5ff29;
  --accent:color-mix(in srgb,var(--system-accent,#60afff) 52%,white); --surface:#141720;
@@ -18,13 +15,6 @@ body.island.expanded #root[data-tone=light] .island-panel[data-view] {
 body.island.expanded #root[data-tone] .island-panel:is([data-view=overview],[data-view=tools],[data-view=inbox]),
 body.island.expanded #root[data-tone] .notice-surface {
  background:var(--surface);border-radius:20px;
-}
-body.island.expanded #root[data-glass] .island-panel:is([data-view=overview],[data-view=tools],[data-view=inbox]),
-body.island.expanded #root[data-glass] .notice-surface {
- background:linear-gradient(137deg,#ffffff18,transparent 45%,#678cb316),color-mix(in srgb,var(--surface) 94%,transparent);
- backdrop-filter:blur(20px) saturate(135%);
- /* The native window ends at the card bounds. Keep the shading inside its curve. */
- box-shadow:inset 0 1px 1px #ffffff52,inset 0 0 0 1px #92a4c038,inset 0 -2px 5px #060a150b;
 }
 body.island.vertical #root[data-tone=dark]:not(.retracted) .ov-strip {background:linear-gradient(155deg,#212937f7,#0d111bf7);color:white}
 body.island.vertical #root[data-tone=dark] .strip-activity,body.island.vertical #root[data-tone=dark] .compact-strip span {color:white}
@@ -40,19 +30,9 @@ body.island.expanded #root[data-tone] .island-panel[data-view]{--secondary:var(-
   .system-list:not(:empty):last-child,.system-list:not(:empty):has(+ .reminders:empty) {max-height:200px}
 }
 
-.inbox-group {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;max-height:232px;overflow:auto;scrollbar-width:thin}
-.inbox-group .inbox-entry:not(:first-child){grid-column:1/-1}
 .notice-row[data-priority="3"] .notice-meta span:first-child{color:#e75a43}
 .notice-actions {flex-wrap:wrap}
 .reminder-picker {display:inline-flex;flex-wrap:wrap;gap:3px}
 .reminder-picker input {max-width:62px}
 .reminder-picker select,.notice-priority {font-size:11px;max-width:110px;background:var(--chip);color:var(--ink);border-radius:8px}
 .reminder-picker option,.notice-priority option{background:var(--surface);color:var(--ink)}
-
-.compact .island-panel[data-view=inbox]{max-height:480px;overflow-y:auto;scrollbar-width:thin}
-.inbox-group.open {border-radius:12px;background:var(--chip);margin-bottom:4px}
-.inbox-group.open .inbox-entry:first-child .notice-copy > :not(.notice-meta){display:none}
-.inbox-group.open .inbox-entry:not(:first-child) .notice-meta span:first-child{display:none}
-.inbox-group.open .inbox-entry:not(:first-child) .notice-meta{float:right}
-.inbox-group.open .inbox-entry:not(:first-child){padding:5px 10px 6px 18px}
-.inbox-group.open .inbox-entry:not(:first-child) .notice-mark{display:none}

@@ -69,7 +69,7 @@ body {
   contain: layout paint;
 }
 
-/* All four positions render the same device icons and readings. */
+/* Taskbar readings share an icon for each metric group. */
 .metric-group {
   display: grid;
   grid-template-columns: max-content auto;
@@ -99,7 +99,6 @@ body {
 .metric-group .lbl, .metric-group .ov-net .dir { display: none; }
 .icon-up { color: var(--up-color); }
 .icon-down { color: var(--down-color); }
-/* Saturated strokes on the light taskbar, brighter tints on the dark island. */
 .icon-cpu { color: #1d64cf; }
 .icon-temperature { color: #d84a12; }
 .icon-frequency { color: #087ca7; }
@@ -107,14 +106,6 @@ body {
 .icon-fan { color: #008474; }
 .icon-gpu { color: #427d13; }
 .icon-disk, .icon-mb { color: #a6610b; }
-.island .icon-cpu { color: #9abaff; }
-.island .icon-temperature { color: #ffa16c; }
-.island .icon-frequency { color: #65d3fc; }
-.island .icon-mem { color: #b8a3ff; }
-.island .icon-fan { color: #69dbcd; }
-.island .icon-gpu { color: #a9db82; }
-.island .icon-disk, .island .icon-mb { color: #f1bf88; }
-
 .ov-item {
   display: inline-flex;
   align-items: center;
@@ -179,7 +170,7 @@ body {
 }
 
 .sensor-delayed { opacity: .72; text-decoration: underline dotted; text-underline-offset: 3px; }
-body.island #root .ov-item .val.alert-value { color: #ff826a; }
+body.island .ov-item { display: none; }
 
 /* The native popup touches the selected work-area edge. Only the free
    corners are rounded, leaving a continuous silhouette against the bezel. */
@@ -221,8 +212,6 @@ body.island {
 }
 .island[data-edge="left"] .ov-strip { border-radius: 0 var(--island-radius) var(--island-radius) 0; }
 .island[data-edge="right"] .ov-strip { border-radius: var(--island-radius) 0 0 var(--island-radius); }
-.island .metric-icon { width: var(--island-icon); height: var(--island-icon); }
-.island .metric-group { grid-auto-rows: max(1em, var(--island-icon)); }
 .island .volume-feedback:not([hidden]) {
   position: absolute;
   inset: 0;
@@ -235,61 +224,11 @@ body.island {
   pointer-events: none;
 }
 .island #root:active { cursor: grabbing; }
-.island .ov-grid {
-  flex: none;
-  width: max-content;
-  column-gap: 12px;
-  row-gap: 3px;
-  font-family: var(--island-font);
-  font-size: var(--island-size);
-  /* Composite on a transparent surface so Chromium uses grayscale text
-     antialiasing without changing the readings' opacity or colors. */
-  filter: opacity(1);
-}
-.island .ov-item { color: #f5f8ff; font-weight: 600; gap: 4px; }
-.island .metric-group { row-gap: 3px; }
-.island .ov-item[data-key="disk-read"] .dir { color: #b7adff; }
-.island .ov-item[data-key="disk-write"] .dir { color: #68ecba; }
-.vertical .ov-strip {
-  padding-top: 8px;
-}
-.vertical .ov-strip::before {
-  content: "";
-  position: absolute;
-  top: 10px;
-  left: calc(50% - 8px);
-  width: 16px;
-  height: 3px;
-  border-radius: 4px;
-  background: #465065;
-}
-.vertical .ov-strip:hover::before { background: #93accb; }
-.vertical .ov-grid, .vertical .metric-group {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-}
-.vertical .ov-grid { width: max-content; min-width: 42px; gap: 13px; }
-.vertical .metric-group { gap: 4px; }
-.vertical .metric-group > .metric-icon { width: calc(var(--island-icon) + 3px); height: calc(var(--island-icon) + 3px); }
-.vertical .ov-item { gap: 1px; }
-.vertical .val { text-align: center; }
-.vertical .reading-unit { color: #acbbd0; font-weight: 500; font-size: 10px; }
-.vertical .io-group { gap: 7px; }
-.vertical .io-group .ov-item { min-width: 42px; justify-content: center; font-size: max(10px, var(--island-size) - 2px); align-items: flex-start; }
-.vertical .io-group .reading-unit, .vertical [data-key="fan-rpm"] .reading-unit,
-.vertical [data-key="cpu-freq"] .reading-unit {
-  display: block;
-  margin-top: 3px;
-  font-size: 9px;
-}
-.vertical .io-group .metric-icon, .vertical .ov-disk-icon { width: calc(var(--island-icon) - 2px); height: calc(var(--island-icon) - 2px); }
 body.island #root.retracted .ov-strip {
   padding: 0;
   overflow: hidden;
   background: var(--island-bg);
 }
-body.island #root.retracted .ov-grid { visibility: hidden; }
 body.island #root.retracted .ov-strip::before {
   content: "";
   position: absolute;

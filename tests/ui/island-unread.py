@@ -22,7 +22,7 @@ with sync_playwright() as p:
             f.mediaCover="/app-icon.png";
             f.mediaTitle="2026年11月必听 · 新歌推荐";
             await f.island(true,"top");
-            await f.preferences({islandStyle:"adaptive",islandOptions:{errors:"0"}});
+            await f.preferences({islandOptions:{errors:"0"}});
             await f.tasks("running","done");
             await f.notify("日程","windows","日历");
             await f.notify("收件箱","windows","邮件");
@@ -55,6 +55,16 @@ with sync_playwright() as p:
                 }""")
                 assert result["gap"] >= 4 and result["hit"] and result["ordered"], (scale,edge,dynamic,result)
                 assert 5 <= result["end"] <= 11, result
+                strip.locator(".unread-inbox").hover()
+                page.wait_for_selector('[data-view="inbox"] .inbox-group')
+                for zone, focus in [(".compiler","coding"),(".soundtrack","music")]:
+                    box = strip.locator(zone).bounding_box()
+                    page.mouse.move(box["x"]+box["width"]/2, box["y"]+box["height"]/2)
+                    page.wait_for_selector(f'[data-focus="{focus}"] [data-section="{focus}"]')
+                    assert page.locator('[data-section]').count() == 1
+                assert strip.get_attribute("data-unread") == "2"
+                page.mouse.move(890,590)
+                page.wait_for_function("()=>!document.body.classList.contains('expanded')")
         print(scale, "three edges, fixed and dynamic OK", flush=True)
         page.close()
     page = browser.new_page()

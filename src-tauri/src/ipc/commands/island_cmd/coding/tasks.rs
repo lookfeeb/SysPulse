@@ -78,8 +78,11 @@ fn phase(tool: Tool, v: &Value) -> Option<&'static str> {
             | "apply_patch_approval_request"
             | "request_permissions"
             | "request_user_input" => Some("waiting"),
-            "exec_command_begin" | "exec_command_end" | "agent_message" | "agent_reasoning"
-            | "patch_apply_begin" => Some("running"),
+            "exec_command_begin" | "exec_command_end" | "agent_message" | "patch_apply_begin" => {
+                Some("running")
+            }
+            "item_completed" => None,
+            _ if tool.thought_detail(v).is_some() => Some("running"),
             "turn_aborted" => Some("stopped"),
             "error" | "task_failed" => Some("failed"),
             _ => None,
@@ -96,8 +99,9 @@ fn phase(tool: Tool, v: &Value) -> Option<&'static str> {
             "function_call"
             | "function_call_output"
             | "custom_tool_call"
-            | "custom_tool_call_output"
-            | "reasoning" => Some("running"),
+            | "custom_tool_call_output" => Some("running"),
+            "item_completed" => None,
+            _ if tool.thought_detail(v).is_some() => Some("running"),
             _ => None,
         },
         Tool::Claude if v["isSidechain"] != true => match kind {
@@ -110,7 +114,12 @@ fn phase(tool: Tool, v: &Value) -> Option<&'static str> {
             {
                 Some("waiting")
             }
-            "assistant" if v["message"]["stop_reason"] == "tool_use" => Some("running"),
+            "assistant"
+                if v["message"]["stop_reason"] == "tool_use"
+                    || tool.thought_detail(v).is_some() =>
+            {
+                Some("running")
+            }
             "user"
                 if v["message"]["content"]
                     .as_array()
@@ -133,6 +142,7 @@ fn phase(tool: Tool, v: &Value) -> Option<&'static str> {
                 Some("waiting")
             }
             "gemini" if v["toolCalls"].as_array().is_some_and(|a| !a.is_empty()) => Some("running"),
+            "gemini" if tool.thought_detail(v).is_some() => Some("running"),
             _ => None,
         },
         Tool::Antigravity => match (kind, v["status"].as_str()) {
@@ -197,7 +207,9 @@ impl Task {
         if !turn.is_empty() && !self.turn.is_empty() {
             let duplicate_start = event == Some("start") && turn == self.turn;
             let other_turn = event != Some("start") && turn != self.turn;
-            if duplicate_start || other_turn {
+            let late_activity = matches!(self.state, "done" | "failed" | "stopped")
+                && matches!(event, Some("running" | "waiting"));
+            if duplicate_start || other_turn || late_activity {
                 return;
             }
         }
@@ -211,8 +223,10 @@ impl Task {
         {
             return;
         }
-        if state == "start" {
+        if state == "start" || (self.turn.is_empty() && !turn.is_empty()) {
             self.turn = turn.to_owned();
+        }
+        if state == "start" {
             self.elapsed = Some(0);
             self.state = "running";
         } else {
@@ -366,6 +380,94 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test]
+    fn project_and_live_phases_reach_the_same_task_snapshot() {
+        let mut tracker = Tracker::default();
+        let path = Path::new("project/rollout-test.jsonl");
+        let now = chrono::Utc::now().timestamp_millis();
+        let mut session = None;
+        for (step, (kind, payload, expected)) in [
+            (
+                "event_msg",
+                json!({"type":"task_started","cwd":r"C:\private\Sysora"}),
+                Some("分析中"),
+            ),
+            (
+                "response_item",
+                json!({"type":"reasoning","content":"private"}),
+                Some("推理中"),
+            ),
+            (
+                "event_msg",
+                json!({"type":"item_started","item":{"type":"Thinking"}}),
+                Some("思考中"),
+            ),
+            (
+                "event_msg",
+                json!({"type":"agent_reasoning","text":"private"}),
+                Some("推理中"),
+            ),
+            (
+                "response_item",
+                json!({"type":"thinking","text":"private"}),
+                Some("思考中"),
+            ),
+            ("event_msg", json!({"type":"task_complete"}), None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let at = now - 5000 + step as i64 * 1000;
+            let row = json!({"timestamp":chrono::DateTime::from_timestamp_millis(at).unwrap().to_rfc3339(),
+                "type":kind, "payload":payload});
+            let id = tracker
+                .ingest(
+                    Path::new("project"),
+                    path,
+                    Tool::Codex,
+                    &[row],
+                    now,
+                    now - 6000,
+                )
+                .unwrap();
+            assert_eq!(session.get_or_insert(id.clone()), &id);
+            let task = serde_json::to_value(&tracker.items[path]).unwrap();
+            assert_eq!(task["project"], "Sysora");
+            assert_eq!(task["detail"].as_str(), expected);
+            assert_eq!(
+                task["state"],
+                if expected.is_some() {
+                    "running"
+                } else {
+                    "done"
+                }
+            );
+            assert_eq!(task["updated"], at);
+            assert!(!task.to_string().contains("private"));
+        }
+    }
+    #[test]
+    fn late_activity_cannot_reopen_a_finished_turn() {
+        let now = chrono::Utc::now().timestamp_millis();
+        for end in ["task_complete", "task_failed", "turn_aborted"] {
+            let mut task = Task::new(Tool::Codex);
+            let row = |kind: &str, turn: &str, step| {
+                json!({
+                    "timestamp":chrono::DateTime::from_timestamp_millis(now-1000+step).unwrap().to_rfc3339(),
+                    "type":"event_msg","payload":{"type":kind,"turn_id":turn}
+                })
+            };
+            task.apply(Tool::Codex, &row("task_started", "a", 0_i64), now);
+            task.apply(Tool::Codex, &row(end, "a", 1), now);
+            let finished = task.clone();
+            for kind in ["agent_reasoning", "exec_command_end", "request_user_input"] {
+                task.apply(Tool::Codex, &row(kind, "a", 2), now);
+                assert_eq!(task, finished);
+            }
+            task.apply(Tool::Codex, &row("task_started", "b", 3), now);
+            assert_eq!(task.state, "running");
+        }
+    }
+    #[test]
     fn clock_pauses_and_rejects_out_of_order_events() {
         let mut task = Task::new(Tool::Codex);
         let now = chrono::Utc::now().timestamp_millis();
@@ -382,6 +484,28 @@ mod tests {
         }
         assert_eq!(task.state, "done");
         assert_eq!(task.elapsed, Some(3000));
+    }
+    #[test]
+    fn thought_events_drive_running_state_without_overriding_approvals() {
+        for (tool, row) in [
+            (
+                Tool::Claude,
+                json!({"type":"assistant","message":{"content":[{"type":"redacted_thinking"}]}}),
+            ),
+            (Tool::Gemini, json!({"type":"gemini","thoughts":[{}]})),
+            (
+                Tool::Codex,
+                json!({"type":"event_msg","payload":{"type":"item_started","item":{"type":"Thinking"}}}),
+            ),
+        ] {
+            assert_eq!(phase(tool, &row), Some("running"));
+            assert_eq!(tool.thought_detail(&row), Some("思考中"));
+        }
+        let waiting =
+            json!({"type":"gemini","thoughts":[{}],"toolCalls":[{"status":"awaiting_approval"}]});
+        assert_eq!(phase(Tool::Gemini, &waiting), Some("waiting"));
+        let end = json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"Reasoning"}}});
+        assert_eq!(phase(Tool::Codex, &end), None);
     }
     #[test]
     fn quota_bounds_and_client_signals() {
@@ -463,16 +587,14 @@ pub(in crate::ipc::commands::island_cmd) fn git(
     git_status(&cwd)
 }
 fn git_status(cwd: &Path) -> Option<(String, String, u32, u32, u32, Option<u32>)> {
-    use std::os::windows::process::CommandExt;
     let cwd = cwd.ancestors().find(|p| p.join(".git").exists())?;
     let name = cwd.file_name()?.to_str()?.to_string();
     let git = std::env::split_paths(&std::env::var_os("PATH")?)
         .filter(|dir| dir.is_absolute() && !dir.starts_with(cwd))
         .map(|dir| dir.join("git.exe"))
         .find(|file| file.is_file())?;
-    let mut child = std::process::Command::new(git)
-        .creation_flags(0x08000000)
-        .current_dir(cwd)
+    let mut cmd = std::process::Command::new(git);
+    cmd.current_dir(cwd)
         .args([
             "--no-optional-locks",
             "-c",
@@ -488,39 +610,8 @@ fn git_status(cwd: &Path) -> Option<(String, String, u32, u32, u32, Option<u32>)
             "-uall",
         ])
         .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .ok()?;
-    let mut pipe = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        pipe.by_ref()
-            .take(4 * 1024 * 1024)
-            .read_to_end(&mut bytes)
-            .ok()?;
-        Some(bytes)
-    });
-    let start = Instant::now();
-    loop {
-        if let Ok(Some(status)) = child.try_wait() {
-            if !status.success() {
-                return None;
-            }
-            break;
-        }
-        if start.elapsed() > Duration::from_secs(4) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return None;
-        }
-        std::thread::sleep(Duration::from_millis(30));
-    }
-    let bytes = reader.join().ok()??;
-    if bytes.len() >= 4 * 1024 * 1024 {
-        return None;
-    }
+        .env("GIT_OPTIONAL_LOCKS", "0");
+    let bytes = super::super::process::capture(&mut cmd, Duration::from_secs(4), 4 * 1024 * 1024)?;
     let (mut branch, mut files, mut staged, mut pending, mut ahead) =
         (String::new(), 0, 0, 0, None);
     for line in String::from_utf8_lossy(&bytes).split('\0') {

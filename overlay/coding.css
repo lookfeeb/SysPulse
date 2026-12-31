@@ -9,17 +9,28 @@
 .vertical .island-tools:has(.tool-coding) button { font-size:11px; }
 
 .task-summary:not([hidden]) {
-  display:flex; align-items:center; gap:4px; margin:6px 10px;
-  padding:4px; border-radius:13px; background:var(--chip);
+  margin:0 10px; padding:6px 0 5px; border-bottom:var(--divider);
 }
-.task-summary[data-state=waiting] { background:color-mix(in srgb,#fbb443 18%,transparent); }
-.task-summary button { padding:5px; font-size:11px; border-radius:9px; font-variant-numeric:tabular-nums; }
-.task-summary button:hover { background:var(--hover); }
-.task-summary .summary-open { display:flex; flex:1; min-width:0; align-items:center; justify-content:space-between; gap:6px; }
-.summary-open strong { display:flex; align-items:center; min-width:0; white-space:pre; font-size:12px; }
+.summary-header { display:flex; align-items:center; justify-content:space-between; padding:0 2px 0 7px; font-size:12px; }
+.summary-header strong { color:var(--ink); font-weight:600; }
+.summary-list { max-height:84px; overflow-y:auto; overscroll-behavior:contain; }
+#root [data-view=overview][data-focus=coding] .task-summary { margin:2px 10px; border-bottom:none; }
+[data-focus=coding] .summary-list { max-height:210px; }
+.task-summary button { padding:5px; font-size:11px; border-radius:10px; font-variant-numeric:tabular-nums; }
+.task-summary button:is(:hover,:focus-visible) { background:var(--hover); }
+.task-summary .summary-open {
+  display:flex; width:100%; height:42px; padding-inline:9px; align-items:center; gap:7px;
+}
+.summary-open strong { display:flex; align-items:center; flex:none; white-space:nowrap; font-size:12px; }
 .summary-open strong span:last-child { overflow:hidden; text-overflow:ellipsis; }
-.summary-open > span { white-space:nowrap; color:var(--accent); }
-[data-state=waiting] .summary-open > span { color:color-mix(in srgb,#dc8800 64%,var(--ink)); font-weight:600; }
+.task-project { min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; color:var(--muted); font-size:11px; font-weight:500; text-align:left; }
+.summary-open .task-project { flex:1; }
+.summary-open:has(.summary-feedback) > :not(.summary-feedback) { display:none; }
+.summary-feedback { margin:auto; color:var(--muted); }
+.summary-open time { color:var(--secondary); min-width:32px; text-align:right; }
+.summary-open .summary-status { flex:none; white-space:nowrap; color:var(--accent); }
+.summary-open[data-state=waiting] { background:color-mix(in srgb,#fbb443 14%,transparent); }
+.summary-open[data-state=waiting] .summary-status { color:color-mix(in srgb,#dc8800 64%,var(--ink)); font-weight:600; }
 .summary-all { color:var(--accent); }
 
 
@@ -42,14 +53,16 @@ body.island.vertical.expanded #root .island-panel[data-view=tools]:has(.coding-t
 }
 .git-view, .coding-daily, .coding-tabs { margin-bottom:9px; }
 .git-view {
-  border-radius:12px; background:var(--tile);
+  border-radius:12px; background:var(--tile); overflow:clip;
   font-size:12px; overflow-wrap:anywhere;
 }
+.git-view:not([open]):has(summary:hover) { background:var(--hover); }
+.git-view[open] summary:hover { color:var(--accent); }
 .git-view summary {
   display:flex; align-items:center; gap:7px; cursor:pointer;
   list-style:none; padding:8px 11px; font-weight:600; border-radius:inherit;
 }
-.git-view summary:hover, .coding-tabs button:hover, .coding-task button:hover { background:var(--hover); }
+.coding-tabs button:hover, .coding-task button:hover { background:var(--hover); }
 .git-view summary svg { color:var(--accent); }
 .git-view summary span { font-size:11px; color:var(--muted); font-weight:400; margin-left:auto; }
 .git-view summary::after, .git-picker::after {
@@ -57,10 +70,10 @@ body.island.vertical.expanded #root .island-panel[data-view=tools]:has(.coding-t
   transform:rotate(45deg); margin:-3px 3px 0 2px; pointer-events:none;
 }
 .git-view[open] summary::after { transform:rotate(225deg); margin-top:3px; }
-.git-picker { position:relative; margin:0 9px; }
+.git-picker { position:relative; margin:0 9px; height:30px; }
 .git-picker::after { position:absolute; right:9px; top:50%; color:var(--muted); }
 .git-view select {
-  box-sizing:border-box; width:100%; padding:6px 26px 6px 9px; cursor:pointer;
+  box-sizing:border-box; width:100%; height:100%; padding:4px 26px 4px 9px; cursor:pointer;
   appearance:none; border:1px solid var(--line); border-radius:8px; font:inherit;
   background:var(--surface,var(--chip)); color:var(--ink);
 }
@@ -68,7 +81,9 @@ body.island.vertical.expanded #root .island-panel[data-view=tools]:has(.coding-t
 .git-view :focus-visible, .coding-tabs button:focus-visible, .coding-task button:focus-visible {
   outline:2px solid var(--accent); outline-offset:-2px;
 }
-.git-view p { margin:0; padding:6px 12px 9px; color:var(--muted); font-size:11px; white-space:pre-line; }
+.git-view p { margin:0; padding:6px 12px 10px; color:var(--muted);
+  font-size:11px; line-height:16px; white-space:pre; height:48px; overflow:hidden; text-overflow:ellipsis; }
+.git-view[open] ~ .coding-tasks { max-height:max(100px, calc(var(--closed-list,306px) - 94px)); }
 .coding-daily {
   background:linear-gradient(115deg,#3980f514,#9371f90c),var(--tile);
   border-radius:15px; padding:10px 13px 11px;
@@ -101,7 +116,11 @@ body.island.vertical.expanded #root .island-panel[data-view=tools]:has(.coding-t
   background:var(--surface,#2262bd); color:var(--accent); font-weight:600;
   box-shadow:0 1px 4px #1023441c,inset 0 0 0 1px #889fc428;
 }
-.coding-tasks { max-height:306px; overflow:auto; scrollbar-width:thin; display:grid; grid-template-columns:100%; gap:8px; }
+.coding-tasks {
+  max-height:306px; overflow-y:auto; display:grid; grid-template-columns:100%; gap:8px;
+  /* Put the drag target in the panel padding so cards line up with the tabs. */
+  scrollbar-gutter:stable; margin-inline-end:calc(-1 * var(--scrollbar-size));
+}
 .coding-task {
   min-width:0; display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center;
   padding:11px 12px; border-radius:15px; background:var(--tile); gap:5px;
@@ -113,6 +132,7 @@ body.island.vertical.expanded #root .island-panel[data-view=tools]:has(.coding-t
 .coding-task:is([data-state=failed],[data-state=stopped]) { --tone:#e75859; }
 .coding-task strong { display:flex; align-items:center; font-size:13px; white-space:pre; min-width:0; }
 .coding-task strong > span:last-child { overflow:hidden; text-overflow:ellipsis; }
+.coding-task strong .task-project { margin-left:7px; font-size:12px; }
 .coding-task > span {
   display:flex; align-items:center; gap:5px; font-size:11px; font-weight:600; justify-self:end;
   padding:3px 8px; border-radius:20px; background:color-mix(in srgb,var(--tone) 13%,transparent);
@@ -149,3 +169,5 @@ body.island.vertical.expanded #root .island-panel[data-view=tools]:has(.coding-t
 .has-ring span:first-child { color:var(--ink); }
 .has-ring b { margin-left:5px; font-size:12px; }
 .has-ring span:last-child { margin-left:auto; }
+
+.coding-tasks .coding-task.from-notice { box-shadow:inset 0 0 0 1px var(--accent); }

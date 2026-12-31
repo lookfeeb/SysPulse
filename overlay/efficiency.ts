@@ -2,7 +2,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { invoke } from "@tauri-apps/api/core";
 import type { BandwidthProcess, ClipboardPage, OverlayConfig } from "@/bindings";
 import { fmtSpeed } from "@/utils/format";
-import { button, el } from "./toolElements";
+import { autoHideScrollbar, button, el } from "./toolElements";
 import { bandwidthFailure, Countdown, leaders, type Direction } from "./efficiencyState";
 
 const tabs = { timer:"计时器", bandwidth:"带宽", clipboard:"剪贴板" };
@@ -162,20 +162,31 @@ export function installEfficiency(hooks: Options, refit: () => void) {
     return () => { paintTimer = undefined; };
   }
 
-  window.addEventListener("storage",event=>{
-    if(event.key==="island.clipboard.change" && enabled){paused=false;generation++;schedule();}
-  });
+  // Only broadcast invalidation. The shared native history remains the source of truth.
+  const changes = new BroadcastChannel("island.clipboard.change");
+  let invalidated = false;
+  function setPaused(value: boolean) {
+    paused = value;
+    invalidated = false;
+  }
+  function invalidateClipboard() {
+    if (!enabled) return;
+    generation++;
+    invalidated = true;
+    schedule();
+  }
+  changes.onmessage = invalidateClipboard;
   // Skip clipboard IPC while paused. Ignore late replies after changing settings.
   function schedule() {
     window.clearTimeout(polling);
-    if (!enabled || paused || (secondary && !showClipboard)) return;
+    if (!enabled || (paused && !invalidated) || (secondary && !showClipboard)) return;
     const request = generation;
     polling = window.setTimeout(async () => {
       if (request !== generation) return;
       if (showClipboard) { showClipboard(); return; }
       try {
         const page = await clipboard("poll");
-        if (request === generation) paused = page.paused;
+        if (request === generation) setPaused(page.paused);
       } catch { /* Windows may have the clipboard locked momentarily. */ }
       if (request === generation) schedule();
     },750);
@@ -184,12 +195,7 @@ export function installEfficiency(hooks: Options, refit: () => void) {
   function clipboardView(body: HTMLElement) {
     const bar = el("div","clip-bar");
     const list = el("div","tool-list clip-list");
-    let hideThumb = 0;
-    list.addEventListener("scroll", () => {
-      list.classList.add("scrolling");
-      window.clearTimeout(hideThumb);
-      hideThumb = window.setTimeout(() => list.classList.remove("scrolling"), 700);
-    });
+    const stopScrollbar = autoHideScrollbar(list);
     const note = el("div","tool-note");
     note.setAttribute("role","status");
     const pause = button(paused ? "恢复记录" : "暂停记录", () => void request(paused ? "resume" : "pause"), "tool-link");
@@ -202,14 +208,26 @@ export function installEfficiency(hooks: Options, refit: () => void) {
     async function request(action = "list", id?:number) {
       if (busy || stopped || (reading && action==="list")) return;
       const current=++seq;
+      const version=generation;
       busy=action!=="list";
       reading=!busy;
       window.clearTimeout(polling);
       try {
         const page = await clipboard(action,id);
-        if(action==="pause"||action==="resume")localStorage.setItem("island.clipboard.change",String(Date.now()));
-        if (stopped || current!==seq) return;
-        paused = page.paused;
+        if (["pause","resume","clear","delete"].includes(action)) {
+          changes.postMessage("changed");
+          // Only the pane is gone. The primary window still owns background polling.
+          if (stopped && generation===version) {
+            if (showClipboard) invalidateClipboard();
+            else {
+              generation++;
+              setPaused(page.paused);
+              schedule();
+            }
+          }
+        }
+        if (stopped || current!==seq || generation!==version) return;
+        setPaused(page.paused);
         pause.textContent = paused ? "恢复记录" : "暂停记录";
         clear.disabled = !page.items.length;
         const signature = page.items.map(i => i.id).join(",");
@@ -233,7 +251,7 @@ export function installEfficiency(hooks: Options, refit: () => void) {
         }
         if (note.textContent !== message) note.textContent = message;
       } catch {
-        if (!stopped) note.textContent = "剪贴板暂不可用，请重试";
+        if (!stopped && current===seq && generation===version) note.textContent = "剪贴板暂不可用，请重试";
       } finally {
         if(current!==seq)return;
         reading=busy=false;
@@ -244,7 +262,7 @@ export function installEfficiency(hooks: Options, refit: () => void) {
     showClipboard();
     return () => {
       stopped = true;
-      window.clearTimeout(hideThumb);
+      stopScrollbar();
       showClipboard = undefined;
       schedule();
     };
@@ -259,7 +277,7 @@ export function installEfficiency(hooks: Options, refit: () => void) {
     bandwidthEnabled = nextBandwidth;
     if (enabled !== next) {
       enabled = next;
-      paused = false;
+      setPaused(false);
       generation++;
       schedule();
       if (next && !secondary) void clipboard("poll").catch(() => {});

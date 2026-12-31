@@ -1,16 +1,13 @@
-//! Explorer operation windows, Windows presentation state and removable disks.
+//! Explorer operation windows, theme settings and removable disks.
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::sync::OnceLock;
-use std::{
-    os::windows::process::CommandExt,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 use windows::Win32::{
     Foundation::{BOOL, HWND, LPARAM},
     Storage::FileSystem::GetLogicalDrives,
     System::Com::*,
-    UI::{Accessibility::*, Shell::*, WindowsAndMessaging::*},
+    UI::{Accessibility::*, WindowsAndMessaging::*},
 };
 use winreg::{enums::HKEY_CURRENT_USER, RegKey};
 
@@ -213,41 +210,15 @@ struct Volume {
 fn disks() -> Option<Vec<Disk>> {
     let ps = std::path::PathBuf::from(std::env::var_os("SystemRoot")?)
         .join("System32/WindowsPowerShell/v1.0/powershell.exe");
-    let mut proc = std::process::Command::new(ps)
-        .creation_flags(0x08000000)
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            include_str!("usb.ps1"),
-        ])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .ok()?;
-    let pipe = proc.stdout.take()?;
-    let reader = std::thread::spawn(move || {
-        use std::io::Read;
-        let mut buf = vec![];
-        pipe.take(262144).read_to_end(&mut buf).ok()?;
-        Some(buf)
-    });
-    let start = Instant::now();
-    loop {
-        if let Ok(Some(status)) = proc.try_wait() {
-            if !status.success() {
-                return None;
-            }
-            break;
-        }
-        if start.elapsed() > Duration::from_secs(12) {
-            let _ = proc.kill();
-            let _ = proc.wait();
-            return None;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let mut rows: Vec<Disk> = serde_json::from_slice(&reader.join().ok()??).ok()?;
+    let mut cmd = std::process::Command::new(ps);
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        include_str!("usb.ps1"),
+    ]);
+    let bytes = super::process::capture(&mut cmd, Duration::from_secs(12), 256 * 1024)?;
+    let mut rows: Vec<Disk> = serde_json::from_slice(&bytes).ok()?;
     for row in &mut rows {
         use std::hash::{Hash, Hasher};
         let mut hash = std::collections::hash_map::DefaultHasher::new();
@@ -351,21 +322,25 @@ pub(super) fn action(key: String, letter: String) -> Result<(), String> {
     }
     Ok(())
 }
-pub(super) fn read(copy: bool, storage: bool, smart: bool) -> Value {
-    let quiet = smart
-        && unsafe {
-            matches!(
-                SHQueryUserNotificationState(),
-                Ok(QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE | QUNS_BUSY)
-            )
-        };
+pub(super) fn read(copy: bool, storage: bool) -> Value {
     let color = RegKey::predef(HKEY_CURRENT_USER)
         .open_subkey(r"Software\Microsoft\Windows\DWM")
         .and_then(|r| r.get_value::<u32, _>("ColorizationColor"))
         .ok()
         .map(|v| format!("#{:06x}", v & 0xffffff));
+    // Reuse the existing theme sample. Never enable transparency against
+    // the Windows preference, even on WebView2 builds without the media query.
+    let transparency = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+        .and_then(|key| key.get_value::<u32, _>("EnableTransparency"))
+        .ok()
+        .map(|value| value != 0);
     let (usb, pending) = if storage { usb() } else { (Value::Null, false) };
-    json!({"quiet":quiet,"color":color,"operations":if copy{operations()}else{Value::Null},"usb":usb,"pending":pending})
+    json!({
+        "color": color, "transparency": transparency,
+        "operations": if copy { operations() } else { Value::Null },
+        "usb": usb, "pending": pending
+    })
 }
 #[cfg(test)]
 mod tests {
@@ -387,11 +362,11 @@ mod tests {
     #[ignore = "read-only Windows probe"]
     fn live_system() {
         let start = Instant::now();
-        let mut v = read(true, true, true);
+        let mut v = read(true, true);
         println!("first read {:?}", start.elapsed());
         while v["pending"] == true && start.elapsed() < Duration::from_secs(16) {
             std::thread::sleep(Duration::from_millis(200));
-            v = read(true, true, true);
+            v = read(true, true);
         }
         println!(
             "accent={} operations={} usb_available={}",

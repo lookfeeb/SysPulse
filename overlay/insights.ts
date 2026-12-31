@@ -139,7 +139,12 @@ export function details(node:HTMLElement,t:CodingTask,cfg:OverlayConfig|undefine
   node.hidden=!node.childElementCount;
 }
 
-export function gitView(body:HTMLElement,tasks:()=>CodingTask[],refit:()=>void) {
+export function projectName(task: CodingTask, cfg?: OverlayConfig) {
+  return cfg?.privatePreviews ? "已隐藏项目" : task.project?.trim() || "未识别项目";
+}
+
+export function gitView(body:HTMLElement,tasks:()=>CodingTask[],refit:()=>void,
+  cfg:()=>OverlayConfig|undefined, preferred?:string) {
   const box=document.createElement("details"), summary=document.createElement("summary");
   const select=document.createElement("select"), info=document.createElement("p");
   box.className="git-view";
@@ -155,31 +160,80 @@ export function gitView(body:HTMLElement,tasks:()=>CodingTask[],refit:()=>void) 
   picker.append(select);
   box.append(summary,picker,info);body.prepend(box);
   let timer=0, seq=0, key="", disposed=false;
+  type GitResult = [string,string,number,number,number,number|null];
+  let result: GitResult | null | undefined;
+  function paint() {
+    let text = !select.value ? "暂无项目会话" : result === null ? "仓库或 Git 不可用" : "读取中…";
+    if(result){
+      const [name,branch,count,staged,changes,ahead]=result;
+      const heading=cfg()?.privatePreviews ? "已隐藏仓库与分支" : name+" · "+branch;
+      text=heading+"\n待提交 "+count+" 文件 · 暂存 "+staged+" · 未暂存 "+changes+"\n待推送 "+(ahead??"不可用");
+    }
+    if(info.textContent!==text) info.textContent=text;
+  }
+  function updateOptions() {
+    const list=tasks();
+    const labels=list.map(t=>t.source+" · "+projectName(t,cfg()));
+    const next=JSON.stringify(list.map((t,i)=>[t.id,labels[i]]));
+    if(next===key) return;
+    key=next;
+    const old=select.value || preferred;
+    select.replaceChildren(...list.map((t,i)=>new Option(labels[i] +
+      (labels.indexOf(labels[i])!==labels.lastIndexOf(labels[i]) ? " · "+t.id.slice(-6) : ""),t.id)));
+    if(old && list.some(t=>t.id===old))select.value=old;
+  }
   async function refresh() {
     clearTimeout(timer);
     const session=++seq;
     if(disposed||!box.open||!box.isConnected||document.hidden) return;
-    const list=tasks();
-    if(list.map(t=>t.id).join()!==key) {
-      key=list.map(t=>t.id).join();
-      const old=select.value;
-      select.replaceChildren(...list.map(t=>new Option(t.source+" · "+t.id.slice(-6),t.id)));
-      if(list.some(t=>t.id===old))select.value=old;
-    }
+    updateOptions();
     const id=select.value;
     select.disabled=!id;
-    if(!id){info.textContent="项目不可用";refit();timer=window.setTimeout(refresh,10000);return;}
-    const result=await invoke<[string,string,number,number,number,number|null]|null>("island_git",{id}).catch(()=>null);
-    if(session!==seq || !box.isConnected)return;
-    if(result){
-      const [name,branch,count,staged,changes,ahead]=result;
-      info.textContent=name+" · "+branch+"\n待提交 "+count+" 文件 · 暂存 "+staged+" · 未暂存 "+changes+"\n待推送 "+(ahead??"不可用");
-    }else info.textContent="仓库或 Git 不可用";
-    refit();
+    const next=id ? await invoke<GitResult|null>("island_git",{id}).catch(()=>null) : undefined;
+    if(session!==seq || !box.open || !box.isConnected || document.hidden)return;
+    result=next;
+    paint();
     timer=window.setTimeout(refresh,10000);
   }
-  select.onchange=()=>{info.textContent="读取中…";void refresh();};
-  box.ontoggle=()=>{refit();void refresh();};
+  function changed() {
+    result=undefined;
+    void refresh();
+    paint();
+  }
+  select.onchange=changed;
+  summary.addEventListener("click",()=>{
+    const list=body.querySelector<HTMLElement>(".coding-tasks");
+    if (!box.open && list?.offsetHeight) body.style.setProperty("--closed-list",list.offsetHeight+"px");
+  });
+  // Reserve the result lines up front. Reading Git must not resize the host
+  // again or move the controls beneath the pointer when the response arrives.
+  box.ontoggle=()=>{
+    if (disposed) return;
+    if(box.open) changed();
+    else {
+      result=undefined;
+      info.textContent="";
+      void refresh();
+    }
+    refit();
+  };
   document.addEventListener("visibilitychange",refresh);
-  return ()=>{disposed=true;seq++;clearTimeout(timer);document.removeEventListener("visibilitychange",refresh);};
+  return {
+    sync() {
+      const previous=select.value;
+      if (!box.open && !key) return;
+      updateOptions();
+      if (!box.open) return;
+      if (previous!==select.value) changed();
+      else paint();
+    },
+    dispose() {
+      disposed=true;
+      seq++;
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange",refresh);
+      body.style.removeProperty("--closed-list");
+      box.remove();
+    }
+  };
 }

@@ -40,19 +40,25 @@ body.vertical.expanded #root .island-panel[data-view=tools] { width: 272px; }
 .tool-body .tool-link { color:var(--accent); font-size:12px; padding:4px 0; }
 .tool-list { max-height:228px; overflow:auto; margin-bottom:8px; }
 /* Keep the native drag target at a constant width so rows never shift on hover. */
-.clip-list { overflow-x:hidden; --clip-thumb:transparent; }
-.clip-list:is(:hover,.scrolling,:has(:focus-visible)) {
-  --clip-thumb:color-mix(in srgb,var(--muted) 42%,transparent);
+@property --tool-thumb {
+  syntax:"<color>"; inherits:true; initial-value:transparent;
 }
-.clip-list::-webkit-scrollbar { width:10px; background:transparent; }
-.clip-list::-webkit-scrollbar-button { display:none; }
-.clip-list::-webkit-scrollbar-track { background:transparent; }
-.clip-list::-webkit-scrollbar-thumb {
-  background:var(--clip-thumb); background-clip:padding-box;
+.auto-scrollbar { overflow-x:hidden; --scrollbar-size:10px; --tool-thumb:transparent; }
+.auto-scrollbar.scrolling, .clip-list:is(:hover,:has(:focus-visible)) {
+  --tool-thumb:color-mix(in srgb,var(--muted) 42%,transparent);
+}
+@media (prefers-reduced-motion:no-preference) {
+  .coding-tasks:not(.scrolling) { transition:--tool-thumb .18s ease-out; }
+}
+.auto-scrollbar::-webkit-scrollbar { width:var(--scrollbar-size); background:transparent; }
+.auto-scrollbar::-webkit-scrollbar-button { display:none; }
+.auto-scrollbar::-webkit-scrollbar-track { background:transparent; }
+.auto-scrollbar::-webkit-scrollbar-thumb {
+  background:var(--tool-thumb); background-clip:padding-box;
   border:3px solid transparent; border-radius:10px; min-height:28px;
 }
-.clip-list::-webkit-scrollbar-thumb:hover { background-color:var(--muted); border-width:2px; }
-.clip-list::-webkit-scrollbar-thumb:active { background-color:var(--accent); border-width:2px; }
+.auto-scrollbar::-webkit-scrollbar-thumb:hover { background-color:var(--muted); border-width:2px; }
+.auto-scrollbar::-webkit-scrollbar-thumb:active { background-color:var(--accent); border-width:2px; }
 .player-text > * { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .clip-row, .clip-bar, .player-track, .transport, .player-time { display:flex; align-items:center; gap:8px; }
 .clip-row, .clip-bar { justify-content:space-between; }
@@ -122,10 +128,6 @@ body.vertical.expanded #root .island-panel[data-view=tools] { width: 272px; }
 .mini-player .transport button:disabled { opacity:.45; cursor:default; }
 .mini-player .transport[aria-busy=true] .player-toggle:disabled { opacity:.8; }
 .mini-player .transport button:enabled:active { transform:scale(.93); }
-.compact .apps-music:has(.mini-player:not([hidden])) + .island-tools { border-top:0; padding-top:0; margin-top:7px; }
-.vertical:not(.compact) .mini-player:not([hidden]) { flex-direction:column; padding:7px; }
-.vertical:not(.compact) .mini-player .player-track { width:100%; }
-.vertical:not(.compact) .mini-player .transport { gap:8px; }
 
 /* Music hover uses the same controls as the app card, with room for long titles. */
 

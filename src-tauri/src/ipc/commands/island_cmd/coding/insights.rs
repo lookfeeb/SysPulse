@@ -33,6 +33,8 @@ pub(super) struct Build {
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub(super) struct Info {
     pub detail: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project: Option<String>,
     session: Option<Usage>,
     round: Option<Usage>,
     day: Option<Usage>,
@@ -239,7 +241,17 @@ impl Info {
             .or_else(|| v["cwd"].as_str())
             .filter(|s| s.as_bytes().get(1) == Some(&b':') && Path::new(s).is_absolute())
         {
-            self.cwd = Some(path.into());
+            // A tool may run in a temporary subdirectory. Prefer session metadata
+            // for display and never send the absolute working directory.
+            if self.cwd.is_none()
+                || matches!(v["type"].as_str(), Some("session_meta" | "turn_context"))
+            {
+                self.project = Path::new(path)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .map(|s| s.chars().filter(|c| !c.is_control()).take(96).collect());
+                self.cwd = Some(path.into());
+            }
         }
         if at == 0 {
             return;
@@ -482,7 +494,9 @@ impl Info {
                     success: None,
                 });
             }
-        } else if matches!(kind, "reasoning" | "agent_reasoning" | "agent_message") {
+        } else if let Some(detail) = tool.thought_detail(v) {
+            self.detail = Some(detail);
+        } else if kind == "agent_message" {
             self.detail = Some("分析中");
         }
         if matches!(state, Some("done" | "stopped" | "failed")) {
@@ -651,7 +665,36 @@ mod tests {
             20,
             None,
         );
-        assert_eq!(info.detail, Some("分析中"));
+        assert_eq!(info.detail, Some("推理中"));
+    }
+
+    #[test]
+    fn project_and_thought_status_exclude_paths_and_message_bodies() {
+        let mut info = Info::default();
+        info.observe(
+            Tool::Codex,
+            &json!({"type":"session_meta","payload":{"cwd":r"C:\private\Sysora"}}),
+            0,
+            None,
+        );
+        info.observe(
+            Tool::Codex,
+            &json!({"payload":{"type":"agent_reasoning","cwd":r"C:\private\Sysora\src","text":"private"}}),
+            1, Some("running"),
+        );
+        assert_eq!(info.detail, Some("推理中"));
+        info.observe(
+            Tool::Claude,
+            &json!({"type":"assistant","message":{"content":[{"type":"thinking","thinking":"private"}]}}),
+            2, Some("running"),
+        );
+        assert_eq!(info.detail, Some("思考中"));
+        let data = serde_json::to_value(&info).unwrap();
+        assert_eq!(data["project"], "Sysora");
+        assert_eq!(info.cwd.as_deref(), Some(Path::new(r"C:\private\Sysora")));
+        assert!(!data.to_string().contains("private"));
+        info.observe(Tool::Claude, &json!({}), 3, Some("done"));
+        assert!(info.detail.is_none());
     }
 
     #[test]

@@ -3,7 +3,7 @@ import type { IslandMedia } from "@/bindings";
 import { recordCover } from "./recordCover";
 import { enabled } from "@/utils/islandOptions";
 import type { OverlayConfig } from "@/bindings";
-import { activeTasks, codingIcons, timing, type CodingTask } from "./coding";
+import { activeTasks, codingIcons, taskPhase, timing, type CodingTask } from "./coding";
 import { clock } from "./tools";
 import { el } from "./toolElements";
 import "./activity.css";
@@ -45,13 +45,21 @@ export function installActivity(root:HTMLElement, strip:HTMLElement, panel:HTMLE
   let measuredTask = "";
   // Keep the strip live above hover previews. Click-open panels and notices
   // still take over, and the existing shape stays locked until collapse.
-  const hovering = () => panel.matches('[data-view="overview"],[data-view="inbox"],[data-view="trends"]');
+  const hovering = () => panel.matches('[data-view="overview"],[data-view="inbox"]');
   const visible = () => !!cfg?.desktop && !document.hidden && !root.classList.contains("retracted")
     && document.body.matches(".island") && (!document.body.matches(".expanded") || hovering());
   function render() {
     clearTimeout(tick);
     const now=Date.now();
-    if(now>=switchAt && switchAt>0) {slot++;switchAt=now+4500;}
+    // Include the dwell delay before the preview opens, and its exit animation.
+    // Real task updates (including waiting requests) still render immediately.
+    if (switchAt && (strip.matches(":hover") || (document.body.matches(".expanded") && hovering()))) {
+      switchAt = now + 4500;
+    }
+    if (switchAt && now >= switchAt) {
+      slot++;
+      switchAt = now + 4500;
+    }
     const running=visible() ? stripTask(tasks,now,slot) : undefined;
     const state=visible() ? layout(!!track?.playing,!!running,enabled(cfg,"dual"),systemText) : "";
     if(running) {
@@ -63,8 +71,16 @@ export function installActivity(root:HTMLElement, strip:HTMLElement, panel:HTMLE
         if(icon) { const img=el("img"); img.src=icon.src; img.alt=""; badge.append(img); }
       }
       const detail = enabled(cfg,"phase") && running.state==="running" ? running.detail || "运行中" : "";
-      const label = running.source + (detail ? " · " + detail : "");
-      if (name.textContent !== label) name.textContent = label;
+      const project = !cfg?.privatePreviews && running.project?.trim();
+      const showProject = project && state === "coding" && enabled(cfg,"dynamic") && !document.body.matches(".vertical");
+      const label = [running.source, showProject && project, detail].filter(Boolean).join(" · ");
+      if (name.textContent !== label) {
+        name.replaceChildren(el("span","phase-source",running.source));
+        if (showProject) name.append(el("span","phase-separator"," · "),el("span","phase-project",project));
+        if (detail) name.append(el("span","phase-separator"," · "),el("span","phase-text",detail));
+      }
+      const phase = taskPhase(detail);
+      if (code.dataset.phase !== phase) code.dataset.phase = phase;
       time.hidden = detail === running.time;
       if (time.textContent !== running.time) time.textContent = running.time;
       tick=window.setTimeout(render,1000);
@@ -99,7 +115,7 @@ export function installActivity(root:HTMLElement, strip:HTMLElement, panel:HTMLE
         const delta=vertical ? rect.height-old.height : rect.width-old.width;
         if(enabled(cfg,"dynamic") && visible() && Math.abs(delta)>1 && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
           const axis=vertical?"block":"inline";
-          const clip=(v:number)=>vertical?"inset("+v+"px 0 round 22px)":"inset(0 "+v+"px round 18px)";
+          const clip=(v:number)=>vertical?"inset("+v+"px 0 round 22px)":"inset(0 "+v+"px round 0 0 18px 18px)";
           if(delta>0) strip.animate([{clipPath:clip(delta/2)},{clipPath:clip(0)}],{duration:380,easing:"cubic-bezier(.18,.88,.25,1.16)"});
           view.animate([{opacity:.3,transform:axis==="block"?"translateY(5px)":"translateX(5px)"},{opacity:1,transform:"none"}],300);
         }
@@ -158,6 +174,12 @@ export function installActivity(root:HTMLElement, strip:HTMLElement, panel:HTMLE
       if (!visible() || !enabled(cfg,"music")) return;
       updateTrack(data);
       render();
+    },
+    zoneAt(event: PointerEvent) {
+      if (strip.dataset.activity !== "dual" || (!event.pointerType && !event.clientX && !event.clientY)) return;
+      const divider = code.getBoundingClientRect();
+      return (document.body.matches(".vertical") ? event.clientY < divider.top : event.clientX < divider.left)
+        ? "music" : "coding";
     },
     nowPlaying:()=>track?.playing ? track : undefined,
     setTasks(value:CodingTask[]) {
