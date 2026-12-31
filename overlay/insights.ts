@@ -1,3 +1,4 @@
+import { el } from "./toolElements";
 import type { CodingTask } from "./coding";
 import { enabled } from "@/utils/islandOptions";
 import type { OverlayConfig } from "@/bindings";
@@ -8,9 +9,6 @@ export interface Insight {
   session?: Usage; round?:Usage; day?:Usage; date?:number;
   context?:[number,number]; changes?:[number,number,number];
   build?:{name:string;server:boolean;start:number;end:number|null;success:boolean|null};
-}
-function total(t:Usage|undefined) {
-  return t ? t.reduce((a,b)=>a+b,0).toLocaleString()+"  ("+t.join(" / ")+")" : "不可用";
 }
 export function alerts(task:CodingTask,cfg?:OverlayConfig) {
   const out:string[]=[];
@@ -33,37 +31,129 @@ export function observedToday(tasks:CodingTask[],today:number):Usage|undefined {
   }
   return sum;
 }
-export function details(node:HTMLElement,t:CodingTask,cfg:OverlayConfig|undefined,now:number) {
-  const lines:string[]=[];
-  const date=new Date(now);
-  const today=Math.floor(Date.UTC(date.getFullYear(),date.getMonth(),date.getDate())/86400000)+719163;
-  const c=t.changes;
-  if(enabled(cfg,"changes")) lines.push("本轮补丁  "+(c?c[0]+" 文件  +"+c[1]+"  −"+c[2]:"不可用"));
-  if(enabled(cfg,"tokens")) lines.push("Token · 输入 / 输出 / 缓存","本轮  "+total(t.round),(t.source==="Codex"?"会话  ":"会话已观测  ")+total(t.session),"今日已观测（此会话）  "+total(today===t.date?t.day:undefined));
-  const b=t.build;
-  if(enabled(cfg,"builds")) lines.push(b?b.name+(b.server?" 开发服务":"")+" · "+(b.end==null?(now-t.updated>900000?"状态未知":"运行中"):b.success==null?"结果未知":b.success?"成功":"失败")+" · "+Math.max(0,Math.round(((b.end??now)-b.start)/1000))+"s":"构建状态不可用");
-  let percent=0;
-  if(enabled(cfg,"context")) {
-    if(t.context) {
-      const [used,cap]=t.context;
-      percent=Math.min(100,Math.round(used/cap*100));
-      lines.push("上下文 "+percent+"% · 剩余 "+Math.max(0,cap-used)+" / "+cap);
-    } else lines.push("上下文不可用");
+const number = new Intl.NumberFormat("zh-CN");
+const format = (n:number) => number.format(n);
+const sum = (usage:Usage) => usage.reduce((a,b) => a+b, 0);
+const kinds = ["输入", "输出", "缓存"];
+
+export function dailyView(node:HTMLElement, usage?:Usage) {
+  const key = usage?.join() ?? "";
+  if (node.dataset.usage === key) return;
+  node.dataset.usage = key;
+  node.hidden = !usage;
+  node.replaceChildren();
+  if (!usage) return;
+  const total = sum(usage);
+  const head = el("header", "", "今日 Token");
+  head.append(el("span", "", "全部会话 · 已观测"));
+  const bar = el("div", "usage-bar");
+  bar.ariaHidden = "true";
+  const legend = el("div", "usage-legend");
+  usage.forEach((value, i) => {
+    const segment = el("i");
+    segment.style.flexGrow = String(value);
+    bar.append(segment);
+    const item = el("span", "", kinds[i]);
+    item.append(el("b", "", format(value)));
+    legend.append(item);
+  });
+  node.append(head, el("b", "usage-total", format(total)), bar, legend);
+}
+
+function usageTable(rows:[string,Usage|undefined][]) {
+  const table = el("table", "usage-table");
+  table.ariaLabel = "当前会话 Token 用量";
+  const header = table.createTHead().insertRow();
+  for (const title of ["Token", "合计", ...kinds]) header.append(el("th", "", title));
+  const body = table.createTBody();
+  for (const [label, usage] of rows) {
+    const row = body.insertRow();
+    row.append(el("th", "", label));
+    if (usage) {
+      for (const count of [sum(usage), ...usage]) {
+        const cell = row.insertCell();
+        cell.textContent = format(count);
+        if (count >= 1e8) table.classList.add("wide-counts");
+      }
+    } else {
+      const cell = row.insertCell();
+      cell.colSpan = 4;
+      cell.textContent = "不可用";
+    }
   }
-  const text=lines.join("\n");
-  node.hidden=!text;
-  if(node.textContent!==text) node.textContent=text;
-  node.classList.toggle("has-ring",!!t.context && enabled(cfg,"context"));
-  node.style.setProperty("--used",percent+"%");
-  node.style.setProperty("--tint",percent>=90?"#ed6149":percent>=75?"#d49315":"#22ac98");
+  return table;
+}
+
+// The elapsed clock ticks every second. Keep the usage table and ring stable.
+const signatures = new WeakMap<HTMLElement,string>();
+export function details(node:HTMLElement,t:CodingTask,cfg:OverlayConfig|undefined,now:number,today:number,quota:string) {
+  const c = enabled(cfg,"changes") && t.changes;
+  const b = enabled(cfg,"builds") && t.build;
+  const context = enabled(cfg,"context") && t.context;
+  const tokens = enabled(cfg,"tokens");
+  const day = today===t.date ? t.day : undefined;
+  const missing:string[] = [];
+  if (!t.quotaAt || !t.quota.length) missing.push("额度");
+  if (c !== false && !c) missing.push("补丁");
+  if (b !== false && !b) missing.push("构建");
+  if (context !== false && (!context || context[1] <= 0)) missing.push("上下文");
+  if (tokens && !t.round && !t.session && !day) missing.push("Token");
+  const buildState = b && (b.end==null ? (now-t.updated>900000 ? "状态未知" : "运行中")
+    : b.success==null ? "结果未知" : b.success ? "成功" : "失败");
+  const key = JSON.stringify([quota,c,b,buildState,context,tokens,t.round,t.session,day,t.source]);
+  const duration = b ? Math.max(0,Math.round(((b.end??now)-b.start)/1000))+"s" : "";
+  if (b) {
+    const clock = node.querySelector("time");
+    if (clock && clock.textContent !== duration) clock.textContent = duration;
+  }
+  if (signatures.get(node) === key) return;
+  signatures.set(node,key);
+  node.replaceChildren();
+  if (t.quotaAt && t.quota.length) node.append(el("div","task-quota",quota));
+  if (c) {
+    const line = el("div","task-patch","本轮补丁");
+    line.append(el("b","",format(c[0])+" 文件"),el("span","", "+"+format(c[1])),el("span","","−"+format(c[2])));
+    node.append(line);
+  }
+  if (b) {
+    const line = el("div","task-build",b.name+(b.server ? " 开发服务" : ""));
+    line.append(el("b","",buildState || ""),el("time","",duration));
+    node.append(line);
+  }
+  if (tokens && (t.round || t.session || day)) {
+    node.append(usageTable([["本轮",t.round],["会话",t.session],["今日",day]]),
+      el("div","usage-scope",t.source==="Codex" ? "今日仅统计当前会话已观测用量" : "会话与今日仅统计当前会话已观测用量"));
+  }
+  if (context && context[1]>0) {
+    const [used,cap]=context;
+    const percent=Math.min(100,Math.max(0,Math.round(used/cap*100)));
+    const ring=el("div","has-ring");
+    ring.style.setProperty("--used",percent+"%");
+    ring.style.setProperty("--tint",percent>=90?"#ef6246":percent>=75?"#d99615":"#13b49a");
+    const label=el("span","","上下文");
+    label.append(el("b","",percent+"%"));
+    ring.append(label,el("span","","剩余 "+format(Math.max(0,cap-used))+" / "+format(cap)));
+    node.append(ring);
+  }
+  if (missing.length) node.append(el("div","task-missing",missing.join("、")+"不可用"));
+  node.hidden=!node.childElementCount;
 }
 
 export function gitView(body:HTMLElement,tasks:()=>CodingTask[],refit:()=>void) {
   const box=document.createElement("details"), summary=document.createElement("summary");
   const select=document.createElement("select"), info=document.createElement("p");
-  box.className="git-view";summary.textContent="Git · 选择项目会话";
+  box.className="git-view";
+  const icon = document.createElementNS("http://www.w3.org/2000/svg","svg");
+  icon.setAttribute("viewBox","0 0 24 24");
+  icon.setAttribute("aria-hidden","true");
+  const path = document.createElementNS(icon.namespaceURI,"path");
+  path.setAttribute("d","M6 3v12m0 0a3 3 0 1 0 0 6 3 3 0 1 0 0-6Zm0 0c8 0 12-2 12-6m0 0a3 3 0 1 0 0-6 3 3 0 1 0 0 6Z");
+  icon.append(path);
+  summary.append(icon,"Git",el("span","","项目会话"));
   select.ariaLabel="项目会话";
-  box.append(summary,select,info);body.prepend(box);
+  const picker = el("div","git-picker");
+  picker.append(select);
+  box.append(summary,picker,info);body.prepend(box);
   let timer=0, seq=0, key="", disposed=false;
   async function refresh() {
     clearTimeout(timer);
@@ -77,6 +167,7 @@ export function gitView(body:HTMLElement,tasks:()=>CodingTask[],refit:()=>void) 
       if(list.some(t=>t.id===old))select.value=old;
     }
     const id=select.value;
+    select.disabled=!id;
     if(!id){info.textContent="项目不可用";refit();timer=window.setTimeout(refresh,10000);return;}
     const result=await invoke<[string,string,number,number,number,number|null]|null>("island_git",{id}).catch(()=>null);
     if(session!==seq || !box.isConnected)return;

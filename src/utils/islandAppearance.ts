@@ -26,9 +26,10 @@ export function appearance(cfg: OverlayConfig) {
     "--island-font": islandFonts[o.islandFont as keyof typeof islandFonts] ?? islandFonts.system,
     "--island-size": o.islandFontSize + "px",
     "--island-icon": o.islandIconSize + "px",
-    // Default top corners follow strip height. Keep explicit classic radii and side preferences.
+    // The top edge keeps the original lower-corner shape. Side edges retain
+    // their slightly larger radius for the dock silhouette.
     "--island-radius": o.islandRadius === defaultAppearance.islandRadius
-      ? (side ? "23px" : "999px") : o.islandRadius + "px",
+      ? (side ? "23px" : "21px") : o.islandRadius + "px",
     "--island-bg": side && o.islandPalette === "midnight"
       ? `linear-gradient(165deg, rgb(25 33 46 / ${alpha}), rgb(12 16 25 / ${alpha}) 58%, rgb(16 22 34 / ${alpha}))`
       : `linear-gradient(155deg, rgb(${a} / ${alpha}), rgb(${b} / ${alpha}) 72%)`,

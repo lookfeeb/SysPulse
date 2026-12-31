@@ -294,24 +294,23 @@ mod tests {
             r
         };
         let bounds = || island::visible_bounds(hwnd).unwrap();
-        let check_region = |edge| unsafe {
-            let round = edge == IslandEdge::Top;
+        let check_region = |_edge| unsafe {
             use windows::Win32::Graphics::Gdi::{
-                CreateRectRgn, DeleteObject, GetWindowRgn, PtInRegion, COMPLEXREGION, SIMPLEREGION,
+                CreateRectRgn, DeleteObject, GetWindowRgn, PtInRegion, SIMPLEREGION,
             };
             let region = CreateRectRgn(0, 0, 0, 0);
-            assert_eq!(
-                GetWindowRgn(hwnd, region),
-                if round { COMPLEXREGION } else { SIMPLEREGION }
-            );
+            // The top strip now keeps a rectangular native region. Its lower
+            // corners are rendered by CSS so fractional-DPI GDI edges cannot
+            // introduce stepped pixels.
+            assert_eq!(GetWindowRgn(hwnd, region), SIMPLEREGION);
             let clip = bounds();
             let origin = host();
             let inside = |x, y| PtInRegion(region, x - origin.left, y - origin.top).as_bool();
             for x in [clip.left, clip.right - 1] {
                 for y in [clip.top, clip.bottom - 1] {
-                    assert_eq!(inside(x, y), !round);
-                    assert_eq!(island::on_strip(hwnd, POINT { x, y }), !round);
-                    assert_eq!(island::contains(hwnd, POINT { x, y }), !round);
+                    assert!(inside(x, y));
+                    assert!(island::on_strip(hwnd, POINT { x, y }));
+                    assert!(island::contains(hwnd, POINT { x, y }));
                 }
                 assert!(inside(x, (clip.top + clip.bottom) / 2));
             }

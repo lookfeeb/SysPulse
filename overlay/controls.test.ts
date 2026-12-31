@@ -45,9 +45,9 @@ describe("island controls", () => {
     expect(wheel.take(95,410)).toBeFalsy();
     expect(wheel.take(-1000,415)).toBe(5);
   });
-  it("uses a capsule on top while respecting custom corners and side defaults", () => {
+  it("keeps the classic top radius while respecting custom corners and side defaults", () => {
     const radius = (cfg: Partial<OverlayConfig>) => appearance(cfg as OverlayConfig)["--island-radius"];
-    expect(radius({})).toBe("999px");
+    expect(radius({})).toBe("21px");
     expect(radius({islandRadius:0})).toBe("0px");
     expect(radius({islandRadius:12})).toBe("12px");
     expect(radius({anchor:{edge:"left",offset:5000,monitorX:0,monitorY:0}})).toBe("23px");

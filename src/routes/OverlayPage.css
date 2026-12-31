@@ -117,7 +117,7 @@
   flex-direction: column;
   gap: 3px;
   background: var(--island-bg);
-  border-radius: var(--island-radius);
+  border-radius: 0 0 var(--island-radius) var(--island-radius);
   padding: 9px 24px;
   font: 600 var(--island-size)/1.1 var(--island-font);
   color: var(--up-color);
@@ -128,7 +128,7 @@
   gap: 17px;
   color: white;
   padding: 9px 28px;
-  border-radius: 999px;
+  border-radius: 0 0 19px 19px;
   background: #090a0e;
   box-shadow: 0 5px 14px #17396826;
 }

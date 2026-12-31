@@ -1634,7 +1634,7 @@ export async function checkCompactStyles() {
   return "top/left/right, combined speeds, unread, privacy, pins, classic, taskbar";
 }
 
-export async function checkTopCapsule() {
+export async function checkTopNotch() {
   const strip = document.querySelector<HTMLElement>(".ov-strip")!;
   const panel = document.querySelector<HTMLElement>(".island-panel")!;
   const label = strip.querySelector<HTMLElement>(".compiler strong")!;
@@ -1649,7 +1649,7 @@ export async function checkTopCapsule() {
     fixture.playing = false;
     for (const islandStyle of ["classic", "adaptive"]) {
       const check = (ok: unknown, why: string) => {
-        if (!ok) throw new Error(islandStyle + " capsule " + why);
+        if (!ok) throw new Error(islandStyle + " top strip " + why);
       };
       await fixture.island(true, "top", 5000, [], ["cpu","mem","net-up","net-down","fan-rpm","cpu-temp"]);
       await fixture.preferences({islandStyle, hoverTrends:true, islandOptions:{errors:"0"}});
@@ -1660,8 +1660,10 @@ export async function checkTopCapsule() {
       await wait(420);
       const s = rect();
       const style = getComputedStyle(strip);
-      check([style.borderTopLeftRadius, style.borderTopRightRadius, style.borderBottomLeftRadius,
-        style.borderBottomRightRadius].every(r => parseFloat(r) >= s.height / 2), "corner");
+      const lowerRadius = islandStyle === "adaptive" ? "19px" : "21px";
+      check(style.borderTopLeftRadius === "0px" && style.borderTopRightRadius === "0px" &&
+        style.borderBottomLeftRadius === lowerRadius && style.borderBottomRightRadius === lowerRadius,
+        "flat top and rounded lower corners");
       const left = orbit.getBoundingClientRect().left - s.left - 3;
       const right = s.right - timer.getBoundingClientRect().right;
       check(label.scrollWidth === label.clientWidth && label.clientWidth > 0 && s.width < 218 &&

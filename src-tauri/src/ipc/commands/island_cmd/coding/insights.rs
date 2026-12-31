@@ -68,6 +68,64 @@ fn date(at: i64) -> i32 {
         .single()
         .map_or(0, |d| d.num_days_from_ce())
 }
+
+/// Codex's current `custom_tool_call` format embeds the exec request in a
+/// JavaScript expression rather than JSON `arguments`. Extract only the
+/// command field so classification never needs to expose the remaining input.
+fn embedded_command(input: &str) -> Option<String> {
+    for key in [
+        "cmd",
+        "command",
+        "\"cmd\"",
+        "\"command\"",
+        "'cmd'",
+        "'command'",
+    ] {
+        let mut from = 0;
+        while let Some(found) = input[from..].find(key) {
+            let pos = from + found;
+            let start = pos + key.len();
+            if !input[..pos].trim_end().ends_with(['{', ',']) {
+                from = start;
+                continue;
+            }
+            let Some(rest) = input.get(start..).map(str::trim_start) else {
+                break;
+            };
+            let Some(rest) = rest.strip_prefix(':').map(str::trim_start) else {
+                from = start;
+                continue;
+            };
+            let quote = rest.as_bytes().first().copied()?;
+            if !matches!(quote, b'\'' | b'"' | 96) {
+                from = start;
+                continue;
+            }
+            let mut out = String::new();
+            let mut escaped = false;
+            for ch in rest[1..].chars() {
+                if escaped {
+                    out.push(match ch {
+                        'n' => '\n',
+                        'r' => '\r',
+                        't' => '\t',
+                        other => other,
+                    });
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == quote as char {
+                    return (!out.trim().is_empty()).then_some(out);
+                } else {
+                    out.push(ch);
+                }
+            }
+            return None;
+        }
+    }
+    None
+}
+
 fn classify(cmd: &str) -> (&'static str, Option<(&'static str, bool)>) {
     let lower = cmd.trim().trim_start_matches("& ").to_ascii_lowercase();
     let mut args = lower.split_ascii_whitespace();
@@ -93,9 +151,9 @@ fn classify(cmd: &str) -> (&'static str, Option<(&'static str, bool)>) {
         "npx" if matches!(action, "vite" | "tsc" | "vitest") => {
             return classify(lower.trim_start_matches("npx").trim_start())
         }
-        "get-content" | "cat" | "rg" | "ls" | "type" | "get-childitem" | "head" | "tail" => {
-            return ("读取文件", None)
-        }
+        "get-content" | "cat" | "rg" | "ls" | "type" | "get-childitem" | "head" | "tail"
+        | "select-string" => return ("读取文件", None),
+        "set-content" | "add-content" | "apply_patch" => return ("修改代码", None),
         _ => return ("运行命令", None),
     };
     let server = matches!(action, "dev" | "serve" | "start" | "watch" | "preview")
@@ -307,8 +365,10 @@ impl Info {
             }
             return;
         }
-        if matches!(kind, "exec_command_end" | "function_call_output")
-            || call["type"] == "tool_result"
+        if matches!(
+            kind,
+            "exec_command_end" | "function_call_output" | "custom_tool_call_output"
+        ) || call["type"] == "tool_result"
         {
             if let Some(b) = self
                 .build
@@ -340,8 +400,27 @@ impl Info {
                         Some(text.trim().parse::<i32>().ok()? == 0)
                     });
             }
-            self.detail = Some("分析中");
+            // A quick call and its output often arrive in one filesystem batch.
+            // Keep the last action until the next explicit reasoning/tool event.
+            if tool != Tool::Codex
+                || !matches!(self.detail, Some("读取文件" | "修改代码" | "运行命令"))
+            {
+                self.detail = Some("分析中");
+            }
+        } else if tool == Tool::Codex
+            && kind == "item_completed"
+            && p["item"]["type"] == "CommandExecution"
+        {
+            let cmd = &p["item"]["command"];
+            if let Some(command) = cmd.as_str().or_else(|| cmd.as_array()?.last()?.as_str()) {
+                self.detail = Some(classify(command).0);
+            }
         } else if kind == "patch_apply_begin"
+            || (tool == Tool::Codex
+                && name == "exec"
+                && call["input"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("tools.apply_patch(")))
             || matches!(
                 name,
                 "apply_patch"
@@ -369,19 +448,26 @@ impl Info {
         } else if kind == "exec_command_begin"
             || matches!(
                 name,
-                "exec_command" | "Bash" | "shell_command" | "run_shell_command" | "run_command"
+                "exec_command"
+                    | "exec"
+                    | "Bash"
+                    | "shell_command"
+                    | "run_shell_command"
+                    | "run_command"
             )
         {
             let args = call["arguments"]
                 .as_str()
                 .and_then(|s| serde_json::from_str::<Value>(s).ok())
                 .unwrap_or_default();
+            let embedded = call["input"].as_str().and_then(embedded_command);
             let cmd = call["input"]["command"]
                 .as_str()
                 .or_else(|| call["args"]["command"].as_str())
                 .or_else(|| args["cmd"].as_str())
                 .or_else(|| args["command"].as_str())
                 .or_else(|| p["command"].as_array()?.last()?.as_str())
+                .or(embedded.as_deref())
                 .unwrap_or("");
             let (detail, build) = classify(cmd);
             self.detail = Some(detail);
@@ -486,5 +572,105 @@ mod tests {
         assert!(!serde_json::to_string(&stats).unwrap().contains("secret"));
         assert_eq!(classify("npm run dev").1, Some(("npm", true)));
         assert_eq!(classify("cargo test --lib").0, "执行测试");
+    }
+
+    #[test]
+    fn codex_custom_exec_reports_the_real_tool_phase() {
+        assert_eq!(
+            embedded_command(r#"const r=await tools.exec_command({cmd:"Get-Content src/App.tsx",workdir:"C:\\repo"});"#)
+                .as_deref(),
+            Some("Get-Content src/App.tsx")
+        );
+        let mut info = Info::default();
+        info.observe(
+            Tool::Codex,
+            &json!({
+                "type": "response_item",
+                "payload": {
+                    "type": "custom_tool_call",
+                    "name": "exec",
+                    "call_id": "read-1",
+                    "input": r#"const r=await tools.exec_command({cmd:"Get-Content src/App.tsx"});"#
+                }
+            }),
+            100,
+            None,
+        );
+        assert_eq!(info.detail, Some("读取文件"));
+
+        info.observe(
+            Tool::Codex,
+            &json!({
+                "type": "response_item",
+                "payload": {
+                    "type": "custom_tool_call",
+                    "name": "exec",
+                    "call_id": "test-1",
+                    "input": r#"const r=await tools.exec_command({cmd:"cargo test --lib"});"#
+                }
+            }),
+            101,
+            None,
+        );
+        assert_eq!(info.detail, Some("执行测试"));
+    }
+
+    #[test]
+    fn codex_batched_calls_are_visible_until_reasoning_resumes() {
+        let mut info = Info::default();
+        for (i, (input, action)) in [
+            (
+                r#"await tools.exec_command({"cmd":"Get-Content private.txt"})"#,
+                "读取文件",
+            ),
+            ("await tools.apply_patch(patch)", "修改代码"),
+            ("await tools.exec_command({cmd:'git status'})", "运行命令"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let at = 10 + i as i64 * 2;
+            info.observe(
+                Tool::Codex,
+                &json!({"payload":{"type":"custom_tool_call","name":"exec","input":input}}),
+                at,
+                None,
+            );
+            info.observe(
+                Tool::Codex,
+                &json!({"payload":{"type":"custom_tool_call_output"}}),
+                at + 1,
+                None,
+            );
+            assert_eq!(info.detail, Some(action));
+            assert!(!serde_json::to_string(&info).unwrap().contains("private"));
+        }
+        info.observe(
+            Tool::Codex,
+            &json!({"payload":{"type":"reasoning"}}),
+            20,
+            None,
+        );
+        assert_eq!(info.detail, Some("分析中"));
+    }
+
+    #[test]
+    fn codex_custom_patch_call_reports_editing() {
+        let mut info = Info::default();
+        info.observe(
+            Tool::Codex,
+            &json!({
+                "type": "response_item",
+                "payload": {
+                    "type": "custom_tool_call",
+                    "name": "apply_patch",
+                    "call_id": "patch-1",
+                    "input": "*** Begin Patch"
+                }
+            }),
+            100,
+            None,
+        );
+        assert_eq!(info.detail, Some("修改代码"));
     }
 }

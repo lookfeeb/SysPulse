@@ -124,7 +124,7 @@ with sync_playwright() as p:
     }""")
     click(".tool-coding")
     page.wait_for_selector(".has-ring")
-    assert "128000" in page.locator(".has-ring").inner_text()
+    assert "128,000" in page.locator(".has-ring").inner_text()
     page.locator(".island-panel").first.screenshot(path=out/"coding.png")
     assert not errors,errors
     boot()

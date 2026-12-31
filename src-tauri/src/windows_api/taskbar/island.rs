@@ -72,11 +72,11 @@ impl Drop for HitRegion {
 }
 
 pub(crate) fn top_diameter(cfg: &OverlayConfig, scale: f64) -> i32 {
-    if cfg.island_style == "adaptive" || cfg.island_radius == 21 {
-        i32::MAX
-    } else {
-        (2.0 * f64::from(cfg.island_radius) * scale).round() as i32
-    }
+    let _ = (cfg, scale);
+    // Keep the native top window rectangular. The CSS strip owns only its
+    // lower corners, and a GDI rounded region creates visible stepped pixels
+    // along the magnetic edge at fractional DPI scales.
+    0
 }
 
 // The panel is centered within the taller strip. When the panel is taller,
@@ -736,7 +736,7 @@ mod tests {
         }
     }
     #[test]
-    fn capsule_excludes_corners_and_preserves_card_and_strip_bounds_at_mixed_dpi() {
+    fn top_region_is_rectangular_and_preserves_card_and_strip_bounds_at_mixed_dpi() {
         use windows::Win32::Graphics::Gdi::GetRgnBox;
         let anchor = IslandAnchor {
             edge: IslandEdge::Top,
@@ -748,12 +748,7 @@ mod tests {
             let px = |n| (n * dpi + 48) / 96;
             let size = (px(174), px(36));
             let bounds = position(AREA, (px(320), px(224)), anchor);
-            let clip = shape(
-                bounds,
-                anchor,
-                Some([size.0, size.1, px(182), px(6)]),
-                i32::MAX,
-            );
+            let clip = shape(bounds, anchor, Some([size.0, size.1, px(182), px(6)]), 0);
             let [r, card] = clip.parts.unwrap();
             assert_eq!(card.top - r.bottom, px(6));
             for strip in [
@@ -772,7 +767,7 @@ mod tests {
                 assert_eq!(actual, r);
                 for x in [r.left, r.right - 1] {
                     for y in [r.top, r.bottom - 1] {
-                        assert!(!unsafe { PtInRegion(hit.0, x, y) }.as_bool());
+                        assert!(unsafe { PtInRegion(hit.0, x, y) }.as_bool());
                     }
                     assert!(unsafe { PtInRegion(hit.0, x, r.top + size.1 / 2) }.as_bool());
                 }

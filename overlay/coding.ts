@@ -4,7 +4,7 @@ import "./taskMotion.css";
 import { el } from "./toolElements";
 import { enabled } from "@/utils/islandOptions";
 import type { OverlayConfig } from "@/bindings";
-import { details, gitView, observedToday, type Insight } from "./insights";
+import { dailyView, details, gitView, observedToday, type Insight } from "./insights";
 
 // Codex and Gemini CLI already include a background in the app icon.
 export const codingIcons = new Map([
@@ -184,7 +184,7 @@ export function codingView(body: HTMLElement, getTasks:()=>CodingTask[], refit:(
     tabs.append(tab);
   });
   const daily=document.createElement("div");
-  daily.className="tool-note";
+  daily.className="coding-daily";
   body.append(daily,tabs,list,blank);
   const cleanup=enabled(cfg(),"git") ? gitView(body,getTasks,refit) : undefined;
   function refresh() {
@@ -193,15 +193,19 @@ export function codingView(body: HTMLElement, getTasks:()=>CodingTask[], refit:(
     const date=new Date(now);
     const today=Math.floor(Date.UTC(date.getFullYear(),date.getMonth(),date.getDate())/86400000)+719163;
     const usage=enabled(cfg(),"tokens")?observedToday(recent,today):undefined;
-    daily.hidden=!usage;
-    if(usage)daily.textContent="今日已观测 · 各会话合计 "+usage.reduce((a,b)=>a+b,0).toLocaleString()+" Token\n输入 / 输出 / 缓存  "+usage.join(" / ");
+    dailyView(daily,usage);
     const groups = [recent, ...[["waiting"],["running"],["failed","stopped"]].map(states =>
       recent.filter(task => states.includes(timing(task,now).state)))];
     const tasks = groups[filter];
     tabs.hidden = !recent.length;
     [...tabs.children].forEach((tab,i) => {
       tab.setAttribute("aria-pressed", String(i === filter));
-      tab.textContent = filters[i] + (groups[i].length ? " " + groups[i].length : "");
+      const count = groups[i].length;
+      const title = filters[i] + (count ? " " + count : "");
+      if (tab.textContent !== title) {
+        tab.textContent = filters[i];
+        if (count) tab.append(el("span",""," " + count));
+      }
     });
     blank.textContent = recent.length ? "暂无匹配的任务" : "等待新的编程事件。仅显示开启提醒后有更新的会话。";
     const offset = list.scrollTop;
@@ -220,18 +224,17 @@ export function codingView(body: HTMLElement, getTasks:()=>CodingTask[], refit:(
         row.className = "coding-task";
         const badge = document.createElement("span");
         const clock = document.createElement("small");
-        const quota = document.createElement("div");
+        const insights = el("div","task-insights");
         const open = document.createElement("button");
         open.textContent = "查看会话";
         open.onclick = () => void openCoding(open,task.source,task.id,close,refit);
-        row.append(taskTitle(task),badge,clock,open,quota,document.createElement("div"));
+        row.append(taskTitle(task),badge,clock,open,insights);
         nodes.set(task.id,row);
       }
       row.dataset.state = state;
       row.children[1].textContent = state==="running" && enabled(cfg(),"phase") && task.detail ? task.detail : label;
-      details(row.children[5] as HTMLElement,task,cfg(),now);
+      details(row.children[4] as HTMLElement,task,cfg(),now,today,quotaText(task,now));
       row.children[2].textContent = time + (task.updated ? " · " + stamp(task.updated) + " 更新" : "");
-      row.children[4].textContent = quotaText(task,now);
       if (list.children[index] !== row) list.insertBefore(row,list.children[index] ?? null);
     });
     list.scrollTop = offset;
