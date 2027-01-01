@@ -107,23 +107,6 @@ npm run build:helper
 npm run tauri:build
 ```
 
-正式更新包需要设置 `TAURI_SIGNING_PRIVATE_KEY`，并与 [tauri.conf.json](src-tauri/tauri.conf.json) 中的更新公钥匹配。仅验证桌面编译、不生成安装包时使用 `npm run tauri:build -- --no-bundle`。
-
-本机 Rust/Tauri 编译缓存统一位于本地磁盘 `Z:\SysoraBuildCache\target`，默认安装包位于其 `release\bundle\nsis\`；指定 Rust 目标时位于 `<目标>\release\bundle\nsis\`。两个 [Cargo](.cargo/config.toml) [配置入口](src-tauri/.cargo/config.toml)使用相同的本地路径，使从项目根目录和 `src-tauri/` 启动时复用同一缓存，不依赖网络共享。
-
-其他机器没有 Z 盘时，通过 `CARGO_TARGET_DIR` 指向可访问的编译目录，例如在 PowerShell 中执行 `$env:CARGO_TARGET_DIR = Join-Path $PWD 'target'`；管理员启动脚本也会保留此覆盖。GitHub Actions 已覆盖为工作区 `target/`。Helper、硬件测试和 UI 脚本使用独立缓存目录，运行 `./scripts/cache-dir.ps1` 可查看实际位置。Release 默认启用 LTO，可通过 Cargo 环境变量覆盖。
-
-| 本机默认位置 | 用途 |
-| --- | --- |
-| `Z:\SysoraBuildCache\hw-helper` | .NET 中间文件和按架构分开的发布、打包目录 |
-| `Z:\SysoraBuildCache\tests` | 硬件测试、验证结果与 ABI 样本 |
-| `Z:\SysoraBuildCache\screenshots` | UI 回归截图。用于文档的图片仍在 `docs/` |
-| `Z:\SysoraBuildCache\logs` | 迁移清单及本地构建、测试日志存档 |
-
-可单独设置环境变量 `SYSORA_CACHE_DIR`。未设置时，非默认的 `CARGO_TARGET_DIR` 会将辅助缓存放到其 `sysora-cache` 子目录。两者都未设置时，优先使用本机 Z 盘；无 Z 盘则辅助缓存回退到项目下的 `.sysora-cache`。GitHub Actions 显式使用工作区的 `.sysora-cache`。`cargo clean` 会删除整个 Cargo 目标目录，请勿把需保留的资料存入其中。
-
-也可运行 `pwsh -NoProfile -ExecutionPolicy Bypass -File build.ps1`，使用交互菜单选择 LTO / 普通构建或清理构建缓存，并将安装包复制到 `release/`。脚本沿用 Tauri 的前端构建钩子，前端只编译一次。菜单中的版本输入会修改版本文件；需要变更版本时还应同步锁文件。
-
 [GitHub Actions](.github/workflows/build.yml) 构建 x64 和 ARM64：推送 `v*` 标签时发布安装包、签名及 `latest.json`，手动触发时上传构建产物。helper 的架构必须与桌面目标一致，例如 ARM64 使用：
 
 ```powershell
@@ -169,7 +152,7 @@ dotnet run --project tests/hw-helper/HwHelper.Tests.csproj -c Release -- --bench
 
 ```text
 Sysora/
-├── .cargo/config.toml      统一 Cargo 输出到本地 Z 盘编译缓存
+├── .cargo/config.toml      Cargo 构建配置
 ├── .github/workflows/      x64 / ARM64 构建与发布
 ├── index.html              配置窗口入口
 ├── src/
@@ -214,7 +197,7 @@ cargo run --manifest-path src-tauri/Cargo.toml --locked --example export_binding
 
 `docs/` 保留可持续维护的说明、图源和研究资料。已完成的临时任务清单、现场进程号与一次性构建记录不作为项目文档长期保留；实现变化同步到 README 和架构说明。架构图的重绘命令见[图形维护说明](docs/architecture.md#架构图维护)。
 
-`node_modules/`、`dist/`、Cargo 配置的 target 目录（本机为 `Z:\SysoraBuildCache\target`）、`src-tauri/gen/`、Helper 编译缓存 和 `src-tauri/resources/hw-helper/` 都是生成物。后者是桌面运行和打包资源，不应在程序运行时删除。TypeScript 增量信息放在 `node_modules/.cache/`；`cargo clean` 跟随 Cargo 配置清理 Z 盘缓存，也可用 `--target-dir` 显式指定位置。
+`node_modules/`、`dist/`、Cargo 构建目录、`src-tauri/gen/` 和 `src-tauri/resources/hw-helper/` 均为生成物。桌面程序运行和打包时需要 `src-tauri/resources/hw-helper/` 中的资源。
 
 硬件库固定为 LibreHardwareMonitorLib **0.9.4**，升级时需复核两个适配点：
 
@@ -244,7 +227,7 @@ npm run tauri:dev
 
 通用页配置读取失败时，可展开并复制首次失败诊断，再点击“重新读取”。helper 按就绪状态开始采样，初始化超时和异常退出会记录到日志。排查时保留首条错误、发生时间与所用构建，避免仅根据后续界面空值判断根因。
 
-使用网络编译缓存时，确保普通与管理员终端均能访问同一 UNC 目录；迁移缓存后若出现插件权限文件读取错误，应检查生成索引中的旧绝对路径。构建报无法覆盖 `Sysora.exe` 时，先正常退出正在运行的对应开发程序，再重建。
+构建报无法覆盖 `Sysora.exe` 时，先正常退出正在运行的对应开发程序，再重建。
 
 ## 第三方与许可
 

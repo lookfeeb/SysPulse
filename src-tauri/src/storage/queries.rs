@@ -109,21 +109,21 @@ pub fn query_history(pool: &DbPool, q: &HistoryQuery) -> Result<Vec<DailyTraffic
         .map_err(AppError::from)
 }
 
-pub fn cleanup_old(pool: &DbPool, retain_days: u32) -> Result<()> {
+pub fn cleanup_old(pool: &DbPool, retain_days: u32) -> Result<Option<String>> {
     let cutoff = chrono::Local::now()
         .date_naive()
         .checked_sub_days(chrono::Days::new(retain_days as u64))
         .map(|d| d.format("%Y-%m-%d").to_string())
         .unwrap_or_default();
     if cutoff.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let conn = pool.get().map_err(AppError::DbPool)?;
-    conn.execute(
+    let deleted = conn.execute(
         "DELETE FROM traffic_daily WHERE date_iso < ?1",
         rusqlite::params![cutoff],
     )?;
-    Ok(())
+    Ok((deleted > 0).then_some(cutoff))
 }
 
 #[cfg(test)]

@@ -29,16 +29,39 @@ pub enum NetworkMonitorMode {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, specta::Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct GeneralConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub sampling_mode: Option<SamplingMode>,
     pub sample_interval_ms: u32,
-    /// When true, the sampler dynamically adjusts the interval based on system activity.
-    /// Active (CPU>50% or net>1MB/s) → 500ms, idle → 2000ms.
-    /// The `sample_interval_ms` field is ignored when adaptive is enabled.
+    /// Legacy setting for configurations predating samplingMode.
     pub adaptive_interval: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum SamplingMode {
+    Smart,
+    Eco,
+    Realtime,
+    Manual,
+}
+
+impl GeneralConfig {
+    pub fn mode(&self) -> SamplingMode {
+        self.sampling_mode.unwrap_or(
+            if !self.adaptive_interval && self.sample_interval_ms != 1000 {
+                SamplingMode::Manual
+            } else {
+                SamplingMode::Smart
+            },
+        )
+    }
 }
 
 impl Default for GeneralConfig {
     fn default() -> Self {
         Self {
+            sampling_mode: None,
             sample_interval_ms: 1000,
             adaptive_interval: false,
         }

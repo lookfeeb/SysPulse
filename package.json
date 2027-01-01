@@ -1,6 +1,6 @@
 {
   "name": "sysora",
-  "version": "0.1.46",
+  "version": "0.1.47",
   "private": true,
   "type": "module",
   "scripts": {
@@ -11,7 +11,8 @@
     "tauri": "tauri",
     "build:helper": "pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build-helper.ps1",
     "build:helper:ensure": "pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/ensure-helper.ps1",
-    "tauri:dev": "npm run build:helper:ensure && tauri dev",
+    "build:event": "cargo build --manifest-path src-tauri/Cargo.toml --bin SysoraEvent",
+    "tauri:dev": "npm run build:helper:ensure && npm run build:event && tauri dev",
     "tauri:build": "npm run build:helper && tauri build"
   },
   "dependencies": {

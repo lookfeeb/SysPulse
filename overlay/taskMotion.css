@@ -17,10 +17,15 @@
 .task-summary .summary-status { overflow: hidden; text-overflow: ellipsis; }
 
 @media (prefers-reduced-motion: no-preference) {
-  #root[data-task-motion] :is(.task-summary[data-state=running]:not([hidden]),.strip-activity:not([data-waiting]) .compiler:not([hidden])) {
+  #root[data-task-motion] :is(.task-summary[data-state=running]:not([hidden]),.strip-activity:not([data-waiting]) .compiler:not([hidden],[data-phase=failure])) {
     --task-blue: #256bff;
     --task-cyan: #04cfc2;
     --task-violet: #9161ff;
+    /* Change the palette without restarting the ring or moving its center. */
+    &[data-phase=model] { --task-violet:#1878ec; --task-blue:#23c9ff; --task-cyan:#74fff1; }
+    &[data-phase=edit] { --task-violet:#09999d; --task-blue:#25d7a0; --task-cyan:#bdffae; }
+    &[data-phase=compact] { --task-violet:#8155f6; --task-blue:#c282ff; --task-cyan:#f8b2f3; }
+    &[data-phase=analyze] { --task-violet:#715bfa; --task-blue:#488bff; --task-cyan:#7fe4ff; }
     & .task-orbit > span { border-radius: 50%; }
     & .task-orbit::before {
       content: "";
@@ -40,7 +45,7 @@
       bottom: 0;
       height: 2px;
       width: 42%;
-      background: linear-gradient(to right,transparent,var(--task-violet),var(--task-blue),var(--task-cyan),transparent);
+      background: linear-gradient(var(--flow-direction),transparent,var(--task-violet),var(--task-blue),var(--task-cyan),transparent);
       animation: task-sweep 1.65s ease-in-out infinite alternate;
     }
   }
@@ -48,24 +53,71 @@
     bottom: -4px;
   }
   body.vertical #root[data-task-motion] .strip-activity:not([data-waiting]) .compiler:not([hidden])::after {
-    left: -4px;
+    left: 1px;
     top: 0;
     width: 2px;
     height: 42%;
-    background: linear-gradient(transparent,var(--task-violet),var(--task-blue),var(--task-cyan),transparent);
-    animation-name: task-sweep-down;
   }
   body.vertical[data-edge=right] #root[data-task-motion] .strip-activity:not([data-waiting]) .compiler:not([hidden])::after {
     left: auto;
-    right: -4px;
+    right: 1px;
+  }
+  /* Keep the thin signal inside the existing 2px rail. Animate only its
+     paint layer. The row, text and native hit region stay stationary. */
+  #root[data-task-motion] :is(.task-summary[data-state=running]:not([hidden]),.strip-activity:not([data-waiting]) .compiler:not([hidden])) {
+    --flow-direction: to right;
+    --flow-end: 138%, 0;
+    --flow-center: 69%, 0;
+    --flow-wide: 2.1, 1;
+    --flow-tight: .22, 1;
+    &[data-phase=model]::after {
+      background: linear-gradient(var(--flow-direction),transparent, var(--task-blue) 34%,
+        var(--task-cyan) 42%,transparent 43% 54%,var(--task-cyan) 55% 63%,
+        transparent 64% 74%,var(--task-cyan) 75% 83%,transparent 84%);
+      animation: task-sweep-relay 1.6s cubic-bezier(.35,.1,.24,.99) infinite;
+    }
+    &[data-phase=edit]::after {
+      background: linear-gradient(var(--flow-direction),transparent,var(--task-blue) 65%,
+        transparent 66% 73%,var(--task-cyan) 74% 82%, transparent 83%);
+      animation: task-sweep-type 2.25s steps(12,end) infinite;
+    }
+    &[data-phase=compact]::after {
+      background: linear-gradient(var(--flow-direction),var(--task-violet),var(--task-cyan) 8%,
+        transparent 12% 38%,var(--task-blue) 50%,transparent 62% 88%,var(--task-cyan) 92%,var(--task-violet));
+      animation: task-sweep-merge 1.85s cubic-bezier(.37,0,.25,1) infinite;
+    }
+    &[data-phase=analyze]::after {
+      background: linear-gradient(var(--flow-direction),transparent,var(--task-violet) 22%,
+        var(--task-blue) 43%,var(--task-cyan) 50%,var(--task-blue) 57%,transparent);
+      animation-duration: 2.1s;
+    }
+  }
+  body.vertical #root[data-task-motion] .strip-activity:not([data-waiting]) .compiler:not([hidden]) {
+    --flow-direction: to bottom;
+    --flow-end: 0, 138%;
+    --flow-center: 0, 69%;
+    --flow-wide: 1, 2.1;
+    --flow-tight: 1, .22;
+  }
+  @keyframes task-sweep-relay {
+    0% { transform: translate(0); opacity: 0; }
+    18%,72% { opacity: 1; }
+    100% { transform: translate(var(--flow-end)); opacity: 0; }
+  }
+  @keyframes task-sweep-type {
+    0% { transform: translate(0); opacity: .5; }
+    12%,76% { opacity: 1; }
+    88%,100% { transform: translate(var(--flow-end)); opacity: 0; }
+  }
+  @keyframes task-sweep-merge {
+    0% { transform: translate(var(--flow-center)) scale(var(--flow-wide)); opacity: 0; }
+    18% { opacity: .95; }
+    72% { transform: translate(var(--flow-center)) scale(var(--flow-tight)); opacity: 1; }
+    100% { transform: translate(var(--flow-center)) scale(var(--flow-tight)); opacity: 0; }
   }
   @keyframes task-orbit { to { transform: rotate(1turn); } }
   @keyframes task-sweep {
-    from { transform: translateX(0); }
-    to { transform: translateX(138%); }
-  }
-  @keyframes task-sweep-down {
-    from { transform: translateY(0); }
-    to { transform: translateY(138%); }
+    from { transform: translate(0); }
+    to { transform: translate(var(--flow-end)); }
   }
 }

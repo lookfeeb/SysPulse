@@ -59,6 +59,12 @@ def exercise(page, edge):
     page.emulate_media(reduced_motion="reduce")
     assert rows.evaluate_all(animations) == ["none", "none"]
     page.emulate_media(reduced_motion="no-preference")
+    for text, phase in (("压缩中", "compact"), ("分析中", "analyze")):
+        page.evaluate('text=>report(text)', text)
+        page.wait_for_selector(f".compiler[data-phase={phase}]")
+        assert strip.locator(".phase-text").text_content() == text
+        assert rows.first.get_attribute("data-phase") == phase
+        assert rows.first.locator(".summary-status").inner_text() == text
     page.evaluate('()=>report("思考中")')
     page.wait_for_selector(".compiler[data-phase=think]")
     assert rows.first.get_attribute("data-phase") == "think"

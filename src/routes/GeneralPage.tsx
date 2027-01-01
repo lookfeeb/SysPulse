@@ -1,13 +1,14 @@
 import { useEffect } from "react";
-import { Alert, App as AntdApp, Button, Card, Form, InputNumber, Select, Space, Spin, Switch, Typography } from "antd";
-import { ThunderboltOutlined, DashboardOutlined, PoweroffOutlined, GlobalOutlined } from "@ant-design/icons";
+import { Alert, App as AntdApp, Button, Card, Form, InputNumber, Segmented, Select, Space, Spin, Switch, Typography } from "antd";
+import { PoweroffOutlined, GlobalOutlined } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
 import { useConfigStore } from "@/stores/configStore";
 import { useAutostartStore } from "@/stores/autostartStore";
-import type { GeneralConfig } from "@/bindings";
+import type { GeneralConfig, SamplingMode } from "@/bindings";
 import { OverlaySettingsCard } from "@/routes/OverlayPage";
 
 const { Text } = Typography;
+const sampleModes: SamplingMode[] = ["smart", "eco", "realtime", "manual"];
 
 export default function GeneralPage() {
   const { t, i18n } = useTranslation();
@@ -79,7 +80,8 @@ export default function GeneralPage() {
     }
   };
 
-  const adaptive = config.general.adaptiveInterval;
+  const mode = config.general.samplingMode ??
+    (!config.general.adaptiveInterval && config.general.sampleIntervalMs !== 1000 ? "manual" : "smart");
   const autoStart = autoStartState ?? false;
 
   return (
@@ -133,79 +135,29 @@ export default function GeneralPage() {
             </div>
           </Form.Item>
 
-          {/* 采样间隔（合并自适应开关） */}
-          <Form.Item label={t("general.sampleInterval")} style={{ marginBottom: 0 }}>
-            <div
-              style={{
-                background: "#f9fafb",
-                borderRadius: 8,
-                padding: "12px 14px",
-                border: "1px solid #f0f0f0",
-              }}
-            >
-              {/* 自适应开关行 */}
-              <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: adaptive ? 6 : 10 }}>
-                <ThunderboltOutlined style={{ color: adaptive ? "#3388cc" : "#9ca3af", fontSize: 14 }} />
-                <Switch
-                  size="small"
-                  checked={adaptive}
-                  onChange={(checked) => void apply({ adaptiveInterval: checked })}
+          <Form.Item label={t("general.samplingMode")} style={{ marginBottom: 0 }}>
+            <Space vertical size={8} style={{ width: "100%" }}>
+              <Segmented<SamplingMode>
+                aria-label={t("general.samplingMode")}
+                value={mode}
+                options={sampleModes.map(value => ({ value, label: t(`general.sampling.${value}`) }))}
+                onChange={value => void apply({ samplingMode: value, adaptiveInterval: value === "smart" })}
+              />
+              {mode === "manual" && (
+                <InputNumber
+                  aria-label={t("general.sampleInterval")}
+                  min={500} max={5000} step={250} precision={0}
+                  value={config.general.sampleIntervalMs}
+                  suffix="ms" size="small" style={{ width: 150 }}
+                  onChange={value => {
+                    if (typeof value === "number") void apply({ samplingMode: "manual", sampleIntervalMs: value });
+                  }}
                 />
-                <Text style={{ fontSize: 12, fontWeight: 500 }}>
-                  自适应采样
-                </Text>
-                {adaptive && (
-                  <Text
-                    style={{
-                      fontSize: 11,
-                      color: "#3388cc",
-                      background: "#eff6ff",
-                      padding: "1px 8px",
-                      borderRadius: 10,
-                      fontWeight: 500,
-                    }}
-                  >
-                    500~2000ms
-                  </Text>
-                )}
-              </div>
-
-              {adaptive ? (
-                <Text type="secondary" style={{ fontSize: 11, display: "block", paddingLeft: 24 }}>
-                  多信号融合算法，根据 CPU / 网络活跃度及变化率自动调整采样频率。并行采集、连接复用，启动即出数据。
-                </Text>
-              ) : (
-                <>
-                  {/* 手动间隔输入 */}
-                  <div style={{ display: "flex", alignItems: "center", gap: 10, paddingLeft: 24 }}>
-                    <DashboardOutlined style={{ color: "#6b7280", fontSize: 13 }} />
-                    <InputNumber
-                      min={500}
-                      max={5000}
-                      step={250}
-                      value={config.general.sampleIntervalMs}
-                      suffix="ms"
-                      precision={0}
-                      size="small"
-                      style={{ width: 150 }}
-                      onChange={(value) => {
-                        if (typeof value === "number") void apply({ sampleIntervalMs: value });
-                      }}
-                    />
-                    <Text type="secondary" style={{ fontSize: 11 }}>
-                      {config.general.sampleIntervalMs <= 500
-                        ? "最高精度"
-                        : config.general.sampleIntervalMs >= 3000
-                          ? "省电模式"
-                          : "均衡"}
-                    </Text>
-                  </div>
-                  <Text type="secondary" style={{ fontSize: 11, display: "block", marginTop: 6, paddingLeft: 24 }}>
-                    {t("general.sampleIntervalHint")}
-                  </Text>
-                </>
               )}
-            </div>
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                {t(`general.sampling.${mode}Hint`)}
+              </Text>
+            </Space>
           </Form.Item>
         </Form>
       </Card>

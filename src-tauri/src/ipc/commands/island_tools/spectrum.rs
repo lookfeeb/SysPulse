@@ -1,10 +1,12 @@
 //! One short-lived WASAPI loopback reader shared by all visible islands.
 //! Only eight band magnitudes cross IPC. No audio is stored or forwarded.
+mod process;
 use parking_lot::Mutex;
 use std::{
     thread,
     time::{Duration, Instant},
 };
+use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
 use windows::{
     core::{Result, GUID},
     Win32::{Media::Audio::*, System::Com::*},
@@ -15,6 +17,10 @@ struct State {
     last_request: Option<Instant>,
     bands: Option<[u8; 8]>,
     running: bool,
+    enabled: bool,
+    player: bool,
+    source: String,
+    generation: u64,
     failed: Option<Instant>,
 }
 static STATE: std::sync::OnceLock<Mutex<State>> = std::sync::OnceLock::new();
@@ -22,23 +28,64 @@ fn state() -> &'static Mutex<State> {
     STATE.get_or_init(Default::default)
 }
 
-pub(super) fn sample() -> Option<Vec<u8>> {
+impl State {
+    fn reset(&mut self, source: String) {
+        self.source = source;
+        self.generation = self.generation.wrapping_add(1);
+        self.last_request = None;
+        self.bands = None;
+        self.failed = None;
+    }
+    fn wanted(&self, generation: u64) -> bool {
+        self.generation == generation
+            && self
+                .last_request
+                .is_some_and(|at| at.elapsed() < Duration::from_millis(450))
+    }
+}
+
+pub(super) fn configure(cfg: &crate::config::schema::OverlayConfig) {
     let mut s = state().lock();
-    if s.failed
-        .is_some_and(|t| t.elapsed() < Duration::from_secs(5))
-    {
+    let enabled = cfg.desktop && cfg.music_spectrum;
+    let player = cfg
+        .island_options
+        .get("spectrumSource")
+        .is_some_and(|v| v == "player");
+    if (enabled, player) != (s.enabled, s.player) {
+        s.reset(String::new());
+        s.enabled = enabled;
+        s.player = player;
+    }
+}
+
+// None means starting up, an empty frame means unavailable.
+pub(super) fn sample(source: String) -> Option<Vec<u8>> {
+    let mut s = state().lock();
+    if !s.enabled {
         return None;
+    }
+    let source = if s.player { source } else { String::new() };
+    if source != s.source {
+        s.reset(source);
+    }
+    if (s.player && s.source.is_empty())
+        || s.failed
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(5))
+    {
+        return Some(vec![]);
     }
     s.last_request = Some(Instant::now());
     if !s.running {
+        let generation = s.generation;
+        let source = s.player.then(|| s.source.clone());
         s.running = thread::Builder::new()
             .name("island-spectrum".into())
-            .spawn(|| {
-                let result = unsafe { capture() };
+            .spawn(move || {
+                let result = unsafe { capture(generation, source.as_deref()) };
                 let mut s = state().lock();
                 s.running = false;
                 s.bands = None;
-                if result.is_err() {
+                if result.is_err() && s.generation == generation {
                     s.failed = Some(Instant::now());
                 }
             })
@@ -68,16 +115,7 @@ fn analyze(samples: &[f32; N], rate: f32) -> [u8; 8] {
     })
 }
 
-unsafe fn capture() -> Result<()> {
-    struct Com;
-    impl Drop for Com {
-        fn drop(&mut self) {
-            unsafe { CoUninitialize() }
-        }
-    }
-    CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
-    let _com = Com;
-    let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+unsafe fn system(devices: &IMMDeviceEnumerator) -> Result<(IAudioClient, IMMDevice, usize, f32)> {
     let device = devices.GetDefaultAudioEndpoint(eRender, eMultimedia)?;
     let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
     let format = client.GetMixFormat()?;
@@ -105,20 +143,45 @@ unsafe fn capture() -> Result<()> {
     {
         return Err(windows::Win32::Foundation::E_NOTIMPL.into());
     }
+    Ok((client, device, channels, fmt.nSamplesPerSec as f32))
+}
+
+unsafe fn capture(generation: u64, source: Option<&str>) -> Result<()> {
+    struct Com;
+    impl Drop for Com {
+        fn drop(&mut self) {
+            unsafe { RoUninitialize() }
+        }
+    }
+    RoInitialize(RO_INIT_MULTITHREADED)?;
+    let _com = Com;
+    let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+    let (client, device, channels, rate, pid) = if let Some(id) = source {
+        let pid = process::resolve(&devices, id)?;
+        (process::activate(pid)?, None, 2, 48000., Some(pid))
+    } else {
+        let (client, device, channels, rate) = system(&devices)?;
+        (client, Some(device), channels, rate, None)
+    };
+    if !state().lock().wanted(generation) {
+        return Ok(());
+    }
     let reader: IAudioCaptureClient = client.GetService()?;
     let mut samples = [0.; N];
     client.Start()?;
     let mut check_device = Instant::now();
-    while state()
-        .lock()
-        .last_request
-        .is_some_and(|at| at.elapsed() < Duration::from_millis(450))
-    {
+    while state().lock().wanted(generation) {
         thread::sleep(Duration::from_millis(60));
         if check_device.elapsed() > Duration::from_secs(3) {
-            let current = devices.GetDefaultAudioEndpoint(eRender, eMultimedia)?;
-            if endpoint_id(&device)? != endpoint_id(&current)? {
-                break;
+            if let Some(device) = &device {
+                let current = devices.GetDefaultAudioEndpoint(eRender, eMultimedia)?;
+                if endpoint_id(device)? != endpoint_id(&current)? {
+                    break;
+                }
+            } else if let Some(id) = source {
+                if Some(process::resolve(&devices, id)?) != pid {
+                    break;
+                }
             }
             check_device = Instant::now();
         }
@@ -149,8 +212,11 @@ unsafe fn capture() -> Result<()> {
         if !seen {
             samples.fill(0.);
         }
-        let bands = analyze(&samples, fmt.nSamplesPerSec as f32);
-        state().lock().bands = Some(bands);
+        let bands = analyze(&samples, rate);
+        let mut state = state().lock();
+        if state.wanted(generation) {
+            state.bands = Some(bands);
+        }
     }
     client.Stop()
 }
@@ -165,6 +231,51 @@ unsafe fn endpoint_id(device: &IMMDevice) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn changing_player_clears_previous_bands_and_failure_cooldown() {
+        let mut s = State {
+            bands: Some([95; 8]),
+            last_request: Some(Instant::now()),
+            failed: Some(Instant::now()),
+            ..State::default()
+        };
+        let old = s.generation;
+        s.reset("new player".into());
+        assert!(s.bands.is_none() && s.failed.is_none() && s.last_request.is_none());
+        s.last_request = Some(Instant::now());
+        assert!(!s.wanted(old));
+        assert!(s.wanted(s.generation));
+        s.last_request = Some(Instant::now() - Duration::from_secs(1));
+        assert!(!s.wanted(s.generation));
+    }
+
+    #[test]
+    #[ignore = "requires a playing Windows media session with a unique audio process"]
+    fn active_player_probe() {
+        let source = std::env::var("SYSORA_TEST_PLAYER").unwrap();
+        let mut cfg = crate::config::schema::OverlayConfig::default();
+        cfg.desktop = true;
+        cfg.music_spectrum = true;
+        cfg.island_options
+            .insert("spectrumSource".into(), "player".into());
+        configure(&cfg);
+        let mut received = false;
+        for _ in 0..40 {
+            if let Some(bands) = sample(source.clone()) {
+                assert_eq!(bands.len(), 8, "player capture unavailable");
+                received = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        assert!(received);
+        assert_eq!(sample("nonexistent session".into()), None);
+        thread::sleep(Duration::from_millis(650));
+        assert!(!state().lock().running);
+        assert!(state().lock().bands.is_none());
+        configure(&Default::default());
+    }
+
     #[test]
     fn filters_separate_a_tone_from_silence() {
         assert_eq!(analyze(&[0.; N], 48000.), [0; 8]);

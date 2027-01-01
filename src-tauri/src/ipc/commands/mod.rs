@@ -6,6 +6,7 @@ pub mod history_cmd;
 pub mod hw_cmd;
 pub mod island_cmd;
 pub mod island_tools;
+mod jobs;
 pub mod stats_cmd;
 pub mod system_cmd;
 pub mod update_cmd;
@@ -70,6 +71,7 @@ register_commands![
     config_cmd::get_overlay_config,
     stats_cmd::get_realtime_stats,
     history_cmd::query_traffic_history,
+    history_cmd::unwatch_traffic_history,
     history_cmd::export_traffic_csv,
     system_cmd::get_app_info,
     system_cmd::open_path,
@@ -79,6 +81,8 @@ register_commands![
     window_cmd::hide_config_window,
     window_cmd::resize_overlay,
     window_cmd::island_displays,
+    island_cmd::island_hook_plan,
+    island_cmd::island_trust_codex,
     island_cmd::island_takeover_status,
     island_cmd::island_usb_action,
     island_cmd::island_system_activity,
@@ -118,4 +122,5 @@ register_commands![
     cleanup_cmd::cancel_cleanup,
     cleanup_cmd::clean_categories,
     cleanup_cmd::scan_large_files,
+    jobs::cancel_island_job,
 ];

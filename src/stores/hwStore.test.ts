@@ -26,6 +26,21 @@ beforeEach(() => {
 });
 
 describe("hardware snapshots", () => {
+  it("respects the disk schedule without weakening thermal safety or causing idle rerenders", () => {
+    const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+    useHwStore.getState().setSnapshot({ ...snapshot(1), storageIntervalMs: 15000, storageAgeMs: 10000 });
+    const state = useHwStore.getState();
+    clock.mockReturnValue(1000);
+    state.checkFreshness();
+    expect(useHwStore.getState()).toBe(state);
+    clock.mockReturnValue(5001);
+    state.checkFreshness();
+    expect(useHwStore.getState()).toMatchObject({ stale: true, storageStale: false });
+    clock.mockReturnValue(7001);
+    state.checkFreshness();
+    expect(useHwStore.getState().storageStale).toBe(true);
+  });
+
   it("retains only chart metrics for the last 60 samples", () => {
     for (let i = 1; i <= 70; i++) useHwStore.getState().setSnapshot(snapshot(i));
     const state = useHwStore.getState();

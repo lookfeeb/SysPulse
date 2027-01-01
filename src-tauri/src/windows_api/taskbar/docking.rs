@@ -8,8 +8,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetParent, GetWindow, GetWindowLongPtrW, GetWindowRect, IsChild, IsWindow, SetParent,
     SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE, GW_HWNDPREV, HWND_NOTOPMOST, HWND_TOP,
     HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
-    WS_CHILD, WS_CLIPSIBLINGS, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP, WS_VISIBLE,
+    WS_CAPTION, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
 };
 
 /// All parenting, sizing and positioning runs on the window's UI thread.
@@ -158,6 +158,21 @@ pub(super) fn detach(overlay: HWND) -> Result<()> {
     Ok(())
 }
 
+/// Tao keeps WS_CAPTION even when decorations are disabled. WM_NCACTIVATE
+/// can then paint a title bar behind the WebView's transparent lower corners.
+/// The caller applies SWP_FRAMECHANGED with its next positioning operation.
+pub(super) fn remove_island_caption(window: HWND) -> Result<bool> {
+    unsafe {
+        let style = GetWindowLongPtrW(window, GWL_STYLE);
+        let borderless = style & !(WS_CAPTION.0 as isize);
+        if style == borderless {
+            return Ok(false);
+        }
+        set_window_long(window, GWL_STYLE, borderless)?;
+        Ok(true)
+    }
+}
+
 unsafe fn set_window_long(
     hwnd: HWND,
     index: windows::Win32::UI::WindowsAndMessaging::WINDOW_LONG_PTR_INDEX,
@@ -261,6 +276,63 @@ mod tests {
                 let _ = DestroyWindow(self.0);
             }
         }
+    }
+
+    #[test]
+    fn secondary_island_forwards_focus_changes_without_painting_the_caption() {
+        use super::super::island;
+        use crate::config::schema::{IslandAnchor, IslandEdge};
+        use windows::Win32::UI::WindowsAndMessaging::WM_NCACTIVATE;
+
+        // Stand in for Tao below the island subclass. Echo the repaint
+        // argument so the test can also detect swallowed activation messages.
+        unsafe extern "system" fn activation_probe(
+            window: HWND,
+            message: u32,
+            wparam: WPARAM,
+            lparam: LPARAM,
+            _id: usize,
+            _data: usize,
+        ) -> LRESULT {
+            if message == WM_NCACTIVATE {
+                return LRESULT(lparam.0);
+            }
+            DefSubclassProc(window, message, wparam, lparam)
+        }
+
+        let _desktop = crate::windows_api::taskbar::WINDOW_TEST_LOCK.lock();
+        let window = Window::new(None);
+        let hwnd = window.0;
+        let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) };
+        unsafe {
+            set_window_long(hwnd, GWL_STYLE, style | WS_CAPTION.0 as isize).unwrap();
+            SetWindowSubclass(hwnd, Some(activation_probe), 1, 0)
+                .ok()
+                .unwrap();
+        }
+        let area = RECT {
+            left: -30000,
+            top: -30000,
+            right: -29000,
+            bottom: -29000,
+        };
+        let anchor = IslandAnchor {
+            edge: IslandEdge::Top,
+            offset: 5000,
+            monitor_x: area.left,
+            monitor_y: area.top,
+        };
+        island::place_copy(hwnd, area, anchor, (195, 45), None, 0, false).unwrap();
+        unsafe {
+            for active in [1, 0] {
+                assert_eq!(
+                    SendMessageW(hwnd, WM_NCACTIVATE, WPARAM(active), LPARAM(0)),
+                    LRESULT(-1)
+                );
+            }
+            assert_eq!(GetWindowLongPtrW(hwnd, GWL_STYLE), style);
+        }
+        assert!(!remove_island_caption(hwnd).unwrap());
     }
 
     #[test]

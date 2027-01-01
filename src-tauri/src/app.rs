@@ -13,7 +13,7 @@ use crate::{ai, hw, logging, paths, sampler, storage, tray};
 use parking_lot::RwLock;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tauri::{App, AppHandle, Emitter, Manager, WindowEvent};
+use tauri::{App, AppHandle, Emitter, Listener, Manager, WindowEvent};
 
 /// State injected as Tauri managed state and consumed by IPC commands.
 pub struct AppState {
@@ -46,10 +46,11 @@ pub fn setup(app: &mut App) -> std::result::Result<(), Box<dyn std::error::Error
     // 2. DB
     let store = TrafficStore::open(&paths::db_file())?;
     let _ = storage::queries::cleanup_old(store.pool(), config.snapshot().history.retain_days);
-    spawn_retention_cleanup(store.pool().clone(), config.clone());
 
     // 3. DB writer task
     let writer = spawn_writer(Arc::new(store.pool().clone()));
+
+    spawn_retention_cleanup(store.pool().clone(), config.clone(), writer.clone());
 
     // 4. Sampler
     let sampler = sampler::spawn(config.clone(), writer.clone());
@@ -63,9 +64,9 @@ pub fn setup(app: &mut App) -> std::result::Result<(), Box<dyn std::error::Error
         let last_snapshot = last_snapshot.clone();
         tauri::async_runtime::spawn(async move {
             while let Some(snap) = recv_latest(&mut rx).await {
-                *last_snapshot.write() = Some(snap.clone());
                 emit_stats(&app_handle, &snap);
                 tray::maybe_update_tray_stats(&app_handle, &snap);
+                *last_snapshot.write() = Some(snap);
             }
         });
     }
@@ -97,9 +98,9 @@ pub fn setup(app: &mut App) -> std::result::Result<(), Box<dyn std::error::Error
         tracing::warn!(?e, "tray build failed");
     }
 
-    // 8. Hardware monitoring helper subprocess + sampler
+    // 8. In-process hardware module and sampler
     let last_hw_snapshot = Arc::new(RwLock::new(None));
-    let helper_path = resolve_helper_path(app);
+    let helper_path = resolve_helper_path(app)?;
     let hw_client = Arc::new(HwClient::new(helper_path.clone()));
 
     {
@@ -118,7 +119,9 @@ pub fn setup(app: &mut App) -> std::result::Result<(), Box<dyn std::error::Error
         });
     }
 
-    let hw_sampler = hw::sampler::spawn(hw_client.clone());
+    app.listen("monitor:demand", |event| hw::policy::page(event.payload()));
+    let fan_control = hw::FanControlManager::new();
+    let hw_sampler = hw::sampler::spawn(hw_client.clone(), config.clone(), fan_control.clone());
 
     {
         let app_handle = app.handle().clone();
@@ -131,8 +134,9 @@ pub fn setup(app: &mut App) -> std::result::Result<(), Box<dyn std::error::Error
                         if !snap.is_connected() {
                             continue;
                         }
-                        *last_hw.write() = Some(snap.clone());
-                        emit_hw_update(&app_handle, &snap.for_display());
+                        let snap = snap.into_display();
+                        emit_hw_update(&app_handle, &snap);
+                        *last_hw.write() = Some(snap);
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
@@ -149,7 +153,6 @@ pub fn setup(app: &mut App) -> std::result::Result<(), Box<dyn std::error::Error
             "in-process hardware module not found; run scripts/build-helper.ps1 first");
     }
 
-    let fan_control = hw::FanControlManager::new();
     let fan_watchdog_token = hw::fan_control::spawn_watchdog(
         app.handle().clone(),
         fan_control.clone(),
@@ -159,6 +162,7 @@ pub fn setup(app: &mut App) -> std::result::Result<(), Box<dyn std::error::Error
 
     // 9. Manage state for commands before showing the overlay, so its webview
     // can immediately call IPC during startup.
+    app.manage(writer.clone());
     app.manage(AppState {
         config,
         sampler,
@@ -200,21 +204,28 @@ pub fn setup(app: &mut App) -> std::result::Result<(), Box<dyn std::error::Error
     Ok(())
 }
 
-fn spawn_retention_cleanup(pool: storage::store::DbPool, config: Arc<ConfigManager>) {
+fn spawn_retention_cleanup(
+    pool: storage::store::DbPool,
+    config: Arc<ConfigManager>,
+    writer: WriterHandle,
+) {
     tauri::async_runtime::spawn(async move {
         let mut ticker = tokio::time::interval(std::time::Duration::from_secs(24 * 60 * 60));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        ticker.tick().await; // setup already pruned history at startup
         loop {
             ticker.tick().await;
             let retain_days = config.snapshot().history.retain_days;
             let pool = pool.clone();
-            if let Err(e) = tokio::task::spawn_blocking(move || {
+            match tokio::task::spawn_blocking(move || {
                 storage::queries::cleanup_old(&pool, retain_days)
             })
             .await
             .unwrap_or_else(|e| Err(crate::error::AppError::Other(format!("join: {e}"))))
             {
-                tracing::warn!(?e, "traffic history cleanup failed");
+                Ok(Some(cutoff)) => writer.history_pruned(cutoff).await,
+                Ok(None) => {}
+                Err(e) => tracing::warn!(?e, "traffic history cleanup failed"),
             }
             logging::cleanup_old_logs(logging::LOG_RETAIN_DAYS);
         }
@@ -223,25 +234,17 @@ fn spawn_retention_cleanup(pool: storage::store::DbPool, config: Arc<ConfigManag
 
 /// Find the private runtime/assembly directory in packaged resources or the dev
 /// `src-tauri/resources/hw-helper/` produced by `scripts/build-helper.ps1`.
-fn resolve_helper_path(app: &App) -> PathBuf {
-    if let Ok(resource_dir) = app.path().resource_dir() {
-        let p = resource_dir.join("sysora-hw");
-        if p.join("Sysora.HwHelper.dll").exists() {
-            return p;
+fn resolve_helper_path(app: &App) -> tauri::Result<PathBuf> {
+    // During development a previous process can still hold the copied DLL
+    // in target/debug. Use the module built by build:helper:ensure directly.
+    #[cfg(all(debug_assertions, not(feature = "custom-protocol")))]
+    {
+        let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/hw-helper");
+        if dev.join("Sysora.HwHelper.dll").is_file() {
+            return Ok(dev);
         }
     }
-    // dev fallback: walk up from CARGO_MANIFEST_DIR
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let p = manifest_dir.join("resources").join("hw-helper");
-    if p.join("Sysora.HwHelper.dll").exists() {
-        return p;
-    }
-    // Last resort: workspace root + resources/...
-    let workspace = manifest_dir.parent().unwrap_or(&manifest_dir);
-    workspace
-        .join("src-tauri")
-        .join("resources")
-        .join("hw-helper")
+    Ok(app.path().resource_dir()?.join("sysora-hw"))
 }
 
 fn apply_initial_window_state(app: &App, cfg: &crate::config::AppConfig) {

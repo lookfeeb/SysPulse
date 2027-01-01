@@ -1,13 +1,35 @@
 import { useEffect, useState } from "react";
 import { Alert, App as AntdApp, Card, Space, Typography } from "antd";
+import { useLiveStore } from "@/stores/liveStore";
 import { useHwStore } from "@/stores/hwStore";
 import { isAdmin, resetAllFanControls } from "@/ipc";
 import SummaryCards from "@/components/HardwarePanels/SummaryCards";
 import SensorList from "@/components/HardwarePanels/SensorList";
 
+// Subscribe only the small diagnostic label to the faster system sampler.
+function SystemPeriod() {
+  const interval = useLiveStore(s => s.current?.network?.sampleIntervalMs);
+  return interval != null && interval > 0 ? <span>CPU 占用和网速实测间隔 {interval} ms</span> : null;
+}
+
+function MissingDiagnostics() {
+  const [delayed, setDelayed] = useState(false);
+  useEffect(() => {
+    // The first frame may have been produced before the page change.
+    const timer = window.setTimeout(() => setDelayed(true), 5000);
+    return () => window.clearTimeout(timer);
+  }, []);
+  return delayed ? (
+    <Typography.Paragraph type="secondary" style={{ margin: "12px 0 0", fontSize: 12 }}>
+      已收到硬件读数，暂未收到采集诊断。若刚更新程序，请完全退出后启动新版 Sysora。
+    </Typography.Paragraph>
+  ) : null;
+}
+
 export default function HardwarePage() {
   const { message } = AntdApp.useApp();
   const snap = useHwStore((s) => s.current);
+  const health = snap?.health;
   const stale = useHwStore((s) => s.stale);
   const storageStale = useHwStore((s) => s.storageStale);
   const helperStatus = useHwStore((s) => s.helperStatus);
@@ -83,6 +105,30 @@ export default function HardwarePage() {
         styles={{ body: { padding: "12px 16px" } }}
       >
         <SummaryCards snap={snap} />
+        {snap?.cpu && snap.cpu.packageTempC == null && !stale && (
+          <Typography.Paragraph type="secondary" style={{ margin: "12px 0 0", fontSize: 12 }}>
+            未读取到 CPU 温度。{admin ? "请检查传感器与驱动支持情况。" : "部分设备需要管理员权限和受支持的驱动。"}
+          </Typography.Paragraph>
+        )}
+        {helperStatus === "running" && snap && !health && !stale && <MissingDiagnostics />}
+        {health && (
+          <details style={{ marginTop: 12, fontSize: 12, fontVariantNumeric: "tabular-nums" }}>
+            <summary style={{ cursor: "pointer" }}>
+              采集诊断 · 传感器 {health.sensorMs.toFixed(1)} ms · 硬盘 {health.storageMs.toFixed(1)} ms
+              {health.anomalies > 0 && <Typography.Text type="warning"> · 累计异常 {health.anomalies} 次</Typography.Text>}
+            </summary>
+            <Space wrap size={[18, 4]} style={{ marginTop: 8 }}>
+              <SystemPeriod />
+              <span>传感器周期 {health.sensorIntervalMs / 1000} 秒</span>
+              <span>硬盘周期 {(snap.storageIntervalMs ?? 3000) / 1000} 秒</span>
+              <span>接口耗时 {health.portsMs.toFixed(1)} ms</span>
+              <span>快照读取 {health.bridgeMs.toFixed(2)} ms</span>
+              <span>快照大小 {(health.frameBytes / 1024).toFixed(1)} KiB</span>
+              <span>Sysora 进程 CPU {health.processCpu == null ? "—" : health.processCpu.toFixed(2) + "%"}</span>
+              <span>进程工作集 {health.workingSet ? (health.workingSet / 1048576).toFixed(1) + " MiB" : "—"}</span>
+            </Space>
+          </details>
+        )}
       </Card>
 
       {/* 传感器详情 */}

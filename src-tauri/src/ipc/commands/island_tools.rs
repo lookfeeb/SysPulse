@@ -41,6 +41,10 @@ pub(crate) fn configure(cfg: &OverlayConfig) {
     if !cfg.desktop || !cfg.clipboard_history {
         clipboard::reset();
     }
+    if !cfg.desktop {
+        media::watch::stop();
+    }
+    spectrum::configure(cfg);
     bandwidth::configure(cfg.desktop && cfg.bandwidth_monitor);
 }
 
@@ -97,7 +101,11 @@ pub async fn island_media(
 ) -> Result<media::IslandMedia, IpcError> {
     desktop(&app)?;
     Ok(tauri::async_runtime::spawn_blocking(move || {
-        media::read(source, action, previous, position)
+        let subscribed = media::watch::ensure(app);
+        media::read(source, action, previous, position).map(|mut result| {
+            result.subscribed = subscribed;
+            result
+        })
     })
     .await
     .map_err(AppError::Tauri)??)
@@ -105,9 +113,12 @@ pub async fn island_media(
 
 #[tauri::command]
 #[specta::specta]
-pub fn island_spectrum(app: AppHandle) -> Result<Option<Vec<u8>>, IpcError> {
+pub fn island_spectrum(
+    app: AppHandle,
+    source: Option<String>,
+) -> Result<Option<Vec<u8>>, IpcError> {
     if !desktop(&app)?.music_spectrum {
         return Ok(None);
     }
-    Ok(spectrum::sample())
+    Ok(spectrum::sample(source.unwrap_or_default()))
 }

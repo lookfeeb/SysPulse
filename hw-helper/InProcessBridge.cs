@@ -13,6 +13,38 @@ public static unsafe class InProcessBridge
     private static ComputerHost? _host;
     private static HardwareSampler? _sampler;
     private static BoardInterfaceCollector? _ports;
+    private sealed class Metadata
+    {
+        public volatile WmiCache Current = new();
+        private readonly object _gate = new();
+        private bool _running, _again;
+
+        public void Refresh(HardwareSampler sampler)
+        {
+            lock (_gate) {
+                if (_running) { _again = true; return; }
+                _running = true;
+            }
+            Task.Run(() => {
+                while (true) {
+                    try {
+                        var next = new WmiCache();
+                        next.Refresh();
+                        Current = next;
+                        sampler.MetadataReady();
+                    } catch (Exception ex) {
+                        sampler.Metrics.Failed();
+                        Console.Error.WriteLine($"WMI refresh failed: {ex.Message}");
+                    }
+                    lock (_gate) {
+                        if (!_again) { _running = false; return; }
+                        _again = false;
+                    }
+                }
+            });
+        }
+    }
+    private static Metadata? _metadata;
     private static SnapshotBinary? _binary;
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
@@ -34,10 +66,10 @@ public static unsafe class InProcessBridge
                     var host = new ComputerHost();
                     try {
                         host.Open();
-                        var empty = new WmiCache();
-                        var metadata = Task.Run(() => { var m = new WmiCache(); m.Refresh(); return m; });
-                        _ports = new BoardInterfaceCollector();
-                        _sampler = new HardwareSampler(host, () => metadata.IsCompletedSuccessfully ? metadata.Result : empty);
+                        var metadata = _metadata = new Metadata();
+                        _sampler = new HardwareSampler(host, () => metadata.Current);
+                        metadata.Refresh(_sampler);
+                        _ports = new BoardInterfaceCollector(_sampler.Metrics);
                         _binary = new SnapshotBinary();
                         _host = host;
                         return 0;
@@ -48,14 +80,19 @@ public static unsafe class InProcessBridge
                     _sampler?.Dispose(); _sampler = null;
                     _ports?.Dispose(); _ports = null;
                     _host?.Dispose(); _host = null;
+                    _metadata = null;
                     _binary?.Dispose(); _binary = null;
                     return 0;
                 }
                 if (_host == null || _sampler == null) return Error("NOT_RUNNING: hardware module is closed", output, capacity, written);
                 if (op == 1) {
+                    var plan = new SamplingPlan((int)value);
+                    _sampler.Configure(plan);
+                    _ports?.Configure(plan);
+                    if (plan.DevicesChanged || plan.Refresh) _metadata?.Refresh(_sampler);
                     var snapshot = _sampler.Read();
-                    _ports?.Attach(snapshot);
-                    var bytes = _binary!.Encode(snapshot);
+                    if (!plan.Compact) _ports?.Attach(snapshot);
+                    var bytes = _binary!.Encode(snapshot, (plan.Flags & 128) != 0 ? _sampler.Metrics : null, plan);
                     *written = bytes.Length;
                     if (capacity < bytes.Length) return 1;
                     bytes.CopyTo(new Span<byte>(output, capacity));

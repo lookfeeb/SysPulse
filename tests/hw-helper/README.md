@@ -8,7 +8,7 @@ dotnet run --project tests/hw-helper/HwHelper.Tests.csproj -c Release
 
 ## 当前生产链路：同进程 ABI
 
-设计、数据来源和实测限制见 [同进程说明](../../docs/hardware-in-process.md)。回归覆盖 SMBIOS、USB/PCIe 能力与当前速率区分、USB BOS/SSP 属性解析、双向伴随端口合并、缺失协议/映射不推算上限，以及二进制 Unicode/null/零值/64 位计数和 SPW1/SPW2 跨语言兼容。
+设计、数据来源和实测限制见 [同进程说明](../../docs/hardware-in-process.md)。回归覆盖 SMBIOS、USB/PCIe 能力与当前速率区分、USB BOS/SSP 属性解析、双向伴随端口合并、缺失协议/映射不推算上限，以及二进制 Unicode/null/零值/64 位计数和 SPW1/SPW2/SPW3 跨语言兼容、硬盘退避和设备事件唤醒。
 
 ~~~powershell
 npm run build:helper
@@ -48,6 +48,19 @@ python tests/hw-helper/probe.py (Join-Path $cache 'hw-helper/win-x64/publish/Sys
 `baseline`、`load`、`recovery` 是探针阶段名；只有显式传入 `--stress` 才会启动有界 CPU / 磁盘负载。不要把未启用该参数的结果当作压力测试。比较前后版本时使用两个独立发布目录，避免开发启动脚本刷新 `src-tauri/resources/hw-helper/` 后混淆版本。
 
 输出中的 `helper-summary.json` 保存汇总，`helper-probe.json` 保存样本，stderr 文件保存采集异常。首次 `ready` 后普通传感器可能尚未发布，年龄为 `long.MaxValue` 表示尚无数据，应与稳态年龄分开看待。
+
+## 四档采样与硬件页回放
+
+在仓库根目录执行以下只读测试。使用临时配置和内存数据库，不写风扇。需要 Windows、打包的硬件模块和可用的测试运行时。可将 HW_NATIVE_DIR 指向已构建的 sysora-hw 目录。
+
+```powershell
+npm run build:helper:ensure
+$env:HW_NATIVE_DIR = (Resolve-Path 'src-tauri/resources/hw-helper').Path
+$env:HW_NATIVE_JSON = Join-Path $env:TEMP 'sysora-hardware-sample.json'
+cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --features desktop-tests real_sampling_modes_and_page_demand -- --ignored --nocapture --test-threads=1
+```
+
+本测试以页面事件切换需求，用系统采样线程记录网速和 CPU 共用的实际周期。测试会输出磁盘数量和具有读写速率的磁盘数。请与 `Get-CimInstance Win32_DiskDrive` 的 Index、Model 和 Size 逐项对照。开设 5186 端口的隔离 Vite 测试页面后，在保留上述环境变量的终端执行 `python tests/ui/hardware-monitor.py`，检查硬件快照和诊断显示。快照可能含本机硬件信息，保存在本地即可。
 
 ## 准确度与资源边界
 

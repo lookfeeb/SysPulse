@@ -16,7 +16,7 @@ node node_modules/vite/bin/vite.js --host 127.0.0.1 --port 5175
 
 显示顺序：打开 `?overlay-order` 并进入“通用”，提供 6 个模拟显示项。控制台执行 `await (await import('/tests/ui/overlay-order-check.ts')).checkOverlayOrder()`，检查点击阈值、快速跨项拖动、稳定落点、高亮、单次保存、多指隔离、取消、延迟/失败回退和外部配置变更。该脚本使用浏览器 PointerEvent 与模拟 IPC；还需用真实鼠标/键盘检查捕获、跟手效果和焦点。分别用宽窗口单行、窄窗口换行验证；空格选中，左右移动，上下跨行，Home/End 到首尾，空格/Enter 保存，Esc/Tab 取消。保存期间禁用重复编辑，键盘焦点保留。
 
-流量与自启：导入 `trafficFixture`、`autostartFixture`（`/tests/ui/fixtures.ts`）。默认提供最近 31 天的合成流量；修改 `trafficFixture.rows` 可验证每秒刷新，`fail` / `delayMs` 可验证失败保留与慢请求。`calls` / `exports` 记录查询和导出参数，导出只记录内存调用。`?autostart-enabled` 从开启状态启动；`autostartFixture.delayMs` 默认 600 ms，反复切入通用页时已确认开关不应加载闪动，真实启停操作仅修改模拟状态。
+流量与自启：导入 `trafficFixture`、`autostartFixture`（`/tests/ui/fixtures.ts`）。默认提供最近 31 天的合成流量；运行 `tests/ui/history-live.py` 验证空闲零轮询、行推送及切页恢复，用 `trafficFixture.channel?.onmessage({event:'Row',row})` 模拟行更新，`fail` / `delayMs` 可验证失败保留与慢请求。`calls` / `exports` 记录查询和导出参数，导出只记录内存调用。`?autostart-enabled` 从开启状态启动；`autostartFixture.delayMs` 默认 600 ms，反复切入通用页时已确认开关不应加载闪动，真实启停操作仅修改模拟状态。
 
 `?cleanup-paths` 使用带扩展前缀的盘符与 UNC 路径；路径显示应去掉前缀，点击后 `cleanupFixture.revealCalls` 保存原始路径，勾选不变。设置 `cleanupFixture.failNextReveal = true` 可检查定位失败提示。
 
@@ -151,6 +151,7 @@ CPU 温度应为 62°C，缺失占用显示未知；等待 6 秒后读数标记�
 
 ### 顶部刘海条和 Dock
 
+- 在 5186 端口运行 Vite 后执行 `python tests/ui/island-phases.py`，检查三边停靠、四种缩放下带未读铃铛的 AI 阶段切换。覆盖计时跨分钟、任务排序变化、待确认优先、动效区分及减少动画，检查位置稳定且没有新的窗口缩放请求。
 - 在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkTopNotch()`，核对顶部自适应刘海的四角、任务留白、长计时、悬停未读及收起恢复。原生窗口区域与命中由 Rust taskbar 测试独立验证。
 
 - 在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkCompactStyles()`，覆盖顶部和两侧的上下行读数及双色曲线、零速和长读数、旧样式配置自动使用合并曲线、悬停期间更新未读消息、移开保留未读、隐私、静音、侧边透明图标、应用菜单和模式切换。
@@ -172,7 +173,7 @@ node node_modules/vite/bin/vite.js --host 127.0.0.1 --port 5186 --strictPort
 python -X utf8 tests/ui/phase3.py
 ~~~
 
-脚本只操作隔离页。覆盖通知分组与去重、稍后提醒重载和改期、旧配置兼容与预览隐私、USB 多分区和占用、复制进度降级、唱片暂停与减少动效、编程统计、副屏、三边旧配置迁移与双主题、100% / 125% / 150% 缩放、通知抢占和恢复，以及三档宽度下四个设置分区。临时截图写入缓存根目录下的 screenshots/island-ui/latest，圆角回归截图写入 screenshots/island-corners/latest。本机默认根目录为 Z:\SysoraBuildCache，可用 SYSORA_CACHE_DIR 覆盖。加 --quick 可跳过副屏、布局矩阵和设置页。界面为项目实际代码，输入为测试夹具。Windows 侧验证范围见 [第三阶段验收](../../docs/island-phase3.md)。
+脚本只操作隔离页。覆盖通知分组与去重、稍后提醒重载和改期、旧配置兼容与预览隐私、USB 多分区和占用、复制进度降级、唱片暂停与减少动效、编程统计、副屏、三边旧配置迁移与双主题、100% / 125% / 150% 缩放、通知抢占和恢复，以及三档宽度下四个设置分区。常规截图和圆角回归截图分别保存在缓存目录下的 `screenshots/island-ui/latest` 和 `screenshots/island-corners/latest`。加 `--quick` 可跳过副屏、布局矩阵和设置页。界面为项目实际代码，输入为测试夹具。Windows 侧验证范围见 [第三阶段验收](../../docs/island-phase3.md)。
 
 ## 品牌验收
 

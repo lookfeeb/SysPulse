@@ -39,3 +39,20 @@
   .project-scope-toolbar { align-items: flex-start; }
   .project-scope-toolbar p { max-width: 210px; }
 }
+
+.cleanup-project-modal .project-scope { height: min(492px, calc(100dvh - 48px)); }
+.cleanup-project-modal .ant-modal-body { max-height: none; }
+.project-scope-auto { margin: 18px 22px 0; padding: 12px; background: #eff6ff; border: 1px solid #dbeafe; border-radius: 12px; }
+.project-scope-auto > span:first-child, .project-scope-auto .anticon { color: #1d4ed8; font-weight: 600; }
+.project-scope-auto strong { background: white; color: #334155; }
+.project-scope-auto-note, .project-scope-toolbar p, .project-scope-empty p { color: #64748b; }
+.project-scope-toolbar { margin-bottom: 12px; }
+.project-scope-input { display: flex; gap: 8px; margin-bottom: 14px; }
+.project-scope-input .ant-input-affix-wrapper { min-width: 0; background: #f8fafc; font-size: 12px; }
+.project-scope-empty { padding: 12px; background: #f8fafc; }
+.project-scope-empty > span { width: 36px; height: 36px; font-size: 18px; border-radius: 10px; margin-bottom: 6px; }
+.project-scope-footer { background: #f8fafc; }
+@media (max-height: 500px) {
+  .cleanup-project-modal .project-scope { overflow-y: auto; }
+  .project-scope-content { flex: none; min-height: 260px; }
+}

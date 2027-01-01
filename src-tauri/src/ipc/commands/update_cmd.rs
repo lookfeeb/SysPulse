@@ -1,3 +1,4 @@
+use super::jobs;
 use base64::Engine;
 use futures_util::{stream, StreamExt, TryStreamExt};
 use reqwest::{header, Client, Response, StatusCode};
@@ -29,6 +30,7 @@ pub enum UpdateDownloadEvent {
 }
 
 struct Progress {
+    app: tauri::AppHandle,
     channel: Channel<UpdateDownloadEvent>,
     state: Mutex<(u64, Instant)>,
 }
@@ -36,6 +38,11 @@ struct Progress {
 impl Progress {
     fn start(&self, total: Option<u64>) {
         *self.state.lock().unwrap() = (0, Instant::now());
+        jobs::progress(&self.app, "update", |j| {
+            j.total = total.unwrap_or_default();
+            j.bytes = 0;
+            j.speed = 0;
+        });
         let _ = self.channel.send(UpdateDownloadEvent::Started {
             content_length: total,
         });
@@ -45,6 +52,12 @@ impl Progress {
         let mut state = self.state.lock().unwrap();
         state.0 += bytes as u64;
         if state.1.elapsed() >= Duration::from_millis(200) || total == Some(state.0) {
+            jobs::progress(&self.app, "update", |j| {
+                j.speed = (state.0.saturating_sub(j.bytes) as f64
+                    / state.1.elapsed().as_secs_f64().max(0.001)) as u64;
+                j.bytes = state.0;
+                j.total = total.unwrap_or_default();
+            });
             let _ = self.channel.send(UpdateDownloadEvent::Progress {
                 downloaded: state.0,
                 content_length: total,
@@ -238,7 +251,9 @@ pub async fn download_install_update(
         builder = builder.proxy(reqwest::Proxy::all(proxy.as_str()).map_err(|e| e.to_string())?);
     }
     let client = builder.build().map_err(|e| e.to_string())?;
+    let job = jobs::Run::start(webview.app_handle(), "update");
     let progress = Arc::new(Progress {
+        app: webview.app_handle().clone(),
         channel: on_event.clone(),
         state: Mutex::new((0, Instant::now())),
     });
@@ -262,14 +277,21 @@ pub async fn download_install_update(
                 .map_err(|e| e.to_string())?
         }
     };
+    jobs::progress(&progress.app, "update", |j| {
+        j.bytes = bytes.len() as u64;
+        j.phase = "校验更新".into();
+    });
     let _ = on_event.send(UpdateDownloadEvent::Verifying);
     // Update::install itself does not verify. This must precede every install path.
     verify(&bytes, &update.signature, &public_key)?;
+    jobs::progress(&progress.app, "update", |j| j.phase = "安装更新".into());
     let _ = on_event.send(UpdateDownloadEvent::Installing);
     tauri::async_runtime::spawn_blocking(move || update.install(bytes))
         .await
         .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    job.finish("done", |_| {});
+    Ok(())
 }
 
 #[cfg(test)]

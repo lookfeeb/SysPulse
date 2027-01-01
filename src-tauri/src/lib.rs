@@ -18,6 +18,9 @@ mod windows_api;
 #[cfg(not(test))]
 pub use ipc::commands::export_bindings;
 
+#[cfg(windows)]
+pub use ipc::commands::island_cmd::hooks::handle_signal as handle_island_event;
+
 /// Application entry point invoked by the bin shim in `main.rs`.
 pub fn run() {
     #[cfg(windows)]

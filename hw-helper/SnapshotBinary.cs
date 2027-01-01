@@ -1,18 +1,18 @@
 using System.Text;
 namespace Sysora.HwHelper;
 
-/// SPW2 snapshot: little endian, u32 byte-length UTF-8, one-byte presence flags.
+/// SPW2/SPW3 snapshot: little endian, u32 byte-length UTF-8, one-byte presence flags.
 /// Only the ABI worker owns this reusable buffer. No JSON or managed references cross FFI.
 public sealed class SnapshotBinary : IDisposable
 {
     private readonly MemoryStream _buffer = new(16384);
     private readonly BinaryWriter _writer;
     public SnapshotBinary() => _writer = new(_buffer, new UTF8Encoding(false, true), true);
-    public ReadOnlySpan<byte> Encode(HwSnapshot s)
+    public ReadOnlySpan<byte> Encode(HwSnapshot s, SamplingMetrics? metrics = null, SamplingPlan plan = default)
     {
         _buffer.Position = 0; _buffer.SetLength(0);
         var w = _writer;
-        w.Write(0x32575053u); // SPW2: adds optional USB capability provenance.
+        w.Write(metrics == null ? 0x32575053u : 0x33575053u); // SPW2: adds optional USB capability provenance.
         w.Write(s.TimestampMs); w.Write(s.SampleAgeMs); w.Write(s.StorageAgeMs);
         Opt(s.Cpu, c => {
             Text(c.Name); Num(c.PackageTempC); List(c.PerCoreTempsC, Num); List(c.PerCoreUsage, Num);
@@ -48,6 +48,10 @@ public sealed class SnapshotBinary : IDisposable
             });
         });
         List(s.Fans, f => { Text(f.Id); Text(f.Name); Num(f.Rpm); Num(f.PwmPercent); w.Write(f.Controllable); });
+        if (metrics != null) {
+            w.Write(plan.StorageMs);
+            metrics.Write(w, plan.Diagnostics);
+        }
         w.Flush();
         if (_buffer.Length > 4 * 1024 * 1024) throw new InvalidDataException("Snapshot exceeds ABI limit");
         return _buffer.GetBuffer().AsSpan(0, (int)_buffer.Length);

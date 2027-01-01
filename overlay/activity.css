@@ -112,8 +112,9 @@
     from { opacity: 0; transform: translateY(3px); }
   }
   .compact .compact-strip [data-metric] { transition: opacity .15s, transform .16s, color .16s, background-color .16s; }
+  .activity-wave[data-sampling]:not(.live) i { transform:scaleY(.14); }
   .activity-wave.live i { transition: transform 90ms linear; }
-  :is([data-activity=music],[data-activity=dual]) .activity-wave:not(.live) i {
+  :is([data-activity=music],[data-activity=dual]) .activity-wave:not(.live):not([data-sampling]) i {
     animation: activity-wave .82s ease-in-out var(--delay, 0s) infinite alternate;
   }
   .activity-wave i:nth-child(2) { --delay: -.52s; }
@@ -177,3 +178,24 @@ body.island:not(.vertical) #root[data-dynamic=on] [data-activity=coding] .strip-
   .vertical [data-activity=dual] time { display: none; }
   .vertical [data-activity=dual] .activity-art { width: 18px; height: 18px; }
 }
+
+/* Keep regular phases in the same slot. Longer descriptions can grow, while
+   error and retry messages retain the full space of the original layout. */
+.compiler[data-running] .phase-text {
+  display: inline-block;
+  min-inline-size: 4.1em;
+  text-align: center;
+}
+.compiler[data-running] time:not([hidden]) {
+  min-width: 39px;
+  text-align: center;
+  font-kerning: none;
+}
+.vertical .compiler[data-running] { width: 100%; }
+.vertical .compiler[data-running] .phase-text { min-inline-size: 4.35em; }
+.vertical .compiler[data-running] time:not([hidden]) { min-width: min(33px, 100%); }
+.summary-open[data-state=running]:not([data-phase=retry]) .summary-status {
+  min-width: 4.1em;
+  text-align: center;
+}
+.summary-open[data-state=running] time { font-variant-numeric: tabular-nums; font-kerning:none; }

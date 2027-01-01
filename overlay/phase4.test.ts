@@ -43,11 +43,16 @@ describe("island motion", () => {
     expect(smoothSpectrum([88],[])).toEqual([]);
   });
   it("maps only known phases to glyphs", () => {
+    expect(taskPhase("请求模型")).toBe("model");
+    expect(taskPhase("分析代码")).toBe("analyze");
+    expect(taskPhase("编辑代码")).toBe("edit");
     expect(taskPhase("读取文件")).toBe("read");
     expect(taskPhase("修改代码")).toBe("edit");
     expect(taskPhase("正在构建")).toBe("build");
     expect(taskPhase("思考中")).toBe("think");
     expect(taskPhase("推理中")).toBe("reason");
+    expect(taskPhase("分析中")).toBe("analyze");
+    expect(taskPhase("压缩中")).toBe("compact");
     expect(taskPhase("未知")).toBe("");
   });
 });

@@ -12,14 +12,45 @@ use std::{
 };
 use windows::core::Result;
 use windows::Win32::{
-    Foundation::{HWND, POINT, RECT},
+    Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::Gdi::{
         CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, GetMonitorInfoW,
         GetWindowRgnBox, MonitorFromPoint, PtInRegion, SetWindowRgn, HRGN, MONITORINFO,
         MONITOR_DEFAULTTONEAREST, RGN_ERROR, RGN_OR,
     },
-    UI::{HiDpi::GetDpiForWindow, WindowsAndMessaging::*},
+    UI::{
+        HiDpi::GetDpiForWindow,
+        Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+        WindowsAndMessaging::*,
+    },
 };
+
+const FRAME_SUBCLASS: usize = 0x5350_4652;
+
+unsafe extern "system" fn frame_proc(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    id: usize,
+    _data: usize,
+) -> LRESULT {
+    if message == WM_NCACTIVATE {
+        // Even without WS_CAPTION, DefWindowProc can paint behind the first
+        // translucent pixels of the notch. Keep Tao's activation handling,
+        // but request no non-client repaint for either focus transition.
+        return DefSubclassProc(window, message, wparam, LPARAM(-1));
+    }
+    if message == WM_NCDESTROY {
+        let _ = RemoveWindowSubclass(window, Some(frame_proc), id);
+    }
+    DefSubclassProc(window, message, wparam, lparam)
+}
+
+fn watch_frame(window: HWND) -> Result<()> {
+    // Reusing the same procedure and ID updates an existing subclass.
+    unsafe { SetWindowSubclass(window, Some(frame_proc), FRAME_SUBCLASS, 0).ok() }
+}
 
 #[derive(Clone, Copy)]
 struct Drag {
@@ -158,6 +189,11 @@ pub(crate) fn clear() {
     set_expanded(false);
     SIDE.set(None);
     let window = HWND(DESKTOP.replace(0) as *mut _);
+    if !window.is_invalid() {
+        unsafe {
+            let _ = RemoveWindowSubclass(window, Some(frame_proc), FRAME_SUBCLASS);
+        }
+    }
     if SCREEN.take().is_some() {
         unsafe {
             let _ = KillTimer(window, SCREEN_TIMER);
@@ -355,8 +391,13 @@ pub(crate) fn place_copy(
     if !unsafe { IsWindow(window).as_bool() } {
         return Ok(());
     }
+    watch_frame(window)?;
     let host = position(area, content, anchor);
     let local = offset(host, -host.left, -host.top);
+    let mut flags = SWP_NOACTIVATE;
+    if super::docking::remove_island_caption(window)? {
+        flags |= SWP_FRAMECHANGED;
+    }
     apply_region(window, shape(local, anchor, parts, diameter))?;
     unsafe {
         SetWindowPos(
@@ -366,7 +407,7 @@ pub(crate) fn place_copy(
             host.top,
             local.right,
             local.bottom,
-            SWP_NOACTIVATE,
+            flags,
         )?;
     }
     refresh_copy(window, hide);
@@ -500,6 +541,7 @@ pub(crate) fn dock_layout(
     if changed {
         super::docking::detach(window)?;
         clear();
+        watch_frame(window)?;
         CONFIG.replace(Some(config));
         DESKTOP.set(window.0 as isize);
     }
@@ -569,8 +611,9 @@ fn arrange(
     let local = offset(host, -host.left, -host.top);
     let clip = position(local, content, anchor);
     // Install the clip before showing a newly detached host.
+    let caption_removed = super::docking::remove_island_caption(window)?;
     clip_to(window, shape(clip, anchor, SIDE.get(), TOP_DIAMETER.get()))?;
-    place(window, host, changed)
+    place(window, host, changed || caption_removed)
 }
 
 // The hook posts press and release coordinates. Track movement with a short-lived

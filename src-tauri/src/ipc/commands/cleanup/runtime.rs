@@ -387,7 +387,9 @@ impl CleanupTaskGuard {
         }
         // Publish the task only after its cancellation flag is initialized.
         match kind {
-            CleanupTaskKind::Scanning => SCAN_CANCEL_REQUESTED.store(false, Ordering::SeqCst),
+            CleanupTaskKind::Scanning | CleanupTaskKind::LargeScanning => {
+                SCAN_CANCEL_REQUESTED.store(false, Ordering::SeqCst)
+            }
             CleanupTaskKind::Cleaning => CLEAN_CANCEL_REQUESTED.store(false, Ordering::SeqCst),
             _ => {}
         }
@@ -403,7 +405,9 @@ impl CleanupTaskGuard {
             return false;
         }
         match kind {
-            CleanupTaskKind::Scanning => SCAN_CANCEL_REQUESTED.store(true, Ordering::SeqCst),
+            CleanupTaskKind::Scanning | CleanupTaskKind::LargeScanning => {
+                SCAN_CANCEL_REQUESTED.store(true, Ordering::SeqCst)
+            }
             CleanupTaskKind::Cleaning => CLEAN_CANCEL_REQUESTED.store(true, Ordering::SeqCst),
             _ => return false,
         }

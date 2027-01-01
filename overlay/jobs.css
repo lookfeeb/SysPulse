@@ -1,0 +1,103 @@
+#root .job-list[hidden],
+#root .job-list [hidden],
+#root .job-rail[hidden] {
+  display: none;
+}
+.job-list {
+  padding: 4px 12px;
+  color: var(--ink);
+  border-bottom: var(--divider);
+}
+.job-list article {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.job-list button {
+  color: inherit;
+  border: 0;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+}
+.job-list .job-open {
+  display: grid;
+  gap: 4px;
+  flex: 1;
+  padding: 8px 0;
+  text-align: left;
+  font-size: 12px;
+}
+.job-open small {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.job-list .job-stop {
+  border-radius: 12px;
+  padding: 5px 10px;
+  background: color-mix(in srgb, currentColor 9%, transparent);
+  font-size: 11px;
+}
+.job-open:hover strong,
+.job-stop:hover {
+  color: #559ffc;
+}
+.job-meter,
+.job-rail {
+  height: 3px;
+  border-radius: 4px;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  overflow: hidden;
+}
+.job-rail {
+  pointer-events: none;
+  position: absolute;
+  bottom: 1px;
+  left: 10%;
+  width: 80%;
+  height: 2px;
+}
+.vertical .job-rail {
+  left: auto;
+  right: 2px;
+  width: 2px;
+  bottom: 10%;
+  height: 80%;
+}
+.job-meter i,
+.job-rail i {
+  display: block;
+  width: var(--done);
+  height: 100%;
+  border-radius: 4px;
+  background: linear-gradient(110deg, #4094ff, #36dbbd);
+  transition:
+    width 0.15s,
+    height 0.15s;
+}
+.vertical .job-rail i {
+  height: var(--done);
+  width: 100%;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :is(.job-meter, .job-rail).indefinite i {
+    animation: job-sweep 1.25s ease-in-out infinite alternate;
+  }
+  .vertical .job-rail.indefinite i {
+    animation-name: job-down;
+  }
+}
+@keyframes job-sweep {
+  to {
+    transform: translateX(212%);
+  }
+}
+@keyframes job-down {
+  to {
+    transform: translateY(212%);
+  }
+}
+[data-view="overview"]:has(.job-list:not([hidden])) .overview-empty {
+  display: none;
+}

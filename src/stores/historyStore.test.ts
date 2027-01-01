@@ -21,7 +21,7 @@ describe("live history", () => {
     await useHistoryStore.getState().load(all);
     await useHistoryStore.getState().refresh();
     expect(useHistoryStore.getState().query).toEqual(all);
-    expect(read).toHaveBeenLastCalledWith(all);
+    expect(read.mock.calls.at(-1)?.[0]).toEqual(all);
   });
 
   it("totals all records across pages and replaces live results without accumulating twice", async () => {
@@ -52,6 +52,44 @@ describe("live history", () => {
     await refresh;
     expect(useHistoryStore.getState()).toMatchObject({ query: monthly, loading: false, refreshing: false });
     expect(useHistoryStore.getState().rows.map((row) => row.date)).toEqual(["2026-10"]);
+  });
+
+  it("merges updates that beat the snapshot, then replaces only the changed date without reads", async () => {
+    const next = { ...rows[0], date: "2026-11-01", bytesRecv: 80 };
+    const read = vi.spyOn(api, "queryTrafficHistory").mockImplementation(async (_, notify) => {
+      notify({ event: "Row", row: next });
+      notify({ event: "Row", row: { ...next, bytesRecv: 90 } });
+      return rows;
+    });
+    await useHistoryStore.getState().load(query);
+    const notify = read.mock.calls[0][1];
+    expect(useHistoryStore.getState().rows[0].bytesRecv).toBe(90);
+    const before = useHistoryStore.getState().rows;
+    notify({ event: "Row", row: { ...next, bytesRecv: 90 } });
+    expect(useHistoryStore.getState().rows).toBe(before);
+    notify({ event: "Row", row: { ...next, bytesRecv: 110 } });
+    expect(useHistoryStore.getState().rows[1]).toBe(before[1]);
+    expect(trafficTotals(useHistoryStore.getState().rows).recv).toBe(1610);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores a late event after switching views or pausing and resyncs once on pruning", async () => {
+    const read = vi.spyOn(api, "queryTrafficHistory").mockResolvedValue(rows);
+    await useHistoryStore.getState().load(query);
+    await useHistoryStore.getState().refresh();
+    const [, old, signal] = read.mock.calls[0];
+    expect(signal.aborted).toBe(true);
+    old({ event: "Row", row: { ...rows[0], bytesRecv: 999 } });
+    expect(trafficTotals(useHistoryStore.getState().rows).recv).toBe(1500);
+    read.mockResolvedValueOnce([]);
+    read.mock.calls[1][1]({ event: "Pruned" });
+    await Promise.resolve();
+    expect(useHistoryStore.getState().rows).toEqual([]);
+    useHistoryStore.getState().pause();
+    expect(read.mock.calls[2][2].aborted).toBe(true);
+    read.mock.calls[2][1]({ event: "Row", row: rows[0] });
+    expect(useHistoryStore.getState().rows).toEqual([]);
+    expect(read).toHaveBeenCalledTimes(3);
   });
 
   it("retains the last successful query and totals after failures", async () => {

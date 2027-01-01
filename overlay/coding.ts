@@ -1,10 +1,11 @@
+import { totals,type Monitor } from "@/utils/islandMonitor";
 import { invoke } from "@tauri-apps/api/core";
 import "./coding.css";
 import "./taskMotion.css";
 import { autoHideScrollbar, el } from "./toolElements";
 import { enabled } from "@/utils/islandOptions";
 import type { OverlayConfig } from "@/bindings";
-import { dailyView, details, gitView, observedToday, projectName, type Insight } from "./insights";
+import { dailyView, details, gitView, issueText, observedToday, projectName, type Insight } from "./insights";
 
 // Codex and Gemini CLI already include a background in the app icon.
 export const codingIcons = new Map([
@@ -15,9 +16,10 @@ export const codingIcons = new Map([
 ]);
 
 const phases = new Map([
+  ["请求模型","model"], ["编辑代码","edit"], ["分析代码","analyze"], ["压缩","compact"],
   ["读取文件","read"], ["修改代码","edit"], ["运行命令","command"],
   ["执行测试","test"], ["正在构建","build"], ["分析中","analyze"],
-  ["思考中","think"], ["推理中","reason"],
+  ["思考中","think"], ["推理中","reason"], ["压缩中","compact"],
 ]);
 export function taskPhase(detail?: string) {
   return phases.get(detail ?? "") ?? "";
@@ -76,13 +78,25 @@ export function timing(task: CodingTask, now: number) {
   };
 }
 
-export function activeTasks(tasks: CodingTask[], now: number) {
+export function visibleTasks(tasks: CodingTask[], now: number, cfg?:OverlayConfig) {
   const active = tasks.filter(task => {
     const {state} = timing(task,now);
     return state === "running" || state === "waiting";
   });
+  // A failure gets a short slot after the banner, never ahead of live work.
+  if (!active.length && enabled(cfg,"errors")) {
+    return tasks.filter(t=>t.state==="failed" && t.issue && now-t.updated<12000)
+      .sort((a,b)=>b.updated-a.updated).slice(0,1);
+  }
   return active.sort((a,b) => Number(b.state === "waiting") - Number(a.state === "waiting") ||
     b.updated - a.updated || a.id.localeCompare(b.id));
+}
+
+function taskStatus(task:CodingTask, state:CodingTask["state"], cfg?:OverlayConfig) {
+  const issue = state === task.state && issueText(task,cfg);
+  if (issue) return {text:[issue.reason,issue.retry].filter(Boolean).join(" · "),phase:issue.phase};
+  const text = state === "running" && enabled(cfg,"phase") && task.detail || labels[state];
+  return {text,phase:taskPhase(text)};
 }
 
 function updateProject(row: HTMLElement, task: CodingTask, config?: OverlayConfig) {
@@ -108,7 +122,7 @@ export function taskSummary(getTasks: () => CodingTask[], close: () => void,
   const rows = new Map<string, HTMLButtonElement>();
   function refresh() {
     const now = Date.now();
-    const tasks = activeTasks(getTasks(), now);
+    const tasks = visibleTasks(getTasks(), now, cfg());
     // Keep live rows in place as timestamps change. New waiting tasks go first.
     const active = new Set(tasks.map(t => t.id));
     let changed = false;
@@ -135,8 +149,7 @@ export function taskSummary(getTasks: () => CodingTask[], close: () => void,
         list.insertBefore(row, task.state === "waiting" ? list.querySelector('[data-state="running"]') : null);
       }
       updateProject(row, task, cfg());
-      const text = task.state === "running" && enabled(cfg(),"phase") && task.detail || labels[task.state];
-      const phase = taskPhase(text);
+      const {text,phase} = taskStatus(task,task.state,cfg());
       if (row.dataset.phase !== phase) row.dataset.phase = phase;
       const status = row.querySelector(".summary-status")!;
       if (status.textContent !== text) status.textContent = text;
@@ -151,8 +164,11 @@ export function taskSummary(getTasks: () => CodingTask[], close: () => void,
     if (card.dataset.state !== state) card.dataset.state = state;
     if (card.dataset.phase !== phase) card.dataset.phase = phase;
     card.hidden = !first;
+    const waiting=tasks.filter(t=>t.state==="waiting").length;
+    const running=tasks.filter(t=>t.state==="running").length;
+    const label=[running && "运行 "+running,waiting && "待确认 "+waiting].filter(Boolean).join(" · ") || "任务异常";
+    if(count.textContent!==label)count.textContent=label;
     if (changed) {
-      count.textContent = "编程任务 · " + tasks.length;
       if (card.isConnected) refit();
     }
   }
@@ -203,7 +219,7 @@ export async function openCoding(node:HTMLButtonElement, source:string, id:strin
   }
 }
 
-export function codingView(body: HTMLElement, getTasks:()=>CodingTask[], refit:()=>void, close:()=>void, cfg:()=>OverlayConfig|undefined, session?: string) {
+export function codingView(body: HTMLElement, getTasks:()=>CodingTask[], refit:()=>void, close:()=>void, cfg:()=>OverlayConfig|undefined, session?: string, monitor?:()=>Monitor|undefined) {
   const list = document.createElement("div");
   list.className = "coding-tasks";
   const stopScrollbar = autoHideScrollbar(list);
@@ -222,7 +238,8 @@ export function codingView(body: HTMLElement, getTasks:()=>CodingTask[], refit:(
   });
   const daily=document.createElement("div");
   daily.className="coding-daily";
-  body.append(daily,tabs,list,blank);
+  const stats=el("div","tool-note");
+  body.append(daily,stats,tabs,list,blank);
   let git: ReturnType<typeof gitView> | undefined;
   function syncGit() {
     if (!enabled(cfg(),"git")) {
@@ -240,6 +257,9 @@ export function codingView(body: HTMLElement, getTasks:()=>CodingTask[], refit:(
     const today=Math.floor(Date.UTC(date.getFullYear(),date.getMonth(),date.getDate())/86400000)+719163;
     const usage=enabled(cfg(),"tokens")?observedToday(recent,today):undefined;
     dailyView(daily,usage);
+    const info=monitor?.();
+    stats.hidden=!info?.ready || !enabled(cfg(),"errors");
+    if(info)stats.textContent=totals(info);
     const groups = [recent, ...[["waiting"],["running"],["failed","stopped"]].map(states =>
       recent.filter(task => states.includes(timing(task,now).state)))];
     const tasks = groups[filter];
@@ -253,7 +273,7 @@ export function codingView(body: HTMLElement, getTasks:()=>CodingTask[], refit:(
         if (count) tab.append(el("span",""," " + count));
       }
     });
-    blank.textContent = recent.length ? "暂无匹配的任务" : "等待新的编程事件。仅显示开启提醒后有更新的会话。";
+    blank.textContent = recent.length ? "暂无匹配的任务" : !cfg()?.codingHooks?"请在灵动岛的应用与活动中开启官方事件回调。":"等待客户端发送新事件。";
     const offset = list.scrollTop;
     const visible = new Set(tasks.map(t=>t.id));
     for (const [key,node] of nodes) if (!visible.has(key)) {
@@ -263,7 +283,7 @@ export function codingView(body: HTMLElement, getTasks:()=>CodingTask[], refit:(
     blank.hidden = !!tasks.length;
     list.hidden = !tasks.length;
     tasks.forEach((task,index)=>{
-      const {state,label,time} = timing(task,now);
+      const {state,time} = timing(task,now);
       let row = nodes.get(task.id);
       if (!row) {
         row = document.createElement("article");
@@ -280,9 +300,8 @@ export function codingView(body: HTMLElement, getTasks:()=>CodingTask[], refit:(
       }
       if (row.dataset.state !== state) row.dataset.state = state;
       updateProject(row.children[0] as HTMLElement, task, cfg());
-      const status = state==="running" && enabled(cfg(),"phase") && task.detail ? task.detail : label;
+      const {text:status,phase} = taskStatus(task,state,cfg());
       if (row.children[1].textContent !== status) row.children[1].textContent = status;
-      const phase = taskPhase(status);
       if (row.dataset.phase !== phase) row.dataset.phase = phase;
       details(row.children[4] as HTMLElement,task,cfg(),now,today,quotaText(task,now));
       const clock = time + (task.updated ? " · " + stamp(task.updated) + " 更新" : "");

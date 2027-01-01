@@ -1,7 +1,7 @@
 import { Progress, Space, Tag, Typography } from "antd";
 import { HddOutlined } from "@ant-design/icons";
 import type { DiskHw } from "@/bindings";
-import { fmtBytesCompact } from "@/utils/format";
+import { fmtBytesCompact, fmtSpeed } from "@/utils/format";
 
 const { Text } = Typography;
 
@@ -40,18 +40,23 @@ export default function DiskPanel({ disks }: { disks: DiskHw[] }) {
             }}
           >
             {/* 型号 + 标签 */}
-            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 8 }}>
               <HddOutlined style={{ color: "#6b7280" }} />
-              <Text strong style={{ fontSize: 12 }}>{disk.model || `Disk ${disk.index}`}</Text>
-              <Tag style={{ fontSize: 10 }}>{disk.bus}</Tag>
+              <Text strong style={{ fontSize: 12 }}>磁盘 {disk.index} · {disk.model || "未知型号"}</Text>
+              {disk.bus && disk.bus !== "unknown" && <Tag style={{ fontSize: 10 }}>{disk.bus}</Tag>}
               <Tag color={healthColor(disk.health)} style={{ fontSize: 10 }}>
-                {disk.health || "—"}
+                {({ good: "正常", warning: "警告", critical: "严重" } as Record<string, string>)[disk.health] ?? "健康状态未知"}
               </Tag>
               <Tag color={tempColor(disk.tempC)} style={{ fontSize: 10 }}>
-                {disk.tempC != null ? `${disk.tempC.toFixed(0)}°C` : "—"}
+                {disk.tempC != null ? `${disk.tempC.toFixed(0)}°C` : "温度未知"}
               </Tag>
             </div>
 
+            <Space wrap size={[16, 4]} style={{ fontSize: 12, fontVariantNumeric: "tabular-nums" }}>
+              {usedPct == null && disk.totalBytes > 0 && <span>总容量 {fmtBytesCompact(disk.totalBytes)}</span>}
+              <span>读取 {fmtSpeed(disk.readBytesPerSec, "—")}</span>
+              <span>写入 {fmtSpeed(disk.writeBytesPerSec, "—")}</span>
+            </Space>
             {/* 容量进度条 */}
             {usedPct != null && (
               <div style={{ display: "flex", alignItems: "center", gap: 10 }}>

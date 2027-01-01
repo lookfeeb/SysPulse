@@ -9,6 +9,17 @@
     "about": "关于"
   },
   "general": {
+    "samplingMode": "监控模式",
+    "sampling": {
+      "smart": "智能",
+      "eco": "节能",
+      "realtime": "实时",
+      "manual": "手动",
+      "smartHint": "查看仪表盘和硬件时，每 0.5 秒更新 CPU 占用和网速。后台根据负载调整，空闲时放慢至 2 秒。",
+      "ecoHint": "查看仪表盘和硬件时每秒更新 CPU 占用和网速，后台每 2 秒更新。风扇控制和温度告警保持每秒采集。",
+      "realtimeHint": "每 0.5 秒更新 CPU 占用和网速，温度和风扇每秒采集，硬盘每 3 秒采集。",
+      "manualHint": "设置 CPU 占用和网速的刷新间隔（500–5000 ms）。温度和风扇仍每秒采集。"
+    },
     "sampleInterval": "采样间隔",
     "sampleIntervalHint": "影响实时网速、CPU、内存等基础数据刷新频率。",
     "autoStart": "开机自启",

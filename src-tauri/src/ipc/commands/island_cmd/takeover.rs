@@ -647,8 +647,10 @@ fn fold_enabled(cfg: &OverlayConfig) -> bool {
 fn banners_enabled(cfg: &OverlayConfig) -> bool {
     cfg.desktop && cfg.windows_notifications && cfg.manage_banners
 }
-fn hooks_enabled(cfg: &OverlayConfig) -> bool {
-    cfg.desktop && cfg.coding_notifications && cfg.coding_hooks
+fn hooks_enabled(cfg: &OverlayConfig) -> [bool; 5] {
+    std::array::from_fn(|i| {
+        cfg.desktop && cfg.coding_notifications && cfg.coding_hooks && hooks::selected(cfg, i)
+    })
 }
 
 fn persist_journal(file: &Path, j: &Journal) -> Result<(), String> {
@@ -677,6 +679,22 @@ impl Store {
         registry: &RegKey,
         cfg: &OverlayConfig,
         healthy: bool,
+    ) -> Result<TakeoverStatus, String> {
+        self.reconcile_with_hooks(registry, cfg, healthy, Some(hooks_enabled(cfg)))
+    }
+
+    fn restore_shell(&self, registry: &RegKey) -> Result<TakeoverStatus, String> {
+        // Tray and notification settings are leased. The user's hook opt-in
+        // persists across both orderly shutdown and recovery after a crash.
+        self.reconcile_with_hooks(registry, &OverlayConfig::default(), false, None)
+    }
+
+    fn reconcile_with_hooks(
+        &self,
+        registry: &RegKey,
+        cfg: &OverlayConfig,
+        healthy: bool,
+        hooks_enabled: Option<[bool; 5]>,
     ) -> Result<TakeoverStatus, String> {
         let mut status = TakeoverStatus::default();
         let before: Journal = match std::fs::read(&self.file) {
@@ -726,13 +744,11 @@ impl Store {
             };
         let tray = prepare(TRAY, PROMOTED, fold, &mut j.tray);
         let notifications = prepare(BANNERS, BANNER, banners && healthy, &mut j.banners);
-        let edits = hooks::prepare(
-            &self.home,
-            &self.exe,
-            hooks_enabled(cfg),
-            &mut j.hooks,
-            &mut status,
-        );
+        let edits = hooks_enabled
+            .map(|enabled| {
+                hooks::prepare(&self.home, &self.exe, enabled, &mut j.hooks, &mut status)
+            })
+            .unwrap_or_default();
         // One atomic write for the entire batch before changing any preference.
         if before != j {
             self.persist(&j)?;
@@ -750,6 +766,34 @@ impl Store {
         }
         Ok(status)
     }
+}
+
+// Called by the uninstaller after the main process has closed. Limit
+// cleanup to this installation, without modifying desktop preferences.
+pub(super) fn uninstall_hooks() {
+    let store = Store::local();
+    let mut guard = guardian::Protection::default();
+    if guard.claim(&store.file).is_err() {
+        return;
+    }
+    let Ok(bytes) = std::fs::read(&store.file) else {
+        return;
+    };
+    let Ok(mut journal) = serde_json::from_slice::<Journal>(&bytes) else {
+        return;
+    };
+    let mut owned = journal.hooks.clone();
+    owned.retain(|_, record| record.belongs_to(&store.exe));
+    if owned.is_empty() {
+        return;
+    }
+    let mut status = TakeoverStatus::default();
+    let edits = hooks::prepare(&store.home, &store.exe, [false; 5], &mut owned, &mut status);
+    hooks::apply(edits, &mut owned, &mut status);
+    journal
+        .hooks
+        .retain(|name, entry| !entry.belongs_to(&store.exe) || owned.contains_key(name));
+    let _ = store.persist(&journal);
 }
 
 struct Runtime {
@@ -773,7 +817,7 @@ impl Runtime {
         if self.stopped {
             return TakeoverStatus::default();
         }
-        let active = fold_enabled(cfg) || banners_enabled(cfg) || hooks_enabled(cfg);
+        let active = fold_enabled(cfg) || banners_enabled(cfg);
         if let Err(e) = self.protection.claim(&self.store.file) {
             tracing::warn!(?e, "cannot acquire island recovery lock");
             return TakeoverStatus {
@@ -797,13 +841,16 @@ impl Runtime {
         } else {
             cfg
         };
-        let mut status = self
-            .store
-            .reconcile(registry, target, healthy)
-            .unwrap_or_else(|_| TakeoverStatus {
-                warnings: vec!["灵动岛恢复记录无法读取或保存，未完成接管或恢复".into()],
-                ..Default::default()
-            });
+        let mut status = if warning.is_some() {
+            self.store
+                .reconcile_with_hooks(registry, target, false, Some(hooks_enabled(cfg)))
+        } else {
+            self.store.reconcile(registry, target, healthy)
+        }
+        .unwrap_or_else(|_| TakeoverStatus {
+            warnings: vec!["灵动岛恢复记录无法读取或保存，未完成接管或恢复".into()],
+            ..Default::default()
+        });
         if !active && status.warnings.is_empty() {
             self.protection.disarm();
         }
@@ -815,9 +862,15 @@ impl Runtime {
         if self.stopped {
             return;
         }
-        let status = self.run(registry, &OverlayConfig::default(), false);
         self.stopped = true;
-        if !status.warnings.is_empty() {
+        if self.protection.claim(&self.store.file).is_ok()
+            && self
+                .store
+                .restore_shell(registry)
+                .is_ok_and(|s| s.warnings.is_empty())
+        {
+            self.protection.disarm();
+        } else {
             tracing::warn!("island restore incomplete, keeping recovery journal");
         }
     }

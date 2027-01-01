@@ -5,7 +5,7 @@ import { ArrowUpOutlined, ArrowDownOutlined, ControlOutlined, ToolOutlined } fro
 import type { OverlayConfig } from "@/bindings";
 
 const toggles = [
-  ["musicSpectrum", "实时频谱", "播放时分析默认输出设备的系统混音，仅显示频段强度，不保存音频。"],
+  ["musicSpectrum", "实时频谱", "播放时显示声音的频段强度，音频仅在本机分析，不保存。"],
   ["dockPreview", "窗口缩略图", "悬停固定应用时预览窗口。开启「隐藏消息预览」后自动隐藏。"],
   ["hideFullscreen", "全屏时隐藏", "退出游戏或视频全屏后自动恢复。"],
   ["wheelVolume", "滚轮调节音量", "每格调节 2%，中键切换静音。"],
@@ -32,7 +32,22 @@ export function IslandControls({ page, config, disabled, update, children }: {
       <Switch checked={!!config[key]} disabled={disabled} aria-label={label} onChange={value => update({[key]: value})} />
     </div>;
   }
-  if (page === "music" || page === "dock") return renderToggle(toggles[page === "music" ? 0 : 1]);
+  if (page === "dock") return renderToggle(toggles[1]);
+  if (page === "music") {
+    const player = config.islandOptions?.spectrumSource === "player";
+    return <>
+      {renderToggle(toggles[0])}
+      {config.musicSpectrum && <div className="island-row island-option">
+        <div>频谱来源<div className="overlay-hint">{player
+          ? "仅分析播放器进程。同一浏览器的标签页可能共享声音。无法识别时暂停频谱。"
+          : "分析默认输出设备上的所有声音，包括消息提示音。"}</div></div>
+        <Select size="small" aria-label="频谱来源" disabled={disabled} style={{minWidth:116}}
+          value={player ? "player" : "system"}
+          options={[{value:"player",label:"当前播放器"}, {value:"system",label:"系统混音"}]}
+          onChange={spectrumSource => update({islandOptions:{...config.islandOptions, spectrumSource}})} />
+      </div>}
+    </>;
+  }
   return <div className="island-group">
     <span className="island-symbol" aria-hidden>{general ? <ControlOutlined /> : <ToolOutlined />}</span>
     <strong>{general ? "鼠标与显示" : "监控与效率"}</strong>

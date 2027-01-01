@@ -33,7 +33,7 @@ Sysora 是 Windows 智能桌面与系统管理工具。面向用户的产品名�
 | `Software\SysPulse\SysPulse`、`…\CurrentVersion\Uninstall\SysPulse` | 安装位置、安装范围和 NSIS 卸载身份保持不变。新安装默认目录名和卸载显示名为 Sysora。 |
 | `6036d17c-c3b3-574f-892c-923dbccf78c1` | MSI 升级身份，按旧名 `SysPulse.exe.app.x64` 在 DNS 命名空间计算 UUID v5 后固定。 |
 
-4. 历史研究文档保留当时的名称。本机 Cargo 缓存已统一为 `Z:\SysoraBuildCache\target`，开发启动器与编译脚本均从 Cargo 读取实际路径。Helper 和测试缓存默认按用途分放在同级目录，路径规则见 [README](../README.md)。
+4. 历史研究文档保留当时的名称。
 
 ## 新身份与数据导入
 

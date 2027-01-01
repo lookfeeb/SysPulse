@@ -19,6 +19,33 @@ beforeEach(() => { vi.clearAllMocks(); useUpdateStore.setState(useUpdateStore.ge
 afterEach(() => { vi.useRealTimers(); });
 
 describe("update workflow", () => {
+  it("retries a failed GitHub connection once and shares the retry", async () => {
+    vi.useFakeTimers();
+    vi.mocked(check).mockRejectedValueOnce(new Error("error sending request for url (https://github.com/)"))
+      .mockResolvedValueOnce(null);
+    const first = useUpdateStore.getState().checkForUpdate();
+    const second = useUpdateStore.getState().checkForUpdate();
+    await vi.advanceTimersByTimeAsync(800);
+    await Promise.all([first, second]);
+    expect(check).toHaveBeenCalledTimes(2);
+    expect(check).toHaveBeenNthCalledWith(1, { timeout: 30_000 });
+    expect(check).toHaveBeenLastCalledWith({ timeout: 30_000 });
+    expect(useUpdateStore.getState().status.kind).toBe("latest");
+  });
+
+  it("explains a repeat timeout and never retries an invalid manifest", async () => {
+    vi.useFakeTimers();
+    vi.mocked(check).mockRejectedValueOnce("request timed out").mockRejectedValueOnce("request timed out");
+    const job = useUpdateStore.getState().checkForUpdate();
+    await vi.advanceTimersByTimeAsync(800);
+    await job;
+    expect(useUpdateStore.getState().status).toMatchObject({kind:"error", message:expect.stringContaining("系统代理")});
+    vi.mocked(check).mockRejectedValueOnce("invalid manifest");
+    await useUpdateStore.getState().checkForUpdate();
+    expect(check).toHaveBeenCalledTimes(3);
+    expect(useUpdateStore.getState().status).toMatchObject({kind:"error", message:"invalid manifest"});
+  });
+
   it("deduplicates checks and preserves the previous handle when a recheck fails", async () => {
     const job = deferred<Update | null>();
     const previous = makeUpdate();

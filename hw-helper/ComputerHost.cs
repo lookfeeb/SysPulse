@@ -55,7 +55,7 @@ public sealed class ComputerHost : IDisposable
 
     // Only successfully refreshed devices may contribute readings. A failed
     // Update can leave last-cycle values in LHM, which must not look fresh.
-    public static IReadOnlyList<IHardware> Refresh(IEnumerable<IHardware> roots)
+    public static IReadOnlyList<IHardware> Refresh(IEnumerable<IHardware> roots, SamplingMetrics? metrics = null)
     {
         var refreshed = new List<IHardware>();
         var seen = new HashSet<IHardware>(ReferenceEqualityComparer.Instance);
@@ -67,12 +67,21 @@ public sealed class ComputerHost : IDisposable
             if (!coolingDown) try
             {
                 FanReadingFreshness.BeforeUpdate(hw);
+                long start = Stopwatch.GetTimestamp();
                 hw.Update();
-                FailedDevices.Remove(hw);
+                // Back off only slow disks. A successful reading is still usable
+                // this cycle. Never throttle temperature or fan safety probes here.
+                if (hw.HardwareType == HardwareType.Storage && Stopwatch.GetElapsedTime(start).TotalSeconds > 2) {
+                    retry = FailedDevices.GetOrCreateValue(hw);
+                    retry.Failures = Math.Clamp(retry.Failures + 1, 3, 5);
+                    retry.FailedAt = Stopwatch.GetTimestamp();
+                    metrics?.Failed();
+                } else FailedDevices.Remove(hw);
                 refreshed.Add(hw);
             }
             catch (Exception ex)
             {
+                metrics?.Failed();
                 retry = FailedDevices.GetOrCreateValue(hw);
                 retry.Failures = Math.Min(5, retry.Failures + 1);
                 retry.FailedAt = Stopwatch.GetTimestamp();

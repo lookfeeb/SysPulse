@@ -74,8 +74,11 @@ async getOverlayConfig() : Promise<OverlayConfig> {
 async getRealtimeStats() : Promise<Snapshot | null> {
     return await TAURI_INVOKE("get_realtime_stats");
 },
-async queryTrafficHistory(query: HistoryQuery) : Promise<DailyTraffic[]> {
-    return await TAURI_INVOKE("query_traffic_history", { query });
+async queryTrafficHistory(query: HistoryQuery, onChange: TAURI_CHANNEL<HistoryChange>) : Promise<DailyTraffic[]> {
+    return await TAURI_INVOKE("query_traffic_history", { query, onChange });
+},
+async unwatchTrafficHistory(id: number) : Promise<null> {
+    return await TAURI_INVOKE("unwatch_traffic_history", { id });
 },
 async exportTrafficCsv(args: ExportArgs) : Promise<ExportResult> {
     return await TAURI_INVOKE("export_traffic_csv", { args });
@@ -104,6 +107,12 @@ async resizeOverlay(args: ResizeArgs) : Promise<null> {
 async islandDisplays() : Promise<IslandDisplay[]> {
     return await TAURI_INVOKE("island_displays");
 },
+async islandHookPlan() : Promise<([string, string, string[]])[]> {
+    return await TAURI_INVOKE("island_hook_plan");
+},
+async islandTrustCodex() : Promise<boolean> {
+    return await TAURI_INVOKE("island_trust_codex");
+},
 async islandTakeoverStatus() : Promise<TakeoverStatus> {
     return await TAURI_INVOKE("island_takeover_status");
 },
@@ -131,8 +140,8 @@ async islandOpenCoding(source: string, id: string, onlyTool: boolean) : Promise<
 async islandMedia(source: string, action: string, previous: string[], position: number | null) : Promise<IslandMedia> {
     return await TAURI_INVOKE("island_media", { source, action, previous, position });
 },
-async islandSpectrum() : Promise<number[] | null> {
-    return await TAURI_INVOKE("island_spectrum");
+async islandSpectrum(source: string | null) : Promise<number[] | null> {
+    return await TAURI_INVOKE("island_spectrum", { source });
 },
 async islandDockPreview(id: string, bounds: [number, number, number, number] | null, activate: number | null, page: number | null) : Promise<([number, string, boolean])[]> {
     return await TAURI_INVOKE("island_dock_preview", { id, bounds, activate, page });
@@ -223,6 +232,9 @@ async cleanCategories(args: CleanArgs) : Promise<CleanResult> {
 },
 async scanLargeFiles(args: LargeFileScanArgs) : Promise<LargeFileScanResult> {
     return await TAURI_INVOKE("scan_large_files", { args });
+},
+async cancelIslandJob(id: number) : Promise<boolean> {
+    return await TAURI_INVOKE("cancel_island_job", { id });
 }
 }
 
@@ -265,6 +277,7 @@ export type CleanupCategory = { id: string; name: string; description: string; s
 export type CleanupRisk = "safe" | "caution" | "advanced"
 export type ClipboardEntry = { id: number; kind: string; preview: string; width: number; height: number; at: number }
 export type ClipboardPage = { paused: boolean; items: ClipboardEntry[] }
+export type CodexReview = { trusted: number; disabled: number; total: number }
 export type CpuHw = { name: string; packageTempC: number | null; perCoreTempsC?: (number | null)[]; perCoreUsage?: (number | null)[]; totalUsage: number | null; frequencyMhz: number | null; powerW: number | null }
 export type CpuSnapshot = { usagePercent: number; perCore: number[] | null; model: string; physicalCores: number }
 export type DailyTraffic = { date: string; iface: string | null; bytesRecv: number; bytesSent: number }
@@ -276,33 +289,32 @@ export type FanControlMode = "bios" | "manual" | "curve"
 export type FanControlStatus = { fuseHold: boolean; fuseReason: string | null; maxTempC: number | null; entries: FanControlEntry[] }
 export type FanCurvePoint = { tempC: number; pwm: number }
 export type FanHw = { id: string; name: string; rpm: number | null; pwmPercent: number | null; controllable: boolean }
-export type GeneralConfig = { sampleIntervalMs: number;
+export type GeneralConfig = { samplingMode?: SamplingMode | null; sampleIntervalMs: number;
 /**
- * When true, the sampler dynamically adjusts the interval based on system activity.
- * Active (CPU>50% or net>1MB/s) → 500ms, idle → 2000ms.
- * The `sample_interval_ms` field is ignored when adaptive is enabled.
+ * Legacy setting for configurations predating samplingMode.
  */
 adaptiveInterval: boolean }
 export type GpuHw = { index: number; name: string; vendor: string; usagePercent: number | null; memUsedMb: number | null; memTotalMb: number | null; tempC: number | null; powerW: number | null; fanRpm: number | null; fanPwm: number | null }
 export type HelperStatus = "starting" | "running" | "unavailable"
 export type HelperStatusEvent = { status: HelperStatus; reason?: string | null }
+export type HistoryChange = { event: "Row"; row: DailyTraffic } | { event: "Pruned" }
 export type HistoryConfig = { retainDays: number }
 export type HistoryGranularity = "day" | "month"
 export type HistoryQuery = { from: string | null; to: string | null; granularity?: HistoryGranularity; iface: string | null }
-export type HwSnapshot = { timestampMs: number; sampleAgeMs?: number; storageAgeMs?: number; cpu: CpuHw | null; gpus?: GpuHw[]; memory: MemoryHw | null; disks?: DiskHw[]; motherboard: MotherboardHw | null; fans?: FanHw[] }
+export type HwSnapshot = { storageIntervalMs?: number; health?: SamplingHealth | null; timestampMs: number; sampleAgeMs?: number; storageAgeMs?: number; cpu: CpuHw | null; gpus?: GpuHw[]; memory: MemoryHw | null; disks?: DiskHw[]; motherboard: MotherboardHw | null; fans?: FanHw[] }
 export type InterfaceStats = { luid: number; name: string; description: string; isUp: boolean; isPhysical: boolean; bytesSentTotal: number; bytesRecvTotal: number; acceptedBytesSentTotal: number; acceptedBytesRecvTotal: number; bytesSentPerSec: number; bytesRecvPerSec: number }
 export type IpcError = { code: string; message: string }
 export type IslandAnchor = { edge: IslandEdge; monitorX: number; monitorY: number; offset: number }
 export type IslandApp = { id: string; name: string; icon: string }
 export type IslandDisplay = { name: string; x: number; y: number; scale: number; width: number; height: number }
 export type IslandEdge = "top" | "left" | "right"
-export type IslandMedia = { sources: string[]; selected: string; title: string; artist: string; cover: string | null; playing: boolean; canToggle: boolean; canNext: boolean; canPrevious: boolean; canSeek: boolean; elapsed: number; duration: number }
+export type IslandMedia = { sources: string[]; selected: string; title: string; artist: string; cover: string | null; playing: boolean; playbackRate: number; subscribed: boolean; canToggle: boolean; canNext: boolean; canPrevious: boolean; canSeek: boolean; elapsed: number; duration: number }
 export type IslandRule = { source: string; durationMs: number }
 export type IslandScene = { name: string; items: OverlayItem[]; islandFont: string; islandFontSize: number; islandIconSize: number; islandOpacity: number; islandRadius: number; islandPalette: string; hideFullscreen: boolean; noticeDurationMs: number; privatePreviews: boolean; mutedSources: string[]; noticeRules: IslandRule[] }
 export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
 export type LargeFile = { path: string; sizeBytes: number }
 export type LargeFileScanArgs = { root: string; minSizeMb: number; limit: number }
-export type LargeFileScanResult = { files: LargeFile[]; totalScanned: number }
+export type LargeFileScanResult = { cancelled: boolean; files: LargeFile[]; totalScanned: number }
 export type MemoryHw = { totalBytes: number; usedBytes: number; usedPercent: number; swapTotalBytes: number; swapUsedBytes: number; modules?: MemoryModule[]; frequencyMhz: number | null; channels: number | null }
 export type MemoryModule = { slot: string; capacityBytes: number; speedMtps: number | null; manufacturer: string; partNumber: string }
 export type MemorySnapshot = { totalBytes: number; usedBytes: number; usedPercent: number; swapTotalBytes: number; swapUsedBytes: number }
@@ -335,6 +347,8 @@ export type ResizeArgs = { width: number; height: number; expanded: boolean | nu
  * Logical strip width, strip height, panel height and gap for a split window region.
  */
 side: [number, number, number, number] | null }
+export type SamplingHealth = { sensorMs: number; storageMs: number; portsMs: number; anomalies: number; bridgeMs: number; frameBytes: number; sensorIntervalMs: number; processCpu: number | null; workingSet: number }
+export type SamplingMode = "smart" | "eco" | "realtime" | "manual"
 export type ScanCleanupArgs = { projectRoots: string[] }
 export type ScanResult = { scanId: string; categories: CleanupCategory[]; totalSizeBytes: number; totalFileCount: number; scannedAtMs: number; durationMs: number; scannedPaths: number; skippedPaths: number; ignoredPaths: number; hotspotCount: number; scoutWorkers: number; engineerWorkers: number; scoutTasks: number; engineerTasks: number; projectRoots: string[]; warnings: string[]; complete: boolean; cancelled: boolean }
 export type SetConfigArgs = { patch: JsonValue }
@@ -342,7 +356,7 @@ export type SetFanCurveArgs = { fanId: string; curve: FanCurvePoint[] }
 export type SetFanManualArgs = { fanId: string; pwm: number }
 export type Snapshot = { timestampMs: number; cpu: CpuSnapshot; memory: MemorySnapshot; network: NetworkSnapshot }
 export type TAURI_CHANNEL<TSend> = null
-export type TakeoverStatus = { folded: string[]; hidden: string[]; banners: number; hooks: string[]; warnings: string[] }
+export type TakeoverStatus = { folded: string[]; hidden: string[]; banners: number; hooks: string[]; codexReview?: CodexReview | null; warnings: string[] }
 export type TrayState = { id: string; snapshot: string; foreground: boolean; unread: number | null; syncing: boolean }
 export type UpdateDownloadEvent = { event: "Started"; data: { contentLength: number | null } } | { event: "Progress"; data: { downloaded: number; contentLength: number | null } } | { event: "Verifying" } | { event: "Installing" }
 export type UsbInterfaceDetails = { logicalPortCount: number; userConnectable: boolean | null; maximumSpeedSource: string | null; deviceCapability: string | null; deviceCapabilitySource: string | null; topologyNote: string | null }

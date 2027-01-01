@@ -193,6 +193,18 @@ public static class SnapshotBuilder
     public static double? CorrectStorageRate(double? rate, long frequency) =>
         frequency <= 0 ? null : Range(rate * (frequency / (double)TimeSpan.TicksPerSecond), 0, 1024d * 1024 * 1024 * 1024);
 
+    public static void AddWindowsDisks(List<DiskHw> disks, WmiCache wmi)
+    {
+        foreach (var row in wmi.DiskDriveRows) {
+            if (row.Index is not int index || index < 0 || disks.Exists(d => d.Index == index) ||
+                Unique(wmi.DiskDriveRows, r => r.Index == index) == null) continue;
+            var disk = new DiskHw { Index = index, Model = row.Name, Identifier = $"/windows/disk/{index}" };
+            ApplyDiskMetadata(disk, wmi, index);
+            disks.Add(disk);
+        }
+        disks.Sort((a, b) => a.Index.CompareTo(b.Index));
+    }
+
     public static void ApplyDiskMetadata(DiskHw disk, WmiCache wmi, int? physicalIndex)
     {
         var drive = physicalIndex.HasValue ? wmi.DiskDriveRows.Find(r => r.Index == physicalIndex) : UniqueModel(wmi.DiskDriveRows, disk.Model);

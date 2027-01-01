@@ -1,4 +1,6 @@
 import "./IslandSettings.css";
+import { emit, listen } from "@tauri-apps/api/event";
+import { clients, clientEnabled, clientStatus, pendingReview, totals, type Monitor } from "@/utils/islandMonitor";
 import { enabled, features, type Feature } from "@/utils/islandOptions";
 import { App, Button, Segmented, Select, Switch, Tabs } from "antd";
 import {
@@ -53,6 +55,23 @@ function ResultText({ children }: { children: ReactNode }) {
 export function IslandSettings({ config, save, saving }: Props) {
   const { message } = App.useApp();
   const [tab, setTab] = useState("general");
+  const [monitor,setMonitor]=useState<Monitor>();
+  const [plan, setPlan] = useState<Awaited<ReturnType<typeof commands.islandHookPlan>>>();
+  useEffect(() => {
+    if (tab !== "apps" || !config.codingNotifications || config.codingHooks) return;
+    let disposed = false;
+    void commands.islandHookPlan().then(rows => {
+      if (!disposed) setPlan(rows);
+    }).catch(() => { if (!disposed) setPlan([]); });
+    return () => { disposed = true; };
+  }, [tab, config.codingNotifications, config.codingHooks]);
+  useEffect(()=>{
+    if(tab!=="apps" || !config.codingHooks){setMonitor(undefined);return;}
+    let disposed=false;
+    const off=listen<Monitor>("island:monitor",({payload})=>{if(!disposed)setMonitor(payload);});
+    void off.then(()=>{if(!disposed)void emit("island:tasks-sync");});
+    return ()=>{disposed=true;void off.then(stop=>stop());};
+  },[tab,config.codingHooks]);
   const notifications = tab === "notifications";
   const managing = notifications || tab === "apps";
   const [visible, setVisible] = useState(!document.hidden);
@@ -72,6 +91,8 @@ export function IslandSettings({ config, save, saving }: Props) {
   const [pinsOpen, setPinsOpen] = useState(false);
   const [apps, setApps] = useState<IslandApp[]>();
   const [refresh, setRefresh] = useState(0);
+  const [reviewing, setReviewing] = useState(false);
+  const selection = clients.map(([, key]) => Number(clientEnabled(config, key))).join("");
   const [refreshing, setRefreshing] = useState(false);
   const [scanFailed, setScanFailed] = useState(false);
   const inspectPins = tab === "apps" && pinsOpen && config.trayPins.length > 0;
@@ -110,7 +131,19 @@ export function IslandSettings({ config, save, saving }: Props) {
     void check();
     return () => { active = false; window.clearTimeout(timer); };
   }, [managing, visible, notifications, checkAccess, inspectPins, polling, pins, kept, refresh,
-    config.foldTray, config.manageBanners, config.codingHooks]);
+    config.foldTray, config.manageBanners, config.codingHooks, config.desktop, selection]);
+
+  const reviewCodex = async () => {
+    setReviewing(true);
+    try {
+      if (await commands.islandTrustCodex()) message.success("已保存授权，请在 Codex 发送一条新消息");
+    } catch (error) {
+      message.error((error as { message?: string })?.message ?? "未能保存授权，请重新检查回调");
+    } finally {
+      setReviewing(false);
+      setRefresh(n => n + 1);
+    }
+  };
 
   const update = (patch: Partial<OverlayConfig>) =>
     save(patch).catch(() => message.error("灵动岛设置保存失败"));
@@ -134,7 +167,7 @@ export function IslandSettings({ config, save, saving }: Props) {
   const managed = config.trayPins.filter(id => id !== "sysora.exe" && !config.keepTrayIcons.includes(id));
   const unconfirmed = managed.filter(id => !status?.folded.includes(id));
   const foldedOnly = managed.filter(id => status?.folded.includes(id) && !status.hidden.includes(id));
-  const locked = saving || checking;
+  const locked = saving || checking || reviewing;
   const pinned = config.trayPins.length;
   const hiddenCount = managed.filter(id => status?.hidden.includes(id)).length;
   const edge = { top: "顶部", left: "左侧", right: "右侧" }[config.anchor?.edge ?? "top"];
@@ -202,16 +235,52 @@ export function IslandSettings({ config, save, saving }: Props) {
           <Switch aria-label="编程完成提醒" checked={config.codingNotifications} disabled={locked}
             onChange={enabled => void update(enabled ? { codingNotifications: true } : { codingNotifications: false, codingHooks: false })} />
         </div>
-        <div className="overlay-hint">同步本地编程事件和 Codex 回复摘录，点击通知查看任务。关闭后清空记录。</div>
+        <div className="overlay-hint">通过官方 Hooks 接收新活动，不读取会话日志。关闭后清空任务和统计。</div>
         {config.codingNotifications && (
-          <DetailSwitch label="原生完成回调" checked={config.codingHooks} disabled={locked}
-            hint="保留已有通知命令。Codex 若已有 notify，请在 /hooks 中审核 Stop 回调。部分客户端需重启。"
-            result={status && (status.hooks.length
-              ? <ResultText>已配置 {status.hooks.join("、")}</ResultText>
-              : <span className="overlay-hint">未配置回调</span>)}
+          <DetailSwitch label="官方事件回调" checked={config.codingHooks} disabled={locked}
+            hint="退出 Sysora 后保留回调，离线期间不记录事件。关闭开关会移除本程序添加的回调。"
+            result={status && <span className="overlay-hint">已配置 {status.hooks.length} 项</span>}
             onChange={codingHooks => void update({ codingHooks })} />
         )}
-        {config.codingNotifications && choices("任务详情", ["phase","taskMotion","changes","tokens","context","builds","errors","git"])}
+        {config.codingNotifications && <>
+          <div className="overlay-hint">
+            {config.codingHooks
+              ? "新任务开始后自动接收事件。部分客户端需要新建会话或重启。"
+              : "选择客户端后开启回调。Sysora 只修改用户级配置，保留工作区和工具审批设置。"}
+          </div>
+          <div className="hook-diagnostics">
+            {clients.map(([client, key], i) => {
+              const on = clientEnabled(config, key);
+              const configured = !!status?.hooks.includes(client);
+              const review = i === 0 ? status?.codexReview : null;
+              const pending = config.desktop && config.codingHooks && on && configured && pendingReview(review) > 0;
+              return <div key={key} className="hook-client">
+                <div>
+                  <b>{client}</b>
+                  <small>{!on ? "已关闭" : !config.codingHooks ? "待启用" : !config.desktop ? "桌面模式未开启"
+                    : !status ? "检查中…" : clientStatus(monitor, i, configured, review)}</small>
+                </div>
+                {pending && <Button size="small" type="primary" loading={reviewing} disabled={saving}
+                  onClick={() => void reviewCodex()}>审核并信任</Button>}
+                <Switch size="small" aria-label={client + " 回调"} checked={on} disabled={locked}
+                  onChange={value => option(key, value ? "1" : "0")} />
+              </div>;
+            })}
+            {config.codingHooks && <div className="hook-summary">
+              <span>{monitor?.ready ? totals(monitor) + "（本次监控期间）" : "本机事件管道尚未就绪"}</span>
+              <Button type="link" size="small" disabled={locked} onClick={() => setRefresh(n => n + 1)}>重新检测</Button>
+            </div>}
+          </div>
+          <div className="overlay-hint">VS Code Copilot 使用个人回调目录，也适用于本机 Copilot CLI。Codex、Claude 扩展使用各自的配置。</div>
+          {!config.codingHooks && <details className="hook-plan">
+            <summary>查看将要添加的回调</summary>
+            {plan?.length ? plan.map(([name, path, events]) => <div key={name}>
+              <b>{name}</b> · {clients.some(([label,key]) => label === name && clientEnabled(config,key)) ? path : "已关闭，跳过"}
+              <div>{events.join("、")}</div>
+            </div>) : plan ? "无法读取配置预览" : "正在检查客户端配置…"}
+          </details>}
+        </>}
+        {config.codingNotifications && choices("任务详情", ["phase","taskMotion","tokens","builds","errors","idleAlert","git"])}
       </div>
   );
   const notificationPage = (
@@ -341,7 +410,7 @@ export function IslandSettings({ config, save, saving }: Props) {
               <span className="island-symbol" aria-hidden><DesktopOutlined/></span>
               <strong>后台活动</strong>
               <div className="overlay-hint">按需检测文件传输和 USB 磁盘。降低采样频率可减少收起时的资源占用。</div>
-              {switches(["copy","usb","eco"])}
+              {switches(["jobs","copy","usb","eco"])}
             </div>
           </>},
           { key:"notifications", icon:<BellOutlined/>, label:"通知与隐私", children:notificationPage },

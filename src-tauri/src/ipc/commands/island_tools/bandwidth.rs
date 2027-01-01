@@ -42,6 +42,12 @@ fn count(map: &mut Traffic, provider: GUID, version: u8, opcode: u8, bytes: &[u8
 
 unsafe extern "system" fn event(ptr: *mut EVENT_RECORD) {
     let Some(e) = ptr.as_ref() else { return };
+    if e.EventHeader.ProviderId == ProcessGuid {
+        if matches!(e.EventHeader.EventDescriptor.Opcode, 1 | 2) {
+            crate::hw::policy::process_changed();
+        }
+        return;
+    }
     if e.UserData.is_null() || e.UserDataLength < 8 || e.UserContext.is_null() {
         return;
     }
@@ -74,7 +80,7 @@ impl Properties {
         p.Wnode.ClientContext = 1;
         p.Wnode.Guid = SESSION_ID;
         p.LogFileMode = MODE;
-        p.EnableFlags = EVENT_TRACE_FLAG_NETWORK_TCPIP;
+        p.EnableFlags = EVENT_TRACE_FLAG_NETWORK_TCPIP | EVENT_TRACE_FLAG_PROCESS;
         p.FlushTimer = 1;
         p.LoggerNameOffset = size_of::<EVENT_TRACE_PROPERTIES>() as u32;
         Self { p, name: [0; 512] }
@@ -90,7 +96,7 @@ struct Logger {
 fn matches_session(p: &EVENT_TRACE_PROPERTIES) -> bool {
     p.Wnode.Guid == SESSION_ID
         && p.LogFileMode & MODE == MODE
-        && p.EnableFlags == EVENT_TRACE_FLAG_NETWORK_TCPIP
+        && p.EnableFlags == (EVENT_TRACE_FLAG_NETWORK_TCPIP | EVENT_TRACE_FLAG_PROCESS)
         && p.LogFileNameOffset == 0
 }
 
@@ -405,7 +411,7 @@ mod tests {
         props.Wnode.Guid = SESSION_ID;
         props.EnableFlags = EVENT_TRACE_FLAG_PROCESS;
         assert!(!matches_session(&props));
-        props.EnableFlags = EVENT_TRACE_FLAG_NETWORK_TCPIP;
+        props.EnableFlags = EVENT_TRACE_FLAG_NETWORK_TCPIP | EVENT_TRACE_FLAG_PROCESS;
         props.LogFileMode = EVENT_TRACE_REAL_TIME_MODE;
         assert!(!matches_session(&props));
     }

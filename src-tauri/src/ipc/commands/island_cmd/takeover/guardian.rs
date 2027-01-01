@@ -1,6 +1,6 @@
 //! The helper never starts Tauri. Only the process holding the journal lock
 //! may change shell preferences. A new owner invalidates any late recovery.
-use super::{OverlayConfig, RegKey, Store, HKEY_CURRENT_USER};
+use super::{RegKey, Store, HKEY_CURRENT_USER};
 use std::{
     fs::{File, OpenOptions},
     io::{self, Read, Seek, Write},
@@ -163,9 +163,7 @@ pub(super) fn recover(token: Uuid, store: &Store, registry: &RegKey) -> anyhow::
     let mut owner = [0; 16];
     lease.read_exact(&mut owner)?;
     if owner == *token.as_bytes() {
-        store
-            .reconcile(registry, &OverlayConfig::default(), false)
-            .map_err(anyhow::Error::msg)?;
+        store.restore_shell(registry).map_err(anyhow::Error::msg)?;
     }
     Ok(())
 }

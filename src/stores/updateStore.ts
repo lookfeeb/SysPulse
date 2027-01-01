@@ -24,6 +24,25 @@ interface UpdateState {
   startAutoCheck: () => void;
 }
 
+const transportFailure = /error sending request|timed?\s*out|connection (?:reset|refused)|dns error/i;
+
+async function checkRelease() {
+  try {
+    return await check({ timeout: 30_000 });
+  } catch (error) {
+    if (!transportFailure.test(errorMessage(error))) throw error;
+  }
+  // GitHub redirects the manifest to the release asset host. Keep the same
+  // trusted endpoint and updater for a single retry.
+  await new Promise(resolve => setTimeout(resolve, 800));
+  try {
+    return await check({ timeout: 30_000 });
+  } catch (error) {
+    if (!transportFailure.test(errorMessage(error))) throw error;
+    throw new Error("重试后仍无法获取 GitHub 更新清单。请检查网络或系统代理能否访问 github.com 和 release-assets.githubusercontent.com，稍后再试。");
+  }
+}
+
 let checkTask: Promise<void> | null = null;
 let installTask: Promise<void> | null = null;
 
@@ -41,7 +60,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
     set({ status: { kind: "checking" } });
     checkTask = (async () => {
       try {
-        const update = await check({ timeout: 15_000 });
+        const update = await checkRelease();
         set({ pending: update, status: update
           ? { kind: "available", version: update.version, notes: update.body ?? "", checkedAt: Date.now() }
           : { kind: "latest", checkedAt: Date.now() } });
@@ -64,7 +83,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
         // The install owns the lock, so perform this refresh directly.
         set({ status: { kind: "checking" } });
         try {
-          update = await check({ timeout: 15_000 });
+          update = await checkRelease();
           set({ pending: update });
           if (!update) { set({ status: { kind: "latest", checkedAt: Date.now() } }); return; }
         } catch (error) {

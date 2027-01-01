@@ -58,19 +58,17 @@ export default function HistoryPage() {
   };
 
   useEffect(() => {
-    const refresh = () => {
-      if (document.hidden) return;
+    const syncVisibility = () => {
       const state = useHistoryStore.getState();
-      if (state.loading || state.refreshing) return;
-      if (state.query) void state.refresh();
-      else void state.load(initialQuery, state.updatedAt !== null);
+      if (document.hidden) state.pause();
+      else if (state.pendingQuery || !state.query) void state.load(state.pendingQuery ?? initialQuery);
+      else void state.refresh();
     };
-    refresh();
-    const timer = window.setInterval(refresh, 1000);
-    document.addEventListener("visibilitychange", refresh);
+    syncVisibility();
+    document.addEventListener("visibilitychange", syncVisibility);
     return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", refresh);
+      document.removeEventListener("visibilitychange", syncVisibility);
+      useHistoryStore.getState().pause();
     };
   }, [initialQuery]);
 
@@ -150,7 +148,7 @@ export default function HistoryPage() {
           {query ? `${historyRangeLabel(query)} · 全部 ${rows.length} 条记录` : "正在读取流量统计…"}
         </Typography.Text>
         <Typography.Text type="secondary">
-          {error ? "更新失败，保留上次数据" : updatedAt === null ? "等待数据" : `每秒更新 · ${dayjs(updatedAt).format("HH:mm:ss")}`}
+          {error ? "更新失败，保留上次数据" : updatedAt === null ? "等待数据" : `最近更新 · ${dayjs(updatedAt).format("HH:mm:ss")}`}
         </Typography.Text>
       </div>
       {error && <Alert type="warning" showIcon title={`流量查询失败：${error}`} style={{ marginBottom: 16 }} />}

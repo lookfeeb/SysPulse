@@ -1,5 +1,5 @@
 use embed_manifest::manifest::ExecutionLevel;
-use embed_manifest::{embed_manifest, new_manifest};
+use embed_manifest::new_manifest;
 use tauri_build::{try_build, Attributes, WindowsAttributes};
 
 fn main() {
@@ -25,9 +25,22 @@ fn main() {
         } else {
             ExecutionLevel::AsInvoker
         };
-        let manifest = new_manifest("Sysora").requested_execution_level(level);
-        if let Err(e) = embed_manifest(manifest) {
-            println!("cargo:warning=embed_manifest failed: {e}");
+        // A normal client cannot launch the elevated GUI for every callback.
+        // MSVC must embed a distinct manifest in each binary (including ARM64).
+        let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+        for (bin, execution) in [
+            ("Sysora", level),
+            ("SysoraEvent", ExecutionLevel::AsInvoker),
+        ] {
+            let file = out.join(format!("{bin}.manifest"));
+            let manifest = new_manifest(bin).requested_execution_level(execution);
+            std::fs::write(&file, manifest.to_string()).expect("write application manifest");
+            println!("cargo:rustc-link-arg-bin={bin}=/MANIFEST:EMBED");
+            println!(
+                "cargo:rustc-link-arg-bin={bin}=/MANIFESTINPUT:{}",
+                file.display()
+            );
+            println!("cargo:rustc-link-arg-bin={bin}=/MANIFESTUAC:NO");
         }
     }
 

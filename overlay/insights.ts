@@ -6,15 +6,38 @@ import { invoke } from "@tauri-apps/api/core";
 
 type Usage=[number,number,number];
 export interface Insight {
+  issue?: {category?:"Limit"|"Auth"|"Server"|"Other";status:number|null;retrying:boolean;attempt:number|null;limit:number|null};
   session?: Usage; round?:Usage; day?:Usage; date?:number;
   context?:[number,number]; changes?:[number,number,number];
   build?:{name:string;server:boolean;start:number;end:number|null;success:boolean|null};
 }
+const httpLabels:Record<number,string> = {
+  400:"请求无效", 401:"认证失败", 402:"需要付费", 403:"权限不足", 404:"资源未找到",
+  408:"请求超时", 413:"请求过大", 429:"请求限流", 500:"服务异常", 502:"网关异常",
+  503:"服务不可用", 504:"网关超时", 529:"服务过载",
+};
+
+export function issueText(task:CodingTask, cfg?:OverlayConfig) {
+  if (!task.issue || !enabled(cfg,"errors")) return;
+  const {status,retrying,attempt,limit} = task.issue;
+  const reason = status ? (httpLabels[status] ?? "HTTP") + " " + status :
+    ({Limit:"请求限流",Auth:"认证失败",Server:"服务异常",Other:""}[task.issue.category??"Other"]);
+  if (task.state==="failed") return {reason:reason || "任务异常", retry:"", phase:"failure"};
+  if (task.state!=="running")return;
+  if(!retrying && task.detail==="请求异常")return {reason:reason||"请求异常",retry:"",phase:"failure"};
+  if(!retrying)return;
+  const retry = attempt ? "重试 " + attempt + (limit ? "/" + limit : "") : "正在重试";
+  return {reason, retry, phase:"retry"};
+}
+
 export function alerts(task:CodingTask,cfg?:OverlayConfig) {
   const out:string[]=[];
   if(!enabled(cfg,"errors")) return out;
   if(task.state==="waiting") out.push("等待确认");
-  if(task.state==="failed") out.push("任务异常");
+  if(task.state==="failed") {
+    const issue = issueText(task,cfg);
+    out.push(issue && issue.reason!=="任务异常" ? "请求失败 · " + issue.reason : "任务异常");
+  }
   if(task.build?.success===false && enabled(cfg,"builds")) out.push(task.build.name+" 执行失败");
   if(task.context && enabled(cfg,"context") && task.context[0]>=task.context[1]*.9) out.push("上下文即将耗尽");
   if(task.quota.some(q=>q.used>=95 && (!q.reset||q.reset>Date.now()))) out.push("可用额度不足");
@@ -92,12 +115,6 @@ export function details(node:HTMLElement,t:CodingTask,cfg:OverlayConfig|undefine
   const context = enabled(cfg,"context") && t.context;
   const tokens = enabled(cfg,"tokens");
   const day = today===t.date ? t.day : undefined;
-  const missing:string[] = [];
-  if (!t.quotaAt || !t.quota.length) missing.push("额度");
-  if (c !== false && !c) missing.push("补丁");
-  if (b !== false && !b) missing.push("构建");
-  if (context !== false && (!context || context[1] <= 0)) missing.push("上下文");
-  if (tokens && !t.round && !t.session && !day) missing.push("Token");
   const buildState = b && (b.end==null ? (now-t.updated>900000 ? "状态未知" : "运行中")
     : b.success==null ? "结果未知" : b.success ? "成功" : "失败");
   const key = JSON.stringify([quota,c,b,buildState,context,tokens,t.round,t.session,day,t.source]);
@@ -135,7 +152,6 @@ export function details(node:HTMLElement,t:CodingTask,cfg:OverlayConfig|undefine
     ring.append(label,el("span","","剩余 "+format(Math.max(0,cap-used))+" / "+format(cap)));
     node.append(ring);
   }
-  if (missing.length) node.append(el("div","task-missing",missing.join("、")+"不可用"));
   node.hidden=!node.childElementCount;
 }
 

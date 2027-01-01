@@ -1,8 +1,9 @@
-import { MAX_PROJECT_ROOTS, normalizePathKey, removeProjectRoot } from "@/routes/cleanupSelection";
+import { useState } from "react";
+import { MAX_PROJECT_ROOTS, normalizePathKey, normalizeProjectRoots, removeProjectRoot } from "@/routes/cleanupSelection";
 import { CheckCircleOutlined, CloseOutlined, DeleteOutlined, EditOutlined, FolderAddOutlined, FolderOpenOutlined, SafetyCertificateOutlined } from "@ant-design/icons";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { displayPath } from "@/utils/path";
-import { App, Button, Modal, Popconfirm, Tooltip } from "antd";
+import { App, Button, Input, Modal, Popconfirm, Tooltip } from "antd";
 import type { CleanupModel } from "./useCleanupModel";
 import "./CleanupModal.css";
 import "./ProjectRootsModal.css";
@@ -10,8 +11,19 @@ import "./ProjectRootsModal.css";
 export default function ProjectRootsModal({ model }: { model: CleanupModel }) {
   const { message } = App.useApp();
   const { busy, onAddProjectRoot, onReplaceProjectRoot, persistProjectRoots, projectManagerOpen, projectRoots, setProjectManagerOpen } = model;
+  const [input, setInput] = useState("");
+  // Suggest only workspace parents that were actually observed by this scan.
+  const suggestions = projectManagerOpen && projectRoots.length < MAX_PROJECT_ROOTS
+    ? normalizeProjectRoots(model.categories.flatMap(c => c.paths)
+        .filter(p => p.source === "project-discovery" && /[\\/](node_modules|target|\.next|\.nuxt)[\\/]*$/i.test(p.path))
+        .map(p => displayPath(p.path).replace(/[\\/][^\\/]+[\\/]*$/, "")))
+        .filter(p => !projectRoots.some(r => normalizePathKey(r) === normalizePathKey(p))).slice(0, 2)
+    : [];
+  const add = async () => {
+    if (await onAddProjectRoot(input.trim())) setInput("");
+  };
   return <Modal title={null} closable={false} open={projectManagerOpen} onCancel={() => setProjectManagerOpen(false)}
-    footer={null} width={760} centered className="cleanup-modal cleanup-project-modal"
+    footer={null} width={576} centered className="cleanup-modal cleanup-project-modal cl-dialog"
     styles={{ container: { padding: 0, overflow: "hidden" }, body: { padding: 0 } }}>
     <div className="project-scope cleanup-modal-shell">
       <header className="cleanup-modal-header">
@@ -27,8 +39,16 @@ export default function ProjectRootsModal({ model }: { model: CleanupModel }) {
       <section className="project-scope-content" aria-label="优先扫描目录">
         <div className="project-scope-toolbar">
           <div><h3>优先扫描目录 <span>{projectRoots.length} / {MAX_PROJECT_ROOTS}</span></h3><p>只清理匹配规则的缓存，保留项目源文件。</p></div>
-          <Button type="primary" icon={<FolderAddOutlined />} disabled={busy || projectRoots.length >= MAX_PROJECT_ROOTS} onClick={() => void onAddProjectRoot()}>添加目录</Button>
         </div>
+        <div className="project-scope-input">
+          <Input aria-label="项目目录路径" value={input} allowClear placeholder="输入完整路径，或留空选择文件夹"
+            disabled={busy || projectRoots.length >= MAX_PROJECT_ROOTS} onChange={e => setInput(e.target.value)} onPressEnter={() => void add()} />
+          <Button type="primary" icon={<FolderAddOutlined />} disabled={busy || projectRoots.length >= MAX_PROJECT_ROOTS} onClick={() => void add()}>添加目录</Button>
+        </div>
+        {!!suggestions.length && <div className="project-scope-suggestions">快速添加
+          {suggestions.map(path => <Button key={path} size="small" disabled={busy} title={path}
+            onClick={() => void onAddProjectRoot(path)}>{path}</Button>)}
+        </div>}
         <div className="project-scope-list">
           {projectRoots.length ? projectRoots.map((root, index) => {
             const readableRoot = displayPath(root);

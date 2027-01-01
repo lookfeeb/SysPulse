@@ -9,7 +9,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { fmtFreq, fmtPct, fmtRpm, fmtSpeed, fmtTemp, maxValid, sumValid } from "@/utils/format";
 import { expandOrderedItems, overlayItemOptions, overlayPairFor } from "@/utils/overlayItems";
 import type { OverlayConfig, OverlayItem, ResizeArgs } from "@/bindings";
-import { sensorAge, visibleHardware } from "@/utils/hardwareFreshness";
+import { sensorAge, storageFreshMs, visibleHardware, SENSOR_DISPLAY_MS, SENSOR_FRESH_MS } from "@/utils/hardwareFreshness";
 
 interface InterfaceStats {
   bytesSentPerSec: number;
@@ -29,6 +29,8 @@ interface DiskHw {
 }
 
 interface HwSnapshot {
+  timestampMs?: number;
+  storageIntervalMs?: number;
   sampleAgeMs?: number;
   storageAgeMs?: number;
   cpu?: { packageTempC: number | null; frequencyMhz: number | null } | null;
@@ -382,11 +384,19 @@ async function main() {
 
   let lastHardwareAt: number | null = null;
   let lastHardware: HwSnapshot = {};
+  let lastFreshness = 0;
+  const freshness = (h: HwSnapshot, elapsed: number) => {
+    const fast = sensorAge(h.sampleAgeMs, elapsed);
+    const disk = sensorAge(h.storageAgeMs, elapsed);
+    return (fast > SENSOR_FRESH_MS ? 1 : 0) | (disk > storageFreshMs(h.storageIntervalMs) ? 2 : 0)
+      | (fast > SENSOR_DISPLAY_MS ? 4 : 0) | (disk > SENSOR_DISPLAY_MS ? 8 : 0);
+  };
   const renderHardware = (h: HwSnapshot) => {
     if (desktop) return;
     const elapsed = lastHardwareAt == null ? 0 : performance.now() - lastHardwareAt;
-    const delayed = sensorAge(h.sampleAgeMs, elapsed) > 5000;
-    const diskDelayed = sensorAge(h.storageAgeMs, elapsed) > 5000;
+    lastFreshness = freshness(h, elapsed);
+    const delayed = !!(lastFreshness & 1);
+    const diskDelayed = !!(lastFreshness & 2);
     h = visibleHardware(h, elapsed);
     for (const element of [valCpuTemp, valCpuFreq, valGpuTemp, valGpuUsage, valFanRpm, valMbTemp]) {
       if (element) { element.classList.toggle("sensor-delayed", delayed); element.setAttribute("aria-label", delayed ? "采集延迟，最近读数" : "实时读数"); }
@@ -470,11 +480,12 @@ async function main() {
   });
 
   await listen<HwSnapshot>("hw:update", (e) => {
+    const repeated = e.payload.timestampMs != null && e.payload.timestampMs === lastHardware.timestampMs;
     lastHardwareAt = performance.now();
     lastHardware = e.payload;
     renderHardware(e.payload);
     const temp = sensorAge(e.payload.sampleAgeMs) <= 5000 ? e.payload.cpu?.packageTempC : null;
-    if (cpuAlarm.sample(temp, Date.now())) {
+    if ((!repeated || temp == null) && cpuAlarm.sample(temp, Date.now())) {
       island.notify("温度监控", "CPU 温度过高", "当前温度 " + fmtTemp(temp));
     }
     cpuIndicator.classList.toggle("alert-value", cpuAlarm.active);
@@ -494,8 +505,8 @@ async function main() {
     }
     memoryAlarm.expire(Date.now());
     paintAlerts();
-    // 读数仍新鲜时跳过重复 DOM 渲染，仅在临近或超过延迟阈值时刷新状态
-    if (lastHardwareAt != null && performance.now() - lastHardwareAt >= 4500) {
+    // A stalled disk and a stalled CPU cross their thresholds independently.
+    if (!desktop && lastHardwareAt != null && freshness(lastHardware, performance.now() - lastHardwareAt) !== lastFreshness) {
       renderHardware(lastHardware);
     }
   }, 1000);

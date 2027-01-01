@@ -72,6 +72,11 @@ impl<'a> CleanProgress<'a> {
             .map(|value| value.min(if done { 100 } else { 99 }) as u8)
             .unwrap_or(if done { 100 } else { 0 });
         if let Some(app) = self.app {
+            jobs::progress(app, "clean", |j| {
+                j.count = self.processed_items;
+                j.total = self.total_items;
+                j.bytes = self.freed_bytes;
+            });
             let _ = app.emit(
                 CLEANUP_PROGRESS_EVENT,
                 &CleanupProgressEvent {
@@ -120,6 +125,10 @@ pub(super) fn do_clean(
             && !normalize_path_key(&root.path).ends_with(r"\.cargo\registry\cache")
             && !is_rust_target_artifact_dir(Path::new(&root.path));
         for file in files {
+            if CLEAN_CANCEL_REQUESTED.load(Ordering::Relaxed) {
+                report.cancelled_files += 1;
+                continue;
+            }
             if unsafe_target {
                 report.changed_files += 1;
                 progress.skip(1);
@@ -129,11 +138,6 @@ pub(super) fn do_clean(
                 &category.name,
                 Some(&display_cleanup_path(&file.path.to_string_lossy())),
             );
-            if CLEAN_CANCEL_REQUESTED.load(Ordering::Relaxed) {
-                report.cancelled_files += 1;
-                progress.skip(1);
-                continue;
-            }
             if !blockers.is_empty() {
                 report.busy_files += 1;
                 progress.skip(1);

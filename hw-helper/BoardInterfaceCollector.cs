@@ -5,16 +5,25 @@ using System.Text;
 
 namespace Sysora.HwHelper;
 
-/// Independent 5s topology collector. Firmware describes boot-time inventory;
+/// Independent adaptive topology collector. Firmware describes boot-time inventory;
 /// only live USB/network observations claim a present connection.
 public sealed class BoardInterfaceCollector : IDisposable
 {
     private sealed record Publication(List<BoardInterface> Ports, string Vendor, string Model, long Started);
     private Publication? _latest;
-    private readonly ManualResetEventSlim _stop = new(false);
+    private volatile bool _stop;
+    private readonly SampleClock _clock = new(5000);
+    private readonly SamplingMetrics? _metrics;
+    public void Configure(SamplingPlan plan) => _clock.Set(plan.PortsMs, plan.Refresh || plan.DevicesChanged);
+    private void NetworkChanged(object? sender, EventArgs args) {
+        lock (_clock) { if (!_stop) _clock.Wake(); }
+    }
     private readonly Thread _thread;
-    public BoardInterfaceCollector()
+    public BoardInterfaceCollector(SamplingMetrics? metrics = null)
     {
+        _metrics = metrics;
+        try { NetworkChange.NetworkAddressChanged += NetworkChanged; }
+        catch (Exception ex) { Console.Error.WriteLine(ex.Message); }
         _thread = new Thread(Collect) { IsBackground = true, Name = "board-interfaces" };
         _thread.Start();
     }
@@ -23,14 +32,14 @@ public sealed class BoardInterfaceCollector : IDisposable
         var firmware = new List<BoardInterface>();
         string vendor = "", model = "";
         try { (firmware, vendor, model) = FirmwareInterfaces.Read(); }
-        catch (Exception ex) { Console.Error.WriteLine("[Sysora.HwHelper] firmware interfaces: " + ex.Message); }
-        while (!_stop.IsSet) {
+        catch (Exception ex) { _metrics?.Failed(); Console.Error.WriteLine("[Sysora.HwHelper] firmware interfaces: " + ex.Message); }
+        while (!_stop) {
             var started = Stopwatch.GetTimestamp();
             var ports = new List<BoardInterface>(firmware);
             try { ports.AddRange(UsbInterfaces.Read()); }
-            catch (Exception ex) { Console.Error.WriteLine("[Sysora.HwHelper] USB topology: " + ex.Message); }
+            catch (Exception ex) { _metrics?.Failed(); Console.Error.WriteLine("[Sysora.HwHelper] USB topology: " + ex.Message); }
             try { ports.AddRange(PcieInterfaces.Read()); }
-            catch (Exception ex) { Console.Error.WriteLine("[Sysora.HwHelper] PCIe links: " + ex.Message); }
+            catch (Exception ex) { _metrics?.Failed(); Console.Error.WriteLine("[Sysora.HwHelper] PCIe links: " + ex.Message); }
             try {
                 foreach (var nic in NetworkInterface.GetAllNetworkInterfaces().Where(n =>
                     n.NetworkInterfaceType is NetworkInterfaceType.Ethernet or NetworkInterfaceType.Wireless80211))
@@ -41,9 +50,10 @@ public sealed class BoardInterfaceCollector : IDisposable
                         CurrentSpeed = nic.OperationalStatus == OperationalStatus.Up && nic.Speed > 0 ? Rate(nic.Speed) : null,
                         Device = nic.Description, Source = "network",
                     });
-            } catch (Exception ex) { Console.Error.WriteLine("[Sysora.HwHelper] network interfaces: " + ex.Message); }
+            } catch (Exception ex) { _metrics?.Failed(); Console.Error.WriteLine("[Sysora.HwHelper] network interfaces: " + ex.Message); }
             Interlocked.Exchange(ref _latest, new(ports, vendor, model, started));
-            if (_stop.Wait(HardwareSampler.NextDelayMs(Stopwatch.GetElapsedTime(started), 5000))) break;
+            _metrics?.PortsTime(started);
+            _clock.Wait(started);
         }
     }
     public static string Rate(long bits) => bits >= 1_000_000_000 ? $"{bits / 1_000_000_000.0:0.##} Gb/s" : $"{bits / 1_000_000.0:0.##} Mb/s";
@@ -60,7 +70,13 @@ public sealed class BoardInterfaceCollector : IDisposable
             Interfaces = age <= 15000 ? p.Ports : new(), InterfacesAgeMs = age,
         };
     }
-    public void Dispose() { _stop.Set(); _thread.Join(); _stop.Dispose(); }
+    public void Dispose() {
+        lock (_clock) { if (_stop) return; _stop = true; _clock.Wake(); }
+        try { NetworkChange.NetworkAddressChanged -= NetworkChanged; }
+        catch (Exception ex) { Console.Error.WriteLine(ex.Message); }
+        _thread.Join();
+        _clock.Dispose();
+    }
 }
 
 public static class FirmwareInterfaces

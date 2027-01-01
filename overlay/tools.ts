@@ -1,6 +1,9 @@
+import { enabled } from "@/utils/islandOptions";
+import { mediaDelay, onMediaChange } from "./mediaEvents";
 import { recordCover } from "./recordCover";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import type { Monitor } from "@/utils/islandMonitor";
+import { emit, listen } from "@tauri-apps/api/event";
 import { installEfficiency } from "./efficiency";
 import { button, el } from "./toolElements";
 import type { OverlayConfig, IslandMedia } from "@/bindings";
@@ -48,7 +51,7 @@ function setButtonIcon(node: HTMLButtonElement, d: string) {
 
 export type MusicHover = { track?: IslandMedia; onTrack: (data?: IslandMedia) => void };
 
-function mediaView(body: HTMLElement, refit: () => void, initial: string,
+function mediaView(body: HTMLElement, refit: () => void, config: () => OverlayConfig | undefined, initial: string,
   remember: (data: IslandMedia) => void, openMusic?: () => void,
   hover?: MusicHover) {
   const mini = !!openMusic;
@@ -80,10 +83,12 @@ function mediaView(body: HTMLElement, refit: () => void, initial: string,
   progress.onpointerup = () => { dragging = false; };
   progress.onlostpointercapture = () => { dragging = false; };
   function position(value: number) {
-    start.textContent = clock(value);
+    const current = clock(value);
+    if (start.textContent !== current) start.textContent = current;
     progress.valueAsNumber = value;
     progress.style.setProperty("--played", (100 * progress.valueAsNumber / Number(progress.max)) + "%");
-    progress.setAttribute("aria-valuetext", clock(value) + " / " + end.textContent);
+    const label = current + " / " + end.textContent;
+    if (progress.getAttribute("aria-valuetext") !== label) progress.setAttribute("aria-valuetext", label);
   }
   progress.oninput = () => {
     editing = true;
@@ -114,6 +119,27 @@ function mediaView(body: HTMLElement, refit: () => void, initial: string,
   let selected = initial;
   let previous: string[] = [];
   let request = 0;
+  let busy = false, pending = false, artwork = false;
+  let clockTimer = 0;
+  const unsubscribe = onMediaChange(changed => {
+    artwork ||= changed;
+    if (document.hidden) return;
+    if (busy) pending = true;
+    else void refresh();
+  });
+  function runClock(data: IslandMedia) {
+    window.clearInterval(clockTimer);
+    if (!timeline.isConnected || timeline.hidden || !data.playing || document.hidden) return;
+    const anchor = performance.now();
+    const rate = data.playbackRate ?? 1;
+    if (!rate) return;
+    clockTimer = window.setInterval(() => {
+      if (editing || dragging || player.hidden) return;
+      const elapsed = data.elapsed + (performance.now() - anchor) * rate / 1000;
+      position(Math.max(0, Math.min(data.duration, elapsed)));
+      if (elapsed >= data.duration || elapsed <= 0) window.clearInterval(clockTimer);
+    }, 125);
+  }
   source.onchange = () => {
     selected = source.value;
     player.hidden = true;
@@ -123,10 +149,15 @@ function mediaView(body: HTMLElement, refit: () => void, initial: string,
   };
   async function refresh(action = "read", snapshot?: IslandMedia, target?: number) {
     const current = ++request;
+    busy = true;
+    pending = false;
+    const key = action === "read" && artwork ? [] : previous;
+    if (action === "read" && !snapshot) artwork = false;
     window.clearTimeout(timer);
     const controls = [progress, prev, toggle, next, source];
     const disabled = controls.map(control => control.disabled);
     if (action !== "read") {
+      window.clearInterval(clockTimer);
       transport.setAttribute("aria-busy", "true");
       editing = false;
       for (const control of controls) control.disabled = true;
@@ -137,7 +168,7 @@ function mediaView(body: HTMLElement, refit: () => void, initial: string,
     try {
       // Paint the strip's track synchronously, then verify it with the player.
       const data = snapshot ?? await invoke<IslandMedia>("island_media", {
-        source: selected, action: mini && action === "read" ? "nowPlaying" : action, previous, position: target ?? null,
+        source: selected, action: mini && action === "read" ? "nowPlaying" : action, previous: key, position: target ?? null,
       });
       if (stopped || current !== request) return;
       if (action !== "read") {
@@ -145,7 +176,10 @@ function mediaView(body: HTMLElement, refit: () => void, initial: string,
         return;
       }
       transport.removeAttribute("aria-busy");
+      window.clearInterval(clockTimer);
       selected = data.selected;
+      spectrum.dataset.source = selected;
+      delay = mediaDelay(data.subscribed, selected ? 1100 : mini ? 1500 : 3000, enabled(config(), "eco"));
       remember(data);
       player.hidden = !selected;
       player.dataset.playing = String(!!selected && data.playing);
@@ -159,7 +193,6 @@ function mediaView(body: HTMLElement, refit: () => void, initial: string,
           track.removeAttribute("aria-label");
         }
         previous = [];
-        delay = mini ? 1500 : 3000;
         return;
       }
       if (!mini) {
@@ -192,6 +225,7 @@ function mediaView(body: HTMLElement, refit: () => void, initial: string,
         position(data.elapsed);
         progress.title = data.canSeek ? "调整播放位置" : "播放器不支持调整进度";
       }
+      runClock(data);
       setTransportIcon(toggle, data.playing ? "pause" : "play");
       toggle.disabled = !data.canToggle;
       prev.disabled = !data.canPrevious;
@@ -200,6 +234,7 @@ function mediaView(body: HTMLElement, refit: () => void, initial: string,
       if (stopped || current !== request) return;
       transport.removeAttribute("aria-busy");
       if (action === "read") {
+        window.clearInterval(clockTimer);
         if (hover) hover.track = undefined;
         player.hidden = true;
         message.textContent = mini ? "" : "读取媒体会话失败，稍后重试";
@@ -210,16 +245,31 @@ function mediaView(body: HTMLElement, refit: () => void, initial: string,
       delay = 2300;
     } finally {
       if (!stopped && current === request) {
+        busy = false;
         if (hover && !snapshot && action === "read") hover.onTrack(hover.track);
         if (!snapshot && (hover || !mini || player.hidden !== hidden || note !== message.textContent)) refit();
-        if(!document.hidden) timer = window.setTimeout(() => void refresh(), snapshot ? 0 : delay);
+        if(!document.hidden) timer = window.setTimeout(() => void refresh(), snapshot || pending ? 0 : delay);
       }
     }
   }
-  const visibility=()=>{clearTimeout(timer); if(!document.hidden)void refresh();};
+  const visibility = () => {
+    clearTimeout(timer);
+    clearInterval(clockTimer);
+    artwork = true;
+    if (!document.hidden) {
+      if (busy) pending = true;
+      else void refresh();
+    }
+  };
   document.addEventListener("visibilitychange",visibility);
   void refresh("read", hover?.track);
-  return () => { stopped = true; window.clearTimeout(timer); document.removeEventListener("visibilitychange",visibility); };
+  return () => {
+    stopped = true;
+    unsubscribe();
+    window.clearInterval(clockTimer);
+    window.clearTimeout(timer);
+    document.removeEventListener("visibilitychange",visibility);
+  };
 }
 
 export async function installTools(panel: HTMLElement, refit: () => void, hooks: {
@@ -234,6 +284,9 @@ export async function installTools(panel: HTMLElement, refit: () => void, hooks:
   let active: Tool | undefined;
   let coding: ReturnType<typeof codingView> | undefined;
   let tasks: CodingTask[] = [];
+  let monitor:Monitor|undefined;
+  let subscribed=false;
+  await listen<Monitor>("island:monitor",({payload})=>{monitor=payload;});
   await listen<CodingTask[]>("island:tasks", ({payload}) => {
     if (hooks.desktop() && hooks.coding()) {
       tasks = payload;
@@ -267,12 +320,12 @@ export async function installTools(panel: HTMLElement, refit: () => void, hooks:
     const body = el("div", "tool-body");
     card.append(head, body);
     panel.replaceChildren(card);
-    if (tool === "music") stop = mediaView(body, refit, source, data => {
+    if (tool === "music") stop = mediaView(body, refit, hooks.config, source, data => {
       source = data.selected;
       if (data.playing) playingSource = source;
     });
     if (tool === "coding") {
-      coding = codingView(body, () => tasks, refit, hooks.close, hooks.config, session);
+      coding = codingView(body, () => tasks, refit, hooks.close, hooks.config, session,()=>monitor);
       stop = coding.dispose;
     }
     if (tool === "efficiency") stop = efficiency.view(body);
@@ -283,6 +336,9 @@ export async function installTools(panel: HTMLElement, refit: () => void, hooks:
     showCoding: (session?: string, back?: () => void) => show("coding", session, back),
     configure() {
       const rebuild = efficiency.configure();
+      const watch=hooks.desktop() && hooks.coding();
+      if(watch && !subscribed)void emit("island:tasks-sync");
+      subscribed=watch;
       if (!hooks.desktop() || !hooks.coding()) {
         tasks = [];
         hooks.onTasks(tasks);
@@ -302,7 +358,7 @@ export async function installTools(panel: HTMLElement, refit: () => void, hooks:
       // Notification updates rebuild the card. Move the same controls and keep one timer.
       if (!preview) {
         preview = el("div", "apps-music");
-        stop = mediaView(preview, refit, hover ? hover.track?.selected ?? "" : playingSource, data => {
+        stop = mediaView(preview, refit, hooks.config, hover ? hover.track?.selected ?? "" : playingSource, data => {
           playingSource = data.selected;
           if (playingSource) source = playingSource;
         }, () => show("music"), hover);

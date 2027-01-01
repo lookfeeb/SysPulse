@@ -40,7 +40,7 @@ pub enum HwClientError {
     Module(String),
 }
 enum Operation {
-    Snapshot,
+    Snapshot(u32),
     SetFan(String, f64),
     ResetFan(String),
     ResetFans,
@@ -206,8 +206,12 @@ impl HwClient {
             .map_err(|_| HwClientError::Timeout)?
             .map_err(|_| HwClientError::NotRunning)?
     }
+    #[cfg(test)]
     pub async fn snapshot(&self) -> Result<HwSnapshot, HwClientError> {
-        match self.request(Operation::Snapshot).await? {
+        self.snapshot_with_plan(0).await
+    }
+    pub(super) async fn snapshot_with_plan(&self, flags: u32) -> Result<HwSnapshot, HwClientError> {
+        match self.request(Operation::Snapshot(flags)).await? {
             Output::Snapshot(s) => Ok(*s),
             _ => Err(HwClientError::Module("Invalid snapshot result".into())),
         }
@@ -295,8 +299,8 @@ fn worker(state: &Weak<Inner>, path: PathBuf, mut rx: mpsc::Receiver<Job>, stop:
             Operation::SetFan(..) | Operation::ResetFan(..) | Operation::ResetFans
         );
         let result = match job.op {
-            Operation::Snapshot => native
-                .invoke(1, "", 0.0)
+            Operation::Snapshot(flags) => native
+                .invoke(1, "", f64::from(flags))
                 .and_then(binary::decode)
                 .map(Box::new)
                 .map(Output::Snapshot),
@@ -365,6 +369,20 @@ mod tests {
         .unwrap();
         assert_eq!(client.status(), HelperStatus::Running);
         tokio::time::sleep(Duration::from_secs(6)).await;
+        let background = client.snapshot_with_plan(128 | 32 | 7).await.unwrap();
+        assert_eq!(background.storage_interval_ms, 15000);
+        assert_eq!(background.health.unwrap().working_set, 0);
+        assert!(background
+            .motherboard
+            .map_or(true, |board| board.interfaces.is_empty()));
+        let foreground = client.snapshot_with_plan(128 | 16 | 8).await.unwrap();
+        assert_eq!(foreground.storage_interval_ms, 3000);
+        let health = foreground.health.unwrap();
+        assert!(health.working_set > 0);
+        println!(
+            "diagnostics: sensor={} ms, disk={} ms, ports={} ms, errors={}",
+            health.sensor_ms, health.storage_ms, health.ports_ms, health.anomalies
+        );
         let mut times = Vec::new();
         for _ in 0..500 {
             let start = Instant::now();

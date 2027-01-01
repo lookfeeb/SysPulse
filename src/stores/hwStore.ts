@@ -14,7 +14,7 @@ import {
   subscribeHelperStatus,
 } from "@/ipc";
 import { createEventBinder } from "@/utils/bindOnce";
-import { SENSOR_DISPLAY_MS, SENSOR_FRESH_MS, sensorAge, visibleHardware } from "@/utils/hardwareFreshness";
+import { SENSOR_DISPLAY_MS, SENSOR_FRESH_MS, sensorAge, storageFreshMs, visibleHardware } from "@/utils/hardwareFreshness";
 
 const HISTORY_LIMIT = 60;
 export interface HwHistoryPoint {
@@ -79,7 +79,7 @@ export const useHwStore = create<HwState>((set) => ({
       }];
       return { current: visibleHardware(s), history,
         stale: sensorAge(s.sampleAgeMs) > SENSOR_FRESH_MS,
-        storageStale: sensorAge(s.storageAgeMs) > SENSOR_FRESH_MS,
+        storageStale: sensorAge(s.storageAgeMs) > storageFreshMs(s.storageIntervalMs),
         lastReceivedAt: performance.now() };
     }),
   setHelper: (e) => {
@@ -94,12 +94,14 @@ export const useHwStore = create<HwState>((set) => ({
     if (state.lastReceivedAt == null) return state;
     const elapsed = performance.now() - state.lastReceivedAt;
     const stale = sensorAge(state.current?.sampleAgeMs, elapsed) > SENSOR_FRESH_MS;
-    const storageStale = sensorAge(state.current?.storageAgeMs, elapsed) > SENSOR_FRESH_MS;
+    const storageStale = sensorAge(state.current?.storageAgeMs, elapsed) > storageFreshMs(state.current?.storageIntervalMs);
     if (elapsed > SENSOR_DISPLAY_MS) {
       snapshotRevision++;
       return { current: null, stale: true, storageStale: true, lastReceivedAt: null };
     }
-    return { stale, storageStale, current: state.current && visibleHardware(state.current, elapsed) };
+    const current = state.current && visibleHardware(state.current, elapsed);
+    if (current === state.current && stale === state.stale && storageStale === state.storageStale) return state;
+    return { stale, storageStale, current };
   }),
 }));
 

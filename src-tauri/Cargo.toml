@@ -1,6 +1,6 @@
 [package]
 name = "sysora"
-version = "0.1.46"
+version = "0.1.47"
 description = "Sysora - Windows desktop and system management"
 authors = ["Sysora"]
 edition = "2021"
@@ -11,6 +11,12 @@ autobins = false
 [[bin]]
 name = "Sysora"
 path = "src/main.rs"
+
+[[bin]]
+name = "SysoraEvent"
+path = "src/event_main.rs"
+test = false
+bench = false
 
 [lib]
 name = "sysora_lib"
@@ -78,14 +84,16 @@ specta-typescript = "0.0.9"
 tauri-specta = { version = "=2.0.0-rc.21", features = ["derive", "typescript"] }
 
 [target.'cfg(windows)'.dependencies]
-notify = { version = "6.1.1", default-features = false }
 webview2-com = "=0.38.2"
+windows-core = "=0.58.0"
 windows = { version = "0.58", features = [
     "Foundation_Numerics",
     "UI_Notifications_Management",
     "Foundation_Collections",
     "ApplicationModel",
     "Win32_System_Com",
+    "implement",
+    "Win32_Storage_Packaging_Appx",
     "Win32_Media_Audio_Endpoints",
     "Media_Control",
     "Storage_Streams",
@@ -97,6 +105,7 @@ windows = { version = "0.58", features = [
     "Win32_System_Threading",
     "Win32_Storage_FileSystem",
     "Win32_Security",
+    "Win32_Security_Authorization",
     "Win32_Security_Cryptography",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Accessibility",

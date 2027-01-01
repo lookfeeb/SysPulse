@@ -183,3 +183,15 @@
   .island-tabs .ant-tabs-tab .ant-tabs-tab-btn { flex-direction: row; }
   .island-settings .overlay-heading { flex-wrap: wrap; padding-block: 10px; }
 }
+
+.hook-diagnostics { display: grid; gap: 2px; margin: 6px 0; font-size: 12px; }
+.hook-client, .hook-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 7px 0; }
+.hook-client { border-bottom: 1px solid color-mix(in srgb, currentColor 9%, transparent); }
+.hook-client > div { display: grid; gap: 2px; flex: 1 1 130px; }
+.hook-client small, .hook-summary span { opacity: .78; font-size: 12px; font-variant-numeric: tabular-nums; }
+.hook-summary { justify-content: space-between; }
+.hook-client .ant-btn { font-size: 12px; }
+.hook-plan {font-size:12px;line-height:1.6;overflow-wrap:anywhere}
+.hook-plan summary {cursor:pointer}
+.hook-plan > div {margin-top:8px}
+.hook-plan > div > div {opacity:.72}

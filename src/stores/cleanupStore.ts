@@ -117,7 +117,7 @@ export const useCleanupStore = create<CleanupState>((set, get) => ({
       const result = await commands.cleanCategories(args);
       set({ lastCleanResult: result, scan: null,
         cleanProgress: { ...get().cleanProgress!, freedBytes: result.freedBytes,
-          deletedFiles: result.deletedFiles, percent: 100, done: true },
+          deletedFiles: result.deletedFiles, percent: result.cancelled ? get().cleanProgress!.percent : 100, done: true },
         notice: notice(result.skippedFiles || result.cancelled ? "warning" : "success",
           result.cancelled
             ? `清理已停止，已处理的结果已保留`

@@ -1,3 +1,4 @@
+import { Channel } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { commands } from "@/bindings";
 import type {
@@ -8,6 +9,7 @@ import type {
   FanCurvePoint,
   HelperStatus,
   HelperStatusEvent,
+  HistoryChange,
   HistoryQuery,
   HwSnapshot,
   JsonValue,
@@ -55,8 +57,54 @@ export function subscribeStats(
   return listen<Snapshot>("stats:update", (e) => handler(e.payload));
 }
 
-export const queryTrafficHistory = (query: HistoryQuery) =>
-  call(commands.queryTrafficHistory(query));
+// The writer owns one live view. Serialize registrations so a late IPC request
+// cannot replace a newer filter, and skip requests cancelled before dispatch.
+let historyReady = Promise.resolve();
+export function queryTrafficHistory(
+  query: HistoryQuery,
+  onChange: (change: HistoryChange) => void,
+  signal: AbortSignal,
+) {
+  const snapshot = historyReady.then(async () => {
+    signal.throwIfAborted();
+    // Multiple interfaces can update the same date in a single sample.
+    const pending = new Map<string, DailyTraffic>();
+    let frame: number | undefined;
+    const cancelFrame = () => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      frame = undefined;
+      pending.clear();
+    };
+    const channel = new Channel<HistoryChange>((change) => {
+      if (signal.aborted) return;
+      if (change.event === "Pruned") {
+        cancelFrame();
+        onChange(change);
+        return;
+      }
+      pending.set(change.row.date, change.row);
+      frame ??= requestAnimationFrame(() => {
+        frame = undefined;
+        if (!signal.aborted) {
+          for (const row of pending.values()) onChange({ event: "Row", row });
+        }
+        pending.clear();
+      });
+    });
+    const rows = await call(commands.queryTrafficHistory(query, channel));
+    const stop = () => {
+      cancelFrame();
+      void call(commands.unwatchTrafficHistory(channel.id)).catch((error) => {
+        console.warn("流量历史取消订阅失败", error);
+      });
+    };
+    if (signal.aborted) stop();
+    else signal.addEventListener("abort", stop, { once: true });
+    return rows;
+  });
+  historyReady = snapshot.then(() => undefined, () => undefined);
+  return snapshot;
+}
 
 export const exportTrafficCsv = (query: HistoryQuery, path: string) =>
   call(commands.exportTrafficCsv({ query, path }));

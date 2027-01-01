@@ -4,7 +4,28 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
+pub struct SamplingHealth {
+    pub sensor_ms: f64,
+    pub storage_ms: f64,
+    pub ports_ms: f64,
+    pub anomalies: u32,
+    pub bridge_ms: f64,
+    pub frame_bytes: u32,
+    pub sensor_interval_ms: u32,
+    pub process_cpu: Option<f64>,
+    pub working_set: u64,
+    #[serde(skip)]
+    #[specta(skip)]
+    pub cpu_ticks: u64,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
 pub struct HwSnapshot {
+    #[serde(default)]
+    pub storage_interval_ms: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub health: Option<SamplingHealth>,
     /// Local monotonic receipt time; never accepted from IPC or persisted.
     #[serde(skip)]
     #[specta(skip)]
@@ -48,20 +69,24 @@ impl HwSnapshot {
     /// Account for time spent in the backend cache before handing data to a
     /// new UI subscriber. Reading the cache must not rejuvenate the sample.
     pub fn for_display(&self) -> Self {
+        self.clone().into_display()
+    }
+
+    pub fn into_display(mut self) -> Self {
         let now = std::time::Instant::now();
         let elapsed = self.received_at.map_or(u64::MAX, |at| {
             now.saturating_duration_since(at)
                 .as_millis()
                 .min(u128::from(u64::MAX)) as u64
         });
-        let mut snapshot = self.clone();
+        let snapshot = &mut self;
         snapshot.sample_age_ms = snapshot.sample_age_ms.saturating_add(elapsed);
         snapshot.storage_age_ms = snapshot.storage_age_ms.saturating_add(elapsed);
         if let Some(board) = &mut snapshot.motherboard {
             board.interfaces_age_ms = board.interfaces_age_ms.saturating_add(elapsed);
         }
         snapshot.received_at = Some(now);
-        snapshot
+        self
     }
 
     pub fn is_fresh(&self) -> bool {

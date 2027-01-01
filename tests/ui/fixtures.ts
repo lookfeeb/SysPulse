@@ -5,9 +5,11 @@ import type { AiSessionSummary, AppConfig, ScanResult, Snapshot } from "../../sr
 import type { CleanResult, HwSnapshot, FanHw, FanControlStatus } from "../../src/bindings";
 import { emit } from "@tauri-apps/api/event";
 import dayjs from "dayjs";
-import type { DailyTraffic, HistoryQuery } from "../../src/bindings";
+import type { Channel } from "@tauri-apps/api/core";
+import type { DailyTraffic, HistoryQuery, HistoryChange } from "../../src/bindings";
 
 export const trafficFixture = {
+  channel: null as Channel<HistoryChange> | null,
   calls: [] as HistoryQuery[], delayMs: 0, fail: false,
   exports: [] as HistoryQuery[],
   rows: Array.from({ length: 31 }, (_, i) => ({ date: dayjs().subtract(i, "day").format("YYYY-MM-DD"),
@@ -20,6 +22,7 @@ const config: AppConfig = { schemaVersion: 1, general: { sampleIntervalMs: 1000,
 if (new URLSearchParams(location.search).has("overlay-order")) {
   config.overlay.items = ["net-down", "net-up", "cpu", "cpu-temp", "mem", "disk-read", "disk-write", "fan-rpm"];
 }
+let trusted = 0;
 export const pinsFixture = {
   checks: 0, permissions: 0,
   scans: 0, edits: 0, failEdit: false, failScan: false,
@@ -61,11 +64,14 @@ if (new URLSearchParams(location.search).has('cleanup-paths')) {
   scan.scannedPaths = 2;
 }
 const backgroundCleanup = new URLSearchParams(location.search).has('cleanup-background');
+let finishLarge: ((cancelled:boolean)=>void) | undefined;
 let pendingScan: ((result: ScanResult) => void) | null = null;
 let pendingClean: ((result: CleanResult) => void) | null = null;
 let hardwareSnapshot: HwSnapshot | null = null;
 let hardwareFanControl: FanControlStatus = {fuseHold:false,fuseReason:null,maxTempC:null,entries:[]};
 export const hardwareFixture = {
+  publishSystemPeriod: (sampleIntervalMs: number) =>
+    emit("stats:update", { timestampMs: Date.now(), network:{ sampleIntervalMs } }),
   async publishSnapshot(snapshot: HwSnapshot) {
     hardwareSnapshot = snapshot;
     await emit('hw:helper-status', { status: 'running', reason: null });
@@ -90,6 +96,7 @@ export const cleanupFixture = {
   revealCalls: [] as string[][],
   failNextReveal: false,
   scanCalls: 0,
+  scanRoots: [] as string[],
   cleanCalls: 0,
   async progress(scannedPaths: number) {
     await emit('cleanup:scan-progress', {stage:'scout',phase:'模拟深度扫描',scannedPaths,
@@ -129,6 +136,8 @@ mockIPC(async (cmd, payload) => {
       {name:"Left", x:-960,y:540,width:1920,height:1080,scale:100},
       {name:"Main", x:1280,y:720,width:2560,height:1440,scale:150},
     ];
+    case 'island_hook_plan': return [["Claude Code","追加到 .claude/settings.json",["StopFailure","PreCompact"]]];
+    case 'island_trust_codex': trusted = 14; return true;
     case 'island_takeover_status': {
       pinsFixture.checks++;
       const active = config.overlay.foldTray
@@ -137,7 +146,8 @@ mockIPC(async (cmd, payload) => {
         hidden: active.filter(id => id === "example.exe"),
         folded: active.filter(id => ["example.exe","music.exe"].includes(id)),
         banners: config.overlay.manageBanners ? 2 : 0,
-        hooks: config.overlay.codingHooks ? ["Claude Code"] : [],
+        hooks: config.overlay.codingHooks ? ["Codex","Claude Code","Gemini CLI","Antigravity",...(config.overlay.islandOptions?.hookCopilot === "1" ? ["VS Code Copilot"] : [])] : [],
+        codexReview: { total: 14, trusted, disabled: 0 },
         warnings: [],
       };
     }
@@ -206,12 +216,16 @@ mockIPC(async (cmd, payload) => {
       autostartFixture.writes++;
       autostartFixture.enabled = cmd === 'autostart_enable';
       return null;
+    case 'unwatch_traffic_history':
+      if (trafficFixture.channel?.id === (payload as {id:number}).id) trafficFixture.channel = null;
+      return null;
     case 'query_traffic_history': {
-      const query = (payload as {query:HistoryQuery}).query;
+      const {query, onChange} = payload as {query:HistoryQuery; onChange:Channel<HistoryChange>};
       trafficFixture.calls.push(query);
       const rows = trafficFixture.rows.filter(row => (!query.from || row.date >= query.from) && (!query.to || row.date <= query.to)).map(row => ({...row}));
       await new Promise(resolve => setTimeout(resolve, trafficFixture.delayMs));
       if (trafficFixture.fail) throw new Error('模拟流量读取失败');
+      trafficFixture.channel = onChange;
       if (query.granularity === 'day') return rows;
       const months = new Map<string, DailyTraffic>();
       rows.forEach(row => {
@@ -255,8 +269,22 @@ mockIPC(async (cmd, payload) => {
     case 'ai_delete_workspace': sessionFixture.deleteCalls++; sessions = sessions.filter(s=>s.workspaceHash!==args.workspaceHash); sessionWorkspaces=sessionWorkspaces.filter(hash=>hash!==args.workspaceHash); return null;
     case 'ai_refresh_session_cache': return null;
     case 'island_open_coding': sessionFixture.fallback++; return "tool";
+    case 'scan_large_files': {
+      await emit("island:job",{kind:"large",seq:10,id:8,count:12345,state:"active"});
+      await emit("island:job",{kind:"large",seq:7,id:4,count:1,state:"active"});
+      return new Promise(resolve => {
+        finishLarge = cancelled => resolve({totalScanned:12345,cancelled,files:[
+          {sizeBytes:123456789,path:"C:/Synthetic/Fixture/large.bin"},
+        ]});
+      });
+    }
+    case 'cancel_island_job':
+      if((payload as {id:number}).id !== 8) return false;
+      finishLarge?.(true);
+      return true;
     case 'scan_cleanup':
       cleanupFixture.scanCalls++;
+      cleanupFixture.scanRoots = args.projectRoots ?? [];
       return backgroundCleanup ? new Promise<ScanResult>(resolve => { pendingScan = resolve; }) : scan;
     case 'cancel_cleanup': cleanupFixture.finishClean(true); return true;
     case 'cancel_cleanup_scan': cleanupFixture.finishScan(true); return true;

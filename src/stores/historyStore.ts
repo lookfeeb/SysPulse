@@ -13,27 +13,70 @@ interface HistoryState {
   updatedAt: number | null;
   load: (query: HistoryQuery, silent?: boolean) => Promise<boolean>;
   refresh: () => Promise<boolean>;
+  pause: () => void;
 }
 
-let revision = 0;
+let subscription: AbortController | undefined;
+
+function replaceRow(rows: DailyTraffic[], row: DailyTraffic): DailyTraffic[] {
+  const index = rows.findIndex((item) => item.date <= row.date);
+  if (index < 0) return [...rows, row];
+  const previous = rows[index];
+  const sameDate = previous.date === row.date;
+  if (sameDate && previous.bytesRecv === row.bytesRecv && previous.bytesSent === row.bytesSent) return rows;
+  const next = rows.slice();
+  next.splice(index, sameDate ? 1 : 0, row);
+  return next;
+}
 
 export const useHistoryStore = create<HistoryState>((set, get) => ({
   query: null, pendingQuery: null, rows: [], loading: false, refreshing: false, error: null, updatedAt: null,
   load: async (query, silent = false) => {
     if (silent && (get().loading || get().refreshing)) return false;
-    const startedRevision = ++revision;
+    subscription?.abort();
+    subscription = new AbortController();
+    const { signal } = subscription;
     set({ pendingQuery: silent ? null : query, loading: !silent, refreshing: silent, error: silent ? get().error : null });
+    // Channel messages can reach the WebView before the command result.
+    // Only keep the last absolute value for each date during that interval.
+    const early = new Map<string, DailyTraffic>();
+    let ready = false;
+    let pruned = false;
     try {
-      const rows = await queryTrafficHistory(query);
-      if (startedRevision !== revision) return false;
-      set({ query, rows: [...rows].sort((a, b) => b.date.localeCompare(a.date)), updatedAt: Date.now(), error: null });
+      const snapshot = await queryTrafficHistory(query, (change) => {
+        if (signal.aborted) return;
+        if (change.event === "Pruned") {
+          if (ready) void get().refresh();
+          else pruned = true;
+        } else if (!ready) {
+          early.set(change.row.date, change.row);
+        } else {
+          const current = get().rows;
+          const rows = replaceRow(current, change.row);
+          if (rows !== current) set({ rows, updatedAt: Date.now() });
+        }
+      }, signal);
+      if (signal.aborted) return false;
+      let rows = [...snapshot].sort((a, b) => b.date.localeCompare(a.date));
+      for (const row of early.values()) rows = replaceRow(rows, row);
+      early.clear();
+      ready = true;
+      set({ query, rows, updatedAt: Date.now(), error: null });
       return true;
     } catch (e: unknown) {
-      if (startedRevision === revision) set({ error: errorMessage(e) });
+      if (!signal.aborted) set({ error: errorMessage(e) });
       return false;
     } finally {
-      if (startedRevision === revision) set({ pendingQuery: null, loading: false, refreshing: false });
+      if (!signal.aborted) {
+        set({ pendingQuery: null, loading: false, refreshing: false });
+        if (pruned && ready) void get().refresh();
+      }
     }
+  },
+  pause: () => {
+    subscription?.abort();
+    subscription = undefined;
+    set({ loading: false, refreshing: false });
   },
   refresh: () => {
     const query = get().query;

@@ -1,3 +1,4 @@
+use super::jobs;
 use crate::error::IpcError;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -131,6 +132,7 @@ pub struct LargeFile {
 #[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct LargeFileScanResult {
+    pub cancelled: bool,
     pub files: Vec<LargeFile>,
     pub total_scanned: u64,
 }
@@ -205,6 +207,7 @@ pub async fn scan_cleanup(
     args: Option<ScanCleanupArgs>,
 ) -> Result<ScanResult, IpcError> {
     let guard = Arc::new(CleanupTaskGuard::acquire(CleanupTaskKind::Scanning)?);
+    let job = jobs::Run::start(&app, "scan");
     clear_scan_cache();
     let app_guard = Arc::new(ActiveScanApp::install(app.clone()));
     let started = Instant::now();
@@ -246,6 +249,21 @@ pub async fn scan_cleanup(
     result.duration_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
     result.project_roots = exported_project_roots;
     store_scan(&result);
+    job.finish(
+        if result.cancelled {
+            "cancelled"
+        } else if !result.complete {
+            "incomplete"
+        } else if result.skipped_paths > 0 || !result.warnings.is_empty() {
+            "partial"
+        } else {
+            "done"
+        },
+        |j| {
+            j.count = result.scanned_paths;
+            j.bytes = result.total_size_bytes;
+        },
+    );
     let _ = app.emit(
         CLEANUP_SCAN_PROGRESS_EVENT,
         CleanupScanProgressEvent {
@@ -311,6 +329,7 @@ pub async fn clean_categories(app: AppHandle, args: CleanArgs) -> Result<CleanRe
     let scan = take_cached_scan(&args.scan_id).ok_or_else(|| {
         crate::error::AppError::Invalid("扫描结果已失效，请重新扫描后再清理".into())
     })?;
+    let job = jobs::Run::start(&app, "clean");
     let worker_guard = guard.clone();
     let result = tokio::task::spawn_blocking(move || {
         let _lease = worker_guard;
@@ -318,6 +337,18 @@ pub async fn clean_categories(app: AppHandle, args: CleanArgs) -> Result<CleanRe
     })
     .await
     .map_err(|e| crate::error::AppError::Other(format!("cleanup clean join: {e}")))?;
+    job.finish(
+        if result.cancelled {
+            "cancelled"
+        } else if !result.errors.is_empty() || result.skipped_files > 0 {
+            "partial"
+        } else {
+            "done"
+        },
+        |j| {
+            j.bytes = result.freed_bytes;
+        },
+    );
     Ok(result)
 }
 
@@ -358,12 +389,42 @@ fn validate_risk_confirmation(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn scan_large_files(args: LargeFileScanArgs) -> Result<LargeFileScanResult, IpcError> {
+pub async fn scan_large_files(
+    app: AppHandle,
+    args: LargeFileScanArgs,
+) -> Result<LargeFileScanResult, IpcError> {
     let _guard = CleanupTaskGuard::acquire(CleanupTaskKind::LargeScanning)?;
-    let result = tokio::task::spawn_blocking(move || do_scan_large_files(&args))
+    if !std::fs::symlink_metadata(&args.root)
+        .is_ok_and(|m| m.is_dir() && !metadata_is_reparse_point(&m))
+        || std::fs::read_dir(&args.root).is_err()
+    {
+        return Err(crate::error::AppError::Invalid("请选择有效目录".into()).into());
+    }
+    let job = jobs::Run::start(&app, "large");
+    let result = tokio::task::spawn_blocking(move || do_scan_large_files(&app, &args))
         .await
         .map_err(|e| crate::error::AppError::Other(format!("large-file scan join: {e}")))?;
+    job.finish(
+        if result.cancelled {
+            "cancelled"
+        } else {
+            "done"
+        },
+        |j| {
+            j.count = result.total_scanned;
+            j.total = result.files.len() as u64;
+        },
+    );
     Ok(result)
+}
+
+pub(super) fn cancel_job(kind: &str) -> bool {
+    CleanupTaskGuard::cancel(match kind {
+        "scan" => CleanupTaskKind::Scanning,
+        "clean" => CleanupTaskKind::Cleaning,
+        "large" => CleanupTaskKind::LargeScanning,
+        _ => return false,
+    })
 }
 
 #[cfg(test)]

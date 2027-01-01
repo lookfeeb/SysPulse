@@ -43,51 +43,59 @@ export function smoothSpectrum(previous: readonly number[], bands: readonly numb
 
 export function installSpectrum(root: HTMLElement) {
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
-  let enabled = false;
+  let enabled = false, player = false;
   let current: HTMLElement[] = [];
+  let source: string | null = null;
   let generation = 0;
   let timer = 0;
   let levels: number[] = [];
+  function clear(wave: HTMLElement) {
+    wave.classList.remove("live", "unavailable");
+    wave.removeAttribute("data-sampling");
+    wave.removeAttribute("title");
+    wave.querySelectorAll("i").forEach(bar => bar.style.removeProperty("transform"));
+  }
   async function poll(token: number) {
-    const bands = await invoke<number[] | null>("island_spectrum").catch(() => null);
+    const bands = await invoke<number[] | null>("island_spectrum", {source}).catch(() => []);
     if (token !== generation) return;
     levels = smoothSpectrum(levels, bands ?? []);
     for (const wave of current) {
       wave.classList.toggle("live", !!bands?.length);
+      wave.classList.toggle("unavailable", bands?.length === 0);
+      if (bands?.length === 0) wave.title = player ? "当前播放器无法单独采集频谱" : "系统混音不可用";
+      else wave.removeAttribute("title");
       const bars = wave.querySelectorAll("i");
       bars.forEach((bar, i) => {
         const value = levels[Math.round(i * (levels.length - 1) / Math.max(1, bars.length - 1))];
         bar.style.transform = value == null ? "" : "scaleY(" + Math.max(.12, value / 100) + ")";
       });
     }
-    timer = window.setTimeout(() => void poll(token), bands ? 75 : 300);
+    timer = window.setTimeout(() => void poll(token), bands?.length ? 75 : bands ? 1500 : 240);
   }
   function sync() {
-    const next = enabled && !document.hidden && !reduced.matches && !root.classList.contains("retracted")
+    const candidates = enabled && !document.hidden && !reduced.matches && !root.classList.contains("retracted")
       ? Array.from(root.querySelectorAll<HTMLElement>(
         ':is(.hover-player,.tool-body) [data-playing=true]:not([hidden]) .player-spectrum,' +
         ':is([data-activity=music],[data-activity=dual]) .activity-wave')) : [];
-    if (current.length === next.length && current.every((wave,i) => wave === next[i])) return;
-    for (const wave of current) {
-      if (next.includes(wave)) continue;
-      wave.classList.remove("live");
-      wave.querySelectorAll("i").forEach(bar => bar.style.removeProperty("transform"));
-    }
-    const wasPolling = current.length > 0;
+    const active = candidates.find(wave => wave.matches(".player-spectrum")) ?? candidates[0];
+    const id = player && active ? active.dataset.source ?? "" : null;
+    const next = candidates.filter(wave => id === null || wave.dataset.source === id);
+    if (source === id && current.length === next.length && current.every((wave,i) => wave === next[i])) return;
+    window.clearTimeout(timer);
+    generation++;
+    if (!next.length || source !== id) levels = [];
+    for (const wave of current) if (!next.includes(wave) || source !== id) clear(wave);
     current = next;
-    // The hover player and strip share one spectrum request per frame.
-    if (!next.length) {
-      window.clearTimeout(timer);
-      levels = [];
-      generation++;
-    } else if (!wasPolling) void poll(++generation);
+    source = id;
+    for (const wave of current) wave.toggleAttribute("data-sampling", true);
+    if (next.length) void poll(generation);
   }
   const observer = new MutationObserver(() => { if (enabled) sync(); });
   observer.observe(root, { subtree: true, childList: true, attributes: true,
-    attributeFilter: ["data-playing", "data-activity", "hidden"] });
+    attributeFilter: ["data-playing", "data-activity", "data-source", "hidden"] });
   new MutationObserver(sync).observe(root, {attributes:true,attributeFilter:["class"]});
   observer.observe(document.body, { attributes: true, attributeFilter: ["class"] });
   reduced.addEventListener("change", sync);
   document.addEventListener("visibilitychange", sync);
-  return (on: boolean) => { enabled = on; sync(); };
+  return (on: boolean, isolated: boolean) => { enabled = on; player = isolated; sync(); };
 }

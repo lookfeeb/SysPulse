@@ -1,5 +1,4 @@
-//! Optional native completion callbacks. The child process never starts Tauri
-//! or forwards prompts, command arguments or stdin to the desktop app.
+//! Reversible per-client hook configuration. Restore old journals before migration.
 use super::TakeoverStatus;
 use crate::ai::backend::utils::fs::atomic_write;
 use serde::{Deserialize, Serialize};
@@ -8,81 +7,131 @@ use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
 };
-use windows::{
-    core::HSTRING,
-    Win32::{
-        Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0},
-        System::Threading::{
-            CreateEventW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE,
-        },
-    },
-};
 
-const SOURCES: [(&str, &str); 3] = [
-    ("Codex", "notify"),
-    ("Claude Code", "Stop"),
-    ("Gemini CLI", "AfterAgent"),
-];
-const FLAG: &str = "--island-complete";
-
-fn event_name(index: usize) -> HSTRING {
-    HSTRING::from(format!(r"Local\SysPulse.IslandComplete.{index}"))
-}
-pub(crate) fn handle_signal() -> bool {
+mod pipe;
+mod review;
+pub(super) use pipe::receive;
+pub(super) use review::{codex_review, confirm};
+pub fn handle_signal() -> bool {
     let mut args = std::env::args_os().skip(1);
-    if args.next().as_deref() != Some(std::ffi::OsStr::new(FLAG)) {
+    let flag = args.next();
+    if flag.as_deref() == Some(std::ffi::OsStr::new("--island-uninstall"))
+        && args.len() == 0
+        && std::env::current_exe().is_ok_and(|p| callback_path(&p) == p)
+    {
+        super::takeover::uninstall_hooks();
+        return true;
+    }
+    let legacy = flag.as_deref() == Some(std::ffi::OsStr::new(FLAG));
+    if !legacy && flag.as_deref() != Some(std::ffi::OsStr::new(EVENT_FLAG)) {
         return false;
     }
-    if let Some(index) = args
-        .next()
-        .and_then(|s| s.to_str()?.parse::<usize>().ok())
-        .filter(|i| *i < SOURCES.len())
-    {
-        if index != 0 || args.next().as_deref() == Some(std::ffi::OsStr::new("--stop")) {
-            // Stop and AfterAgent hooks write a JSON request to the pipe. Drain it
-            // without storing its contents or waiting on an interactive console.
-            use std::io::{self, IsTerminal, Write};
-            let mut input = io::stdin().lock();
-            if !input.is_terminal() {
-                let _ = io::copy(&mut input, &mut io::sink());
-            }
-            let _ = writeln!(io::stdout().lock(), "{{}}");
-        }
-        send(&event_name(index));
+    let index = args.next().and_then(|a| a.to_str()?.parse::<usize>().ok());
+    if legacy && index == Some(0) && args.next().is_none() {
+        return true;
     }
+    use std::io::{self, IsTerminal, Read, Write};
+    let mut input = io::stdin().lock();
+    if !input.is_terminal() {
+        let mut bytes = Vec::new();
+        let _ = input
+            .by_ref()
+            .take(4 * 1024 * 1024 + 1)
+            .read_to_end(&mut bytes);
+        let _ = io::copy(&mut input, &mut io::sink());
+        if !legacy && bytes.len() <= 4 * 1024 * 1024 {
+            if let Some(event) = index.and_then(|i| super::coding::parse(i, &bytes)) {
+                pipe::send(&event);
+            }
+        }
+    }
+    let _ = writeln!(io::stdout().lock(), "{{}}");
     true
 }
 
-fn send(name: &HSTRING) {
-    unsafe {
-        if let Ok(signal) = OpenEventW(EVENT_MODIFY_STATE, false, name) {
-            let _ = SetEvent(signal);
-            let _ = CloseHandle(signal);
-        }
-    }
-}
+const SOURCES: [(&str, &str); 5] = [
+    ("Codex", "notify"),
+    ("Claude Code", "Stop"),
+    ("Gemini CLI", "AfterAgent"),
+    ("Antigravity", "Stop"),
+    ("VS Code Copilot", "Stop"),
+];
+const FLAG: &str = "--island-complete";
+const EVENT_FLAG: &str = "--island-event";
+pub(super) const EVENTS: [&[&str]; 5] = [
+    &[
+        "SessionStart",
+        "SessionEnd",
+        "UserPromptSubmit",
+        "PreModelRequest",
+        "PostModelRequest",
+        "PreToolUse",
+        "PostToolUse",
+        "PermissionRequest",
+        "PreCompact",
+        "PostCompact",
+        "SubagentStart",
+        "SubagentStop",
+        "Stop",
+        "Interrupt",
+    ],
+    &[
+        "SessionStart",
+        "SessionEnd",
+        "UserPromptSubmit",
+        "PreToolUse",
+        "PostToolUse",
+        "PostToolUseFailure",
+        "PermissionRequest",
+        "PermissionDenied",
+        "PreCompact",
+        "PostCompact",
+        "SubagentStart",
+        "SubagentStop",
+        "Stop",
+        "StopFailure",
+        "Interrupt",
+    ],
+    &[
+        "SessionStart",
+        "SessionEnd",
+        "BeforeAgent",
+        "BeforeModel",
+        "BeforeTool",
+        "AfterTool",
+        "Notification",
+        "PreCompress",
+        "AfterAgent",
+    ],
+    &[
+        "SessionStart",
+        "PreInvocation",
+        "PostInvocation",
+        "PreToolUse",
+        "PostToolUse",
+        "Stop",
+    ],
+    &[
+        "SessionStart",
+        "SessionEnd",
+        "UserPromptSubmit",
+        "PreToolUse",
+        "PostToolUse",
+        "PostToolUseFailure",
+        "PreCompact",
+        "Stop",
+    ],
+];
 
-pub(super) struct Signal(usize, HANDLE);
-impl Signal {
-    pub(super) fn listen() -> Vec<Self> {
-        (0..SOURCES.len())
-            .filter_map(|i| unsafe {
-                CreateEventW(None, false, false, &event_name(i))
-                    .ok()
-                    .map(|h| Self(i, h))
-            })
-            .collect()
-    }
-    pub(super) fn take(&self) -> Option<&'static str> {
-        (unsafe { WaitForSingleObject(self.1, 0) } == WAIT_OBJECT_0).then_some(SOURCES[self.0].0)
-    }
-}
-impl Drop for Signal {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = CloseHandle(self.1);
-        }
-    }
+pub(super) fn selected(cfg: &crate::config::OverlayConfig, index: usize) -> bool {
+    let key = [
+        "hookCodex",
+        "hookClaude",
+        "hookGemini",
+        "hookAgy",
+        "hookCopilot",
+    ][index];
+    cfg.island_options.get(key).map_or(index != 4, |v| v == "1")
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
@@ -90,12 +139,24 @@ pub(super) struct Installed {
     #[serde(default)]
     applied: bool,
     #[serde(default)]
+    events: bool,
+    #[serde(default)]
+    existing: Vec<String>,
+    #[serde(default)]
+    preserved: Vec<String>,
+    #[serde(default)]
     codex_stop: bool,
     exe: String,
     absent: bool,
     new_hooks: bool,
     new_event: bool,
     home: PathBuf,
+}
+
+impl Installed {
+    pub(super) fn belongs_to(&self, exe: &Path) -> bool {
+        Path::new(&self.exe) == exe
+    }
 }
 
 pub(super) struct Edit {
@@ -112,6 +173,9 @@ fn transform(
     record: &Installed,
     remove: bool,
 ) -> Result<Option<String>, ()> {
+    if record.events {
+        return event_config(index, source, record, remove);
+    }
     let event = if record.codex_stop {
         "Stop"
     } else {
@@ -201,6 +265,145 @@ fn transform(
     ))
 }
 
+// A quoted executable at the start of a PowerShell command is a string
+// expression. Use a literal path where possible. For Program Files, use the
+// absolute Windows command processor with AutoRun disabled in either shell.
+fn codex_command(exe: &str) -> Result<String, ()> {
+    let safe = |c: char| c.is_alphanumeric() || r":\/._-~".contains(c);
+    let bare = |s: &str| s.chars().all(safe);
+    let path = exe.replace('/', "\\");
+    let invocation = if bare(&path) {
+        path
+    } else {
+        if !path.chars().all(|c| safe(c) || " ()".contains(c)) {
+            return Err(());
+        }
+        let cmd =
+            PathBuf::from(std::env::var_os("SystemRoot").ok_or(())?).join(r"System32\cmd.exe");
+        let cmd = cmd
+            .to_str()
+            .filter(|s| bare(s) && cmd.is_absolute())
+            .ok_or(())?;
+        format!(r#"{cmd} /d /c call "{path}""#)
+    };
+    Ok(format!("{invocation} {EVENT_FLAG} 0"))
+}
+
+fn codex_group(command: &str) -> Value {
+    json!({"hooks":[{"type":"command","command":command,"timeout":2}]})
+}
+
+fn event_config(
+    index: usize,
+    source: &str,
+    record: &Installed,
+    remove: bool,
+) -> Result<Option<String>, ()> {
+    let mut doc: Value = serde_json::from_str(source).map_err(|_| ())?;
+    if !remove && (doc["disableAllHooks"] == true || doc["tools"]["enableHooks"] == false) {
+        return Err(());
+    }
+    let exe = record.exe.replace('\\', "/");
+    if exe.contains(['"', '%', '$', '!', '\n', '\r', '\x60']) {
+        return Err(());
+    }
+    let previous =
+        (index == 0 && record.applied).then(|| codex_group(&format!(r#""{exe}" {EVENT_FLAG} 0"#)));
+    let command = if index == 0 {
+        codex_command(&record.exe)?
+    } else {
+        format!("\"{exe}\" {EVENT_FLAG} {index}")
+    };
+    let timeout = if index == 2 { 2000 } else { 2 };
+    let handler = if index == 4 {
+        json!({"type":"command","exec":record.exe,"args":[EVENT_FLAG,"4"],"timeoutSec":2})
+    } else if index == 1 {
+        // Claude's direct exec form works with both PowerShell and Git Bash.
+        json!({"type":"command","command":record.exe,"args":[EVENT_FLAG,index.to_string()],"timeout":timeout})
+    } else {
+        json!({"type":"command","command":command,"timeout":timeout})
+    };
+    if !remove && index == 3 && doc["sysora-island"]["enabled"] == false {
+        return Err(());
+    }
+    let key = if index == 3 { "sysora-island" } else { "hooks" };
+    let obj = doc.as_object_mut().ok_or(())?;
+    if index == 4 && record.absent && !remove {
+        obj.entry("version").or_insert(json!(1));
+    }
+    if remove && !obj.contains_key(key) {
+        return Ok(None);
+    }
+    let hooks = obj
+        .entry(key)
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or(())?;
+    let mut changed = false;
+    for &name in EVENTS[index] {
+        // AGY groups only tool events by matcher. The other four take handlers directly.
+        let group = match index {
+            3 if matches!(name, "PreToolUse" | "PostToolUse") => {
+                json!({"matcher":".*","hooks":[&handler]})
+            }
+            3 | 4 => handler.clone(),
+            _ => json!({"hooks":[&handler]}),
+        };
+        if remove && (!hooks.contains_key(name) || record.preserved.iter().any(|n| n == name)) {
+            continue;
+        }
+        let groups = hooks
+            .entry(name)
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .ok_or(())?;
+        // Migrate only our exact previous command in its original slot. Codex
+        // retains disabled states and requires review of the new command.
+        if let Some(old) = &previous {
+            if let Some(pos) = groups.iter().position(|g| g == old) {
+                if record.preserved.iter().any(|s| s == name) || groups.contains(&group) {
+                    return Err(());
+                }
+                groups[pos] = group.clone();
+                changed = true;
+            }
+        }
+        if let Some(pos) = groups.iter().position(|g| *g == group) {
+            if remove {
+                groups.remove(pos);
+                if groups.is_empty() && !record.existing.iter().any(|n| n == name) {
+                    hooks.remove(name);
+                }
+                changed = true;
+            }
+        } else if !remove {
+            // Do not reinstall a callback removed by the user.
+            if record.applied {
+                return Err(());
+            }
+            groups.push(group.clone());
+            changed = true;
+        }
+    }
+    if remove && hooks.is_empty() && record.new_hooks {
+        obj.remove(key);
+    }
+    if !changed {
+        return Ok(None);
+    }
+    if remove
+        && index == 4
+        && record.absent
+        && obj.len() == 1
+        && obj.get("version") == Some(&json!(1))
+    {
+        obj.remove("version");
+    }
+    Ok(Some(
+        serde_json::to_string_pretty(&doc).map_err(|_| ())? + "\n",
+    ))
+}
+
 fn contents(path: &Path) -> Result<Option<String>, ()> {
     match std::fs::symlink_metadata(path) {
         Ok(m) if m.is_file() && m.len() <= 2 * 1024 * 1024 => {
@@ -219,7 +422,7 @@ fn prepare_one(
     saved: &mut BTreeMap<String, Installed>,
     status: &mut TakeoverStatus,
 ) -> Result<Option<Edit>, ()> {
-    let (name, event) = SOURCES[index];
+    let name = SOURCES[index].0;
     if !enable && !saved.contains_key(name) {
         return Ok(None);
     }
@@ -227,47 +430,62 @@ fn prepare_one(
         return Err(());
     }
     let prior = saved.get(name);
-    if !base.is_dir() && prior.is_none() {
+    if !base.is_dir() && prior.is_none() && index != 4 {
         return Ok(None);
     }
-    let mut path = base.join(if index == 0 {
-        "config.toml"
-    } else {
-        "settings.json"
+    let modern = prior.map_or(true, |r| r.events);
+    let codex_stop = prior.is_some_and(|r| r.codex_stop);
+    let path = base.join(match index {
+        0 if modern || codex_stop => "hooks.json",
+        0 => "config.toml",
+        3 => "config/hooks.json",
+        4 => "hooks/sysora-island.json",
+        _ => "settings.json",
     });
-    // Codex's notify is a single command. If occupied, add a separate Stop
-    // group instead. Always undo using the same file, even if notify changed.
-    let codex_stop = if let Some(old) = prior {
-        old.codex_stop
-    } else if index == 0 {
-        let text = contents(&path)?.unwrap_or_default();
-        let doc = text.parse::<toml_edit::DocumentMut>().map_err(|_| ())?;
-        doc.contains_key("notify")
-    } else {
-        false
-    };
-    if codex_stop {
-        path = base.join("hooks.json");
+    if index == 3
+        && prior.is_none()
+        && !["antigravity", "antigravity-cli", "antigravity-ide"]
+            .iter()
+            .any(|d| base.join(d).is_dir())
+    {
+        return Ok(None);
     }
-    let event = if codex_stop { "Stop" } else { event };
+    if index == 2
+        && prior.is_none()
+        && !base.join("settings.json").exists()
+        && !base.join("tmp").is_dir()
+    {
+        return Ok(None);
+    }
+    let key = if index == 3 { "sysora-island" } else { "hooks" };
     let before = contents(&path)?;
     let source = before
         .as_deref()
-        .unwrap_or(if index == 0 && !codex_stop { "" } else { "{}" });
+        .unwrap_or(if index == 0 && !codex_stop && !modern {
+            ""
+        } else {
+            "{}"
+        });
     let json = serde_json::from_str::<Value>(source).unwrap_or(Value::Null);
-    let record = prior.cloned().unwrap_or(Installed {
+    let mut record = prior.cloned().unwrap_or(Installed {
+        preserved: vec![],
         applied: false,
+        events: true,
+        existing: json[key]
+            .as_object()
+            .map(|o| o.keys().cloned().collect())
+            .unwrap_or_default(),
         codex_stop,
         exe: exe.to_str().ok_or(())?.into(),
         home: base.to_owned(),
         absent: before.is_none(),
-        new_hooks: json.get("hooks").is_none(),
-        new_event: json["hooks"].get(event).is_none(),
+        new_hooks: json.get(key).is_none(),
+        new_event: false,
     });
     if base != record.home {
         return Err(());
     }
-    let remove = !enable || Path::new(&record.exe) != exe;
+    let remove = !enable || !modern || Path::new(&record.exe) != exe;
     let change = transform(index, source, &record, remove)?;
     if change.is_none() {
         if remove {
@@ -280,10 +498,6 @@ fn prepare_one(
         }
         return Ok(None);
     }
-    // Respect removal of a previously installed callback by the user.
-    if record.applied && !remove {
-        return Err(());
-    }
     let mut after = change;
     if remove
         && record.absent
@@ -294,6 +508,15 @@ fn prepare_one(
         after = None;
     }
     if !remove {
+        if prior.is_none() {
+            let installed: Value =
+                serde_json::from_str(after.as_deref().ok_or(())?).map_err(|_| ())?;
+            record.preserved = EVENTS[index]
+                .iter()
+                .filter(|&&event| json[key][event] == installed[key][event])
+                .map(|&event| event.to_owned())
+                .collect();
+        }
         saved.insert(name.into(), record);
     }
     Ok(Some(Edit {
@@ -305,20 +528,77 @@ fn prepare_one(
     }))
 }
 
+fn callback_path(exe: &Path) -> PathBuf {
+    // Never alternate between the GUI and the helper during rebuilds.
+    exe.with_file_name("SysoraEvent.exe")
+}
+
+// Dry run the same checks as install. Never return existing hooks or file contents.
+pub(super) fn preview() -> Vec<(String, String, Vec<String>)> {
+    let Some(home) = dirs::home_dir() else {
+        return vec![];
+    };
+    let Ok(exe) = std::env::current_exe() else {
+        return vec![];
+    };
+    let exe = callback_path(&exe);
+    super::coding::client_dirs(&home)
+        .into_iter()
+        .enumerate()
+        .map(|(i, base)| {
+            let mut status = TakeoverStatus::default();
+            let label = if !exe.is_file() {
+                "缺少 SysoraEvent.exe".into()
+            } else {
+                match prepare_one(i, &base, &exe, true, &mut BTreeMap::new(), &mut status) {
+                    Ok(Some(edit)) => format!(
+                        "{} {}",
+                        if edit.before.is_some() {
+                            "追加到"
+                        } else {
+                            "新建"
+                        },
+                        edit.path.display()
+                    ),
+                    Ok(None) if !status.hooks.is_empty() => "已存在".into(),
+                    Ok(None) => "未检测到客户端配置，跳过".into(),
+                    Err(_) => "配置不可用或已禁用，跳过".into(),
+                }
+            };
+            (
+                SOURCES[i].0.to_owned(),
+                label,
+                EVENTS[i].iter().map(|n| n.to_string()).collect(),
+            )
+        })
+        .collect()
+}
+
 pub(super) fn prepare(
     home: &Path,
     exe: &Path,
-    enable: bool,
+    enabled: [bool; 5],
     saved: &mut BTreeMap<String, Installed>,
     status: &mut TakeoverStatus,
 ) -> Vec<Edit> {
-    if !enable && saved.is_empty() {
+    if !enabled.contains(&true) && saved.is_empty() {
         return vec![];
+    }
+    let helper = callback_path(exe);
+    let exe = helper.as_path();
+    let missing = !exe.is_file();
+    if enabled.contains(&true) && missing {
+        status
+            .warnings
+            .push("找不到 SysoraEvent.exe，编程回调已暂停".into());
     }
     let dirs = super::coding::client_dirs(home);
     let mut edits = vec![];
     for (i, base) in dirs.iter().enumerate() {
-        match prepare_one(i, base, exe, enable, saved, status) {
+        if enabled[i] && missing {
+            continue;
+        }
+        match prepare_one(i, base, exe, enabled[i], saved, status) {
             Ok(Some(edit)) => edits.push(edit),
             Ok(None) => {}
             Err(_) => status
@@ -338,7 +618,12 @@ pub(super) fn apply(
         let unchanged = contents(&edit.path).is_ok_and(|actual| actual == edit.before);
         let ok = unchanged
             && match edit.after {
-                Some(s) => atomic_write(&edit.path, &s, "完成回调").is_ok(),
+                Some(s) => {
+                    edit.path
+                        .parent()
+                        .is_some_and(|dir| std::fs::create_dir_all(dir).is_ok())
+                        && atomic_write(&edit.path, &s, "编程事件回调").is_ok()
+                }
                 None => std::fs::remove_file(&edit.path).is_ok(),
             };
         if ok {
@@ -361,21 +646,12 @@ pub(super) fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn completion_signal_resets_after_delivery() {
-        let name = HSTRING::from(format!(r"Local\Sysora.Test.{}", uuid::Uuid::new_v4()));
-        let s = Signal(1, unsafe {
-            CreateEventW(None, false, false, &name).unwrap()
-        });
-        assert_eq!(s.take(), None);
-        send(&name);
-        assert_eq!(s.take(), Some("Claude Code"));
-        assert_eq!(s.take(), None);
-    }
-
     fn record() -> Installed {
         Installed {
             applied: true,
+            events: false,
+            existing: vec![],
+            preserved: vec![],
             codex_stop: false,
             exe: r"C:\Program Files\Sysora\sysora.exe".into(),
             home: PathBuf::new(),
@@ -440,7 +716,7 @@ mod tests {
                 assert!(groups[1]["hooks"][0]["command"]
                     .as_str()
                     .unwrap()
-                    .contains("--island-complete 0 --stop"));
+                    .contains("--island-event 0"));
             } else {
                 assert_eq!(doc, other);
             }
@@ -467,6 +743,12 @@ mod tests {
         for index in 0..SOURCES.len() {
             let base = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
             std::fs::create_dir(&base).unwrap();
+            if index == 3 {
+                std::fs::create_dir(base.join("antigravity-cli")).unwrap();
+            }
+            if index == 2 {
+                std::fs::create_dir(base.join("tmp")).unwrap();
+            }
             let exe = base.join("test app.exe");
             let mut saved = BTreeMap::new();
             let mut status = TakeoverStatus::default();
@@ -475,7 +757,7 @@ mod tests {
                 .unwrap();
             let path = edit.path.clone();
             apply(vec![edit], &mut saved, &mut status);
-            assert!(contents(&path).unwrap().unwrap().contains(FLAG));
+            assert!(contents(&path).unwrap().unwrap().contains(EVENT_FLAG));
             assert!(
                 prepare_one(index, &base, &exe, true, &mut saved, &mut status)
                     .unwrap()
@@ -487,7 +769,80 @@ mod tests {
             apply(vec![edit], &mut saved, &mut status);
             assert!(saved.is_empty() && !path.exists());
             assert!(status.warnings.is_empty());
-            std::fs::remove_dir(base).unwrap();
+            std::fs::remove_dir_all(base).unwrap();
+        }
+    }
+
+    #[test]
+    fn codex_windows_command_upgrades_in_place_without_reinstalling_deleted_hooks() {
+        let mut r = record();
+        r.events = true;
+        r.exe = r"Z:\build\SysoraEvent.exe".into();
+        let new = codex_command(&r.exe).unwrap();
+        assert_eq!(new, r"Z:\build\SysoraEvent.exe --island-event 0");
+        assert!(codex_command(r"C:\Users\ADMINI~1\AppData\SysoraEvent.exe").is_ok());
+        let spaced = codex_command(r"C:\Program Files (x86)\Sysora\SysoraEvent.exe").unwrap();
+        assert!(spaced.ends_with(
+            r#"cmd.exe /d /c call "C:\Program Files (x86)\Sysora\SysoraEvent.exe" --island-event 0"#
+        ));
+        assert!(codex_command(r"C:\a&b\SysoraEvent.exe").is_err());
+        let old = codex_group(r#""Z:/build/SysoraEvent.exe" --island-event 0"#);
+        let other = codex_group("other");
+        let mut doc = json!({"hooks":{}});
+        for &name in EVENTS[0] {
+            doc["hooks"][name] = json!([other, old]);
+        }
+        let changed = event_config(0, &doc.to_string(), &r, false)
+            .unwrap()
+            .unwrap();
+        let after: Value = serde_json::from_str(&changed).unwrap();
+        assert!(event_config(0, &changed, &r, false).unwrap().is_none());
+        for &name in EVENTS[0] {
+            assert_eq!(after["hooks"][name], json!([other, codex_group(&new)]));
+        }
+        for source in [changed, doc.to_string()] {
+            let removed = event_config(0, &source, &r, true).unwrap().unwrap();
+            let restored: Value = serde_json::from_str(&removed).unwrap();
+            assert_eq!(restored["hooks"]["Stop"], json!([other]));
+        }
+        doc["hooks"]["Stop"] = json!([other]);
+        assert!(event_config(0, &doc.to_string(), &r, false).is_err());
+    }
+
+    #[test]
+    fn official_formats_preserve_user_entries_and_later_edits() {
+        for index in 0..4 {
+            let mut r = record();
+            r.events = true;
+            r.applied = false;
+            r.new_hooks = false;
+            let event = if index == 2 {
+                "BeforeTool"
+            } else {
+                "PreToolUse"
+            };
+            r.existing = vec![event.into()];
+            let key = if index == 3 { "sysora-island" } else { "hooks" };
+            let mut original = json!({(key):{(event):[{"matcher":"read","hooks":[{"type":"command","command":"other"}]}]}});
+            let changed = transform(index, &original.to_string(), &r, false)
+                .unwrap()
+                .unwrap();
+            let mut installed: Value = serde_json::from_str(&changed).unwrap();
+            assert!(installed[key][event][1]["hooks"][0]["command"].is_string());
+            let first = &installed[key]["SessionStart"][0];
+            if index == 3 {
+                assert!(first["command"].is_string());
+                assert_eq!(installed[key]["PreToolUse"][1]["matcher"], ".*");
+            } else {
+                assert!(first["hooks"][0]["command"].is_string());
+            }
+            installed["custom"] = json!(42);
+            original["custom"] = json!(42);
+            let restored = transform(index, &installed.to_string(), &r, true)
+                .unwrap()
+                .unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&restored).unwrap(), original);
+            assert!(transform(index, r#"{"disableAllHooks":true}"#, &r, false).is_err());
         }
     }
 }

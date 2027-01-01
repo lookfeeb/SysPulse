@@ -138,3 +138,48 @@ fn unavailable_guardian_rolls_back_instead_of_leaving_icons_hidden() {
     assert!(!app.protection.ready());
     assert_eq!(read(&tray, PROMOTED).unwrap(), Some(1));
 }
+
+#[test]
+fn shutdown_keeps_registration_until_explicit_opt_out() {
+    // Exercise an isolated .gemini directory (no environment overrides).
+    let s = Sandbox::new();
+    let home = &s.store.home;
+    let gemini = home.join(".gemini");
+    fs::create_dir(&gemini).unwrap();
+    let path = gemini.join("settings.json");
+    fs::write(&path, r#"{"userSetting":true}"#).unwrap();
+    fs::write(home.join("SysoraEvent.exe"), []).unwrap();
+    let mut cfg = OverlayConfig {
+        desktop: true,
+        coding_hooks: true,
+        coding_notifications: true,
+        ..Default::default()
+    };
+    for key in ["hookCodex", "hookClaude", "hookAgy"] {
+        cfg.island_options.insert(key.into(), "0".into());
+    }
+    let make = || {
+        Runtime::new(Store {
+            file: s.store.file.clone(),
+            home: home.clone(),
+            exe: s.store.exe.clone(),
+        })
+    };
+    let mut app = make();
+    assert_eq!(app.run(&s.root, &cfg, true).hooks, ["Gemini CLI"]);
+    let before = fs::read_to_string(&path).unwrap();
+    let stamp = fs::metadata(&path).unwrap().modified().unwrap();
+    app.stop(&s.root);
+    drop(app);
+    assert!(before.contains("SysoraEvent.exe"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    let mut next = make();
+    assert_eq!(next.run(&s.root, &cfg, true).hooks, ["Gemini CLI"]);
+    assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), stamp);
+    cfg.island_options.insert("hookGemini".into(), "0".into());
+    assert!(next.run(&s.root, &cfg, true).hooks.is_empty());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&fs::read(path).unwrap()).unwrap(),
+        serde_json::json!({"userSetting":true})
+    );
+}

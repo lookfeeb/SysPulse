@@ -1,4 +1,4 @@
-//! Bounded SPW1/SPW2 decoding; mirrors SnapshotBinary.cs. No JSON intermediate tree.
+//! Bounded SPW1/SPW2/SPW3 decoding; mirrors SnapshotBinary.cs. No JSON intermediate tree.
 use super::snapshot::*;
 use std::io::{Cursor, Read};
 type Result<T> = std::result::Result<T, String>;
@@ -81,7 +81,7 @@ pub fn decode(data: &[u8]) -> Result<HwSnapshot> {
     }
     let mut d = Decoder(Cursor::new(data));
     let version = d.bytes::<4>()?;
-    if version != *b"SPW1" && version != *b"SPW2" {
+    if version != *b"SPW1" && version != *b"SPW2" && version != *b"SPW3" {
         return Err("Unsupported hardware ABI version".into());
     }
     let timestamp_ms = i64::from_le_bytes(d.bytes()?);
@@ -165,7 +165,7 @@ pub fn decode(data: &[u8]) -> Result<HwSnapshot> {
                     status: d.text()?,
                     device: d.optional(Decoder::text)?,
                     source: d.text()?,
-                    usb: if version == *b"SPW2" {
+                    usb: if version != *b"SPW1" {
                         d.optional(|d| {
                             let logical_port_count = d.u32()?;
                             if !(1..=256).contains(&logical_port_count) {
@@ -196,6 +196,27 @@ pub fn decode(data: &[u8]) -> Result<HwSnapshot> {
             controllable: d.flag()?,
         })
     })?;
+    let (storage_interval_ms, health) = if version == *b"SPW3" {
+        let interval = d.u32()?;
+        if !matches!(interval, 3000 | 15000) {
+            return Err("Invalid storage interval".into());
+        }
+        (
+            interval,
+            Some(SamplingHealth {
+                sensor_ms: d.f64()?,
+                storage_ms: d.f64()?,
+                ports_ms: d.f64()?,
+                anomalies: d.u32()?,
+                cpu_ticks: d.u64()?,
+                working_set: d.u64()?,
+                frame_bytes: data.len() as u32,
+                ..Default::default()
+            }),
+        )
+    } else {
+        (3000, None)
+    };
     if d.0.position() as usize != data.len() {
         return Err("Unexpected trailing hardware data".into());
     }
@@ -204,6 +225,8 @@ pub fn decode(data: &[u8]) -> Result<HwSnapshot> {
         timestamp_ms,
         sample_age_ms,
         storage_age_ms,
+        storage_interval_ms,
+        health,
         cpu,
         gpus,
         memory,
@@ -262,6 +285,10 @@ mod tests {
         if let Ok(file) = std::env::var("HW_ABI_FIXTURE") {
             let frame = std::fs::read(file).unwrap();
             let value = decode(&frame).unwrap();
+            if frame.starts_with(b"SPW3") {
+                assert_eq!(value.storage_interval_ms, 15000);
+                assert_eq!(value.health.as_ref().unwrap().anomalies, 1);
+            }
             assert_eq!(value.timestamp_ms, 123);
             assert_eq!(value.cpu.as_ref().unwrap().package_temp_c, Some(0.0));
             assert_eq!(value.memory.as_ref().unwrap().total_bytes, 1099511627776);

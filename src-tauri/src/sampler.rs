@@ -1,4 +1,5 @@
 use crate::config::ConfigManager;
+use crate::hw::policy;
 use crate::monitor::{MonitorRegistry, Snapshot};
 use crate::storage::{TrafficDelta, WriterHandle};
 use chrono::NaiveDate;
@@ -13,6 +14,21 @@ fn sampling_interval(milliseconds: u64) -> Interval {
     let mut tick = interval_at(tokio::time::Instant::now() + period, period);
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     tick
+}
+
+// Move a deadline forward on demand, never postpone a scheduled tick.
+// Leave enough time between counter reads to compute a valid network rate.
+fn expedite(
+    tick: &mut Interval,
+    last: tokio::time::Instant,
+    scheduled_ms: &mut u64,
+    target_ms: u64,
+) {
+    let target_ms = target_ms.max(250);
+    if target_ms < *scheduled_ms {
+        *scheduled_ms = target_ms;
+        tick.reset_at(last + Duration::from_millis(target_ms));
+    }
 }
 
 #[cfg(test)]
@@ -33,6 +49,22 @@ mod interval_tests {
         assert!(done.as_mut().now_or_never().is_none());
         drop(rx);
         done.await;
+    }
+
+    #[tokio::test]
+    async fn demand_only_advances_a_deadline_and_coalesces_bursts() {
+        let last = tokio::time::Instant::now() - Duration::from_millis(600);
+        let mut scheduled = 2000;
+        let mut tick = sampling_interval(scheduled);
+        expedite(&mut tick, last, &mut scheduled, 500);
+        expedite(&mut tick, last, &mut scheduled, 1000);
+        assert_eq!(scheduled, 500);
+        tokio::time::timeout(Duration::from_millis(200), tick.tick())
+            .await
+            .unwrap();
+        expedite(&mut tick, tokio::time::Instant::now(), &mut scheduled, 0);
+        assert_eq!(scheduled, 250);
+        assert!(tick.tick().now_or_never().is_none());
     }
 
     #[tokio::test]
@@ -237,11 +269,7 @@ pub fn spawn(config: Arc<ConfigManager>, writer: WriterHandle) -> SamplerHandle 
             }
         };
         let mut current_cfg = initial_cfg;
-        let mut current_interval_ms = if current_cfg.general.adaptive_interval {
-            ADAPTIVE_MAX_MS
-        } else {
-            current_cfg.general.sample_interval_ms as u64
-        };
+        let mut current_interval_ms = policy::system_ms(&current_cfg, ADAPTIVE_MAX_MS);
         let mut tick = sampling_interval(current_interval_ms);
         let mut adaptive_engine = AdaptiveEngine::new();
 
@@ -249,6 +277,8 @@ pub fn spawn(config: Arc<ConfigManager>, writer: WriterHandle) -> SamplerHandle 
         // per-second rate computation in the collector).
         let mut delta_tracker = TrafficDeltaTracker::new();
 
+        let mut scheduled_ms = current_interval_ms;
+        let mut last_sample = tokio::time::Instant::now();
         // Immediately perform first sample so UI gets data ASAP (don't wait for first tick),
         // and initialize persistence baselines so the next sample records real deltas.
         {
@@ -259,39 +289,50 @@ pub fn spawn(config: Arc<ConfigManager>, writer: WriterHandle) -> SamplerHandle 
 
         loop {
             tokio::select! {
+                _ = policy::SYSTEM_WAKE.notified() => {
+                    let demand = if policy::take_system_refresh() {
+                        registry.invalidate_memory();
+                        adaptive_engine = AdaptiveEngine::new();
+                        250
+                    } else {
+                        policy::system_ms(&current_cfg, current_interval_ms)
+                    };
+                    expedite(&mut tick, last_sample, &mut scheduled_ms, demand);
+                }
                 _ = tick.tick() => {
+                    last_sample = tokio::time::Instant::now();
                     let snap = registry.sample(Instant::now(), &current_cfg);
 
-                    // Adaptive interval: use EWMA engine to compute optimal interval
-                    if current_cfg.general.adaptive_interval {
-                        let target_ms = adaptive_engine.update(&snap);
-                        if target_ms != current_interval_ms {
-                            current_interval_ms = target_ms;
-                            tick = sampling_interval(current_interval_ms);
-                            tracing::debug!(current_interval_ms, "adaptive interval adjusted");
-                        }
+                    let total = &snap.network.total;
+                    policy::observe(snap.cpu.usage_percent, total.bytes_recv_per_sec.saturating_add(total.bytes_sent_per_sec));
+                    let target = policy::system_ms(&current_cfg, adaptive_engine.update(&snap));
+                    // Quantize EWMA noise without rounding user-entered periods.
+                    let target = if current_cfg.general.mode() == crate::config::schema::SamplingMode::Smart {
+                        (target + 50) / 100 * 100
+                    } else { target };
+                    scheduled_ms = target;
+                    if target != current_interval_ms {
+                        current_interval_ms = target;
+                        tick = sampling_interval(target);
                     }
-
                     delta_tracker.observe(&snap, &writer).await;
 
                     let _ = bus_for_task.send(snap);
                 }
-                Ok(new_cfg) = cfg_rx.recv() => {
-                    // Reset interval if mode changed or fixed interval changed
-                    let mode_changed = new_cfg.general.adaptive_interval != current_cfg.general.adaptive_interval;
-                    let fixed_changed = !new_cfg.general.adaptive_interval
-                        && new_cfg.general.sample_interval_ms != current_cfg.general.sample_interval_ms;
-
-                    if mode_changed || fixed_changed {
-                        if new_cfg.general.adaptive_interval {
-                            // Switching to adaptive: reset engine
-                            adaptive_engine = AdaptiveEngine::new();
-                            current_interval_ms = ADAPTIVE_MAX_MS;
-                        } else {
-                            current_interval_ms = new_cfg.general.sample_interval_ms as u64;
-                        }
+                change = cfg_rx.recv() => {
+                    let new_cfg = match change {
+                        Ok(cfg) => cfg,
+                        Err(broadcast::error::RecvError::Lagged(_)) => {
+                            cfg_rx = config.subscribe();
+                            config.snapshot()
+                        },
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    };
+                    if current_cfg.general != new_cfg.general {
+                        adaptive_engine = AdaptiveEngine::new();
+                        current_interval_ms = policy::system_ms(&new_cfg, ADAPTIVE_MAX_MS);
+                        scheduled_ms = current_interval_ms;
                         tick = sampling_interval(current_interval_ms);
-                        tracing::info!(current_interval_ms, adaptive = new_cfg.general.adaptive_interval, "sampler: interval changed");
                     }
                     if let Err(e) = registry.reconfigure(&new_cfg) {
                         tracing::warn!(?e, "registry reconfigure failed");

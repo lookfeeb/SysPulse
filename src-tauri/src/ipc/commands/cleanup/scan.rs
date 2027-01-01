@@ -150,6 +150,10 @@ impl ScanDiagnostics {
         }
         if let Ok(active) = active_scan_app().lock() {
             if let Some(app) = active.as_ref() {
+                jobs::progress(app, "scan", |j| {
+                    j.count = self.scanned_paths.load(Ordering::Relaxed);
+                    j.phase = phase.to_owned();
+                });
                 let _ = app.emit(
                     CLEANUP_SCAN_PROGRESS_EVENT,
                     CleanupScanProgressEvent {

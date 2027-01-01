@@ -2,8 +2,11 @@ use super::*;
 
 // ─── Large file scan ────────────────────────────────────────────────────────
 
-pub(super) fn do_scan_large_files(args: &LargeFileScanArgs) -> LargeFileScanResult {
-    let min_bytes = args.min_size_mb * 1024 * 1024;
+pub(super) fn do_scan_large_files(
+    app: &AppHandle,
+    args: &LargeFileScanArgs,
+) -> LargeFileScanResult {
+    let min_bytes = args.min_size_mb.saturating_mul(1024 * 1024);
     let limit = args.limit.min(500) as usize;
     let mut files: Vec<LargeFile> = Vec::new();
     let mut total_scanned = 0u64;
@@ -13,10 +16,18 @@ pub(super) fn do_scan_large_files(args: &LargeFileScanArgs) -> LargeFileScanResu
         return LargeFileScanResult {
             files,
             total_scanned: 0,
+            cancelled: false,
         };
     }
 
+    let mut last = Instant::now();
     scan_large_recursive(
+        &mut |count| {
+            if last.elapsed() >= Duration::from_millis(150) {
+                jobs::progress(app, "large", |j| j.count = count);
+                last = Instant::now();
+            }
+        },
         root,
         min_bytes,
         limit,
@@ -31,10 +42,12 @@ pub(super) fn do_scan_large_files(args: &LargeFileScanArgs) -> LargeFileScanResu
     LargeFileScanResult {
         files,
         total_scanned,
+        cancelled: SCAN_CANCEL_REQUESTED.load(Ordering::SeqCst),
     }
 }
 
 pub(super) fn scan_large_recursive(
+    progress: &mut impl FnMut(u64),
     dir: &Path,
     min_bytes: u64,
     limit: usize,
@@ -53,9 +66,15 @@ pub(super) fn scan_large_recursive(
         return;
     };
     for entry in entries.flatten() {
+        if SCAN_CANCEL_REQUESTED.load(Ordering::Relaxed) {
+            break;
+        }
         let Ok(meta) = entry.metadata() else {
             continue;
         };
+        if metadata_is_reparse_point(&meta) {
+            continue;
+        }
         let path = entry.path();
         if meta.is_dir() {
             let name = entry.file_name();
@@ -65,6 +84,7 @@ pub(super) fn scan_large_recursive(
                 continue;
             }
             scan_large_recursive(
+                progress,
                 &path,
                 min_bytes,
                 limit,
@@ -75,6 +95,7 @@ pub(super) fn scan_large_recursive(
             );
         } else {
             *total_scanned += 1;
+            progress(*total_scanned);
             let size = meta.len();
             if size >= min_bytes {
                 results.push(LargeFile {

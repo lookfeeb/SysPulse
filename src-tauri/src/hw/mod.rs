@@ -3,6 +3,7 @@ pub mod binary;
 pub mod client;
 pub mod fan_control;
 pub mod native;
+pub(crate) mod policy;
 pub mod sampler;
 pub mod snapshot;
 

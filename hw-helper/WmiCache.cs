@@ -5,7 +5,7 @@ namespace Sysora.HwHelper;
 
 /// <summary>
 /// Caches WMI query results that rarely change (memory modules, disk metadata).
-/// Populated once at startup; the snapshot hot path never touches WMI.
+/// Refreshed asynchronously at startup and on device changes; the snapshot hot path never touches WMI.
 /// </summary>
 public sealed class WmiCache
 {

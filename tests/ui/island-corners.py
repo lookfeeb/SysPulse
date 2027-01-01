@@ -61,11 +61,38 @@ def render(page, edge, theme):
     assert not any(corners), (edge,theme,scale,corners)
 
 
+def settings_corners(page, scale):
+    page.goto("http://127.0.0.1:5186/tests/ui/overlay.html")
+    page.wait_for_function("()=>!!window.overlayFixture")
+    page.evaluate("()=>overlayFixture.island(true,'top')")
+    strip = page.locator(".ov-strip")
+    before = Image.open(BytesIO(strip.screenshot(omit_background=True))).convert("RGBA")
+    page.evaluate("()=>overlayFixture.input('toggle')")
+    page.locator(".island-heading .island-manage").click()
+    page.wait_for_function("()=>overlayFixture.showCalls===1 && overlayFixture.sizes.at(-1)?.expanded===false")
+    assert not page.locator(".island-panel").is_visible()
+    image = Image.open(BytesIO(strip.screenshot(omit_background=True))).convert("RGBA")
+    w, h = image.size
+    assert image.size == before.size
+    # Include the outermost column and the partially transparent arc.
+    radius = round(19 * scale)
+    for left in (0, w - radius):
+        box = (left, h - radius, left + radius, h)
+        assert image.crop(box).tobytes() == before.crop(box).tobytes(), (scale, left)
+    alpha = image.getchannel("A")
+    for x in (1, w - 2):
+        assert alpha.getpixel((x, 1)) == 255, (scale, x)
+        # Sample inside the Windows caption band, not just the last row.
+        assert alpha.getpixel((x, round(29 * scale))) == 0, (scale, x)
+    assert alpha.getpixel((w // 2, h - 2)) == 255
+
+
 with sync_playwright() as p:
     browser=p.chromium.launch()
-    for scale in (1, 1.25, 1.5):
+    for scale in (1, 1.25, 1.5, 2):
         page=browser.new_page(viewport={"width":940,"height":720},device_scale_factor=scale)
         page.set_default_timeout(5000)
+        settings_corners(page, scale)
         for edge in ("right","top","left"):
             for theme in ("light", "dark"):
                 render(page,edge,theme)

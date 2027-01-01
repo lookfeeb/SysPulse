@@ -9,6 +9,17 @@
     "about": "About"
   },
   "general": {
+    "samplingMode": "Monitoring mode",
+    "sampling": {
+      "smart": "Smart",
+      "eco": "Eco",
+      "realtime": "Live",
+      "manual": "Manual",
+      "smartHint": "CPU load and network rates refresh every 0.5 s on Dashboard and Hardware, and up to every 2 s when idle.",
+      "ecoHint": "Refresh every second on Dashboard and Hardware, every 2 s in the background. Active fan controls and thermal alerts keep 1 s updates.",
+      "realtimeHint": "CPU load and network rates update every 0.5 s, sensors every second and disks every 3 s.",
+      "manualHint": "Set the CPU and network interval (500–5000 ms). Temperatures and fans still update every second."
+    },
     "sampleInterval": "Sample interval",
     "sampleIntervalHint": "Controls the refresh rate for live network, CPU, and memory data.",
     "autoStart": "Launch at startup",

@@ -45,6 +45,13 @@ export const overlayFixture = {
   previewBounds: [] as number[][],
   previewWindows: [[101,"项目窗口",true],[102,"文档窗口",true]] as [number,string,boolean][],
   spectrumReads: 0,
+  spectrumSource: null as string | null,
+  unavailable: false,
+  subscribed: false,
+  playbackRate: 1,
+  elapsed: 73,
+  artworkReads: 0,
+  mediaChanged: (artwork = false) => emit("island:media-changed", artwork),
   canSeek: true,
   playing: false,
   mediaAvailable: true,
@@ -130,6 +137,8 @@ mockIPC((command, payload) => {
     case "island_git":return overlayFixture.gitResult;
     case "island_spectrum":
       overlayFixture.spectrumReads++;
+      overlayFixture.spectrumSource = (payload as {source: string | null}).source;
+      if (overlayFixture.unavailable) return [];
       return [10,30,50,70,30,80,30,10];
     case "island_dock_preview": {
       const {id,bounds} = payload as {id:string;bounds:number[]|null};
@@ -140,16 +149,19 @@ mockIPC((command, payload) => {
     case "island_media": {
       const {source,action} = payload as {source:string;action:string};
       overlayFixture.mediaActions.push(action);
+      const previous = (payload as {previous: string[]}).previous;
+      if (previous.length === 0) overlayFixture.artworkReads++;
+      const {subscribed,playbackRate,elapsed} = overlayFixture;
       if (action === "seek") overlayFixture.seeks.push((payload as {position:number}).position);
       if (!overlayFixture.mediaAvailable || (action === "nowPlaying" && !source && !overlayFixture.playing)) {
-        return {sources:[], selected:"", playing:false};
+        return {sources:[], selected:"", playing:false, subscribed};
       }
       if (overlayFixture.failTransport && action === "toggle") throw Error("不可用");
       if (action === "toggle") overlayFixture.playing = !overlayFixture.playing;
       return {sources:["播放器 A","播放器 B"], selected:source || "播放器 A",
         title:source === "播放器 B" ? "第二个音源" : overlayFixture.mediaTitle, artist:"演示艺人",
-        elapsed:73, duration:249, canSeek:overlayFixture.canSeek, playing:overlayFixture.playing,
-        canToggle:true, canNext:true, canPrevious:overlayFixture.canPrevious, cover:overlayFixture.mediaCover};
+        elapsed, subscribed, playbackRate, duration:249, canSeek:overlayFixture.canSeek, playing:overlayFixture.playing,
+        canToggle:true, canNext:true, canPrevious:overlayFixture.canPrevious, cover:subscribed && previous[1] === overlayFixture.mediaTitle && previous[0] === source ? null : overlayFixture.mediaCover};
     }
     case "island_volume": {
       const {steps} = payload as {steps:number};
@@ -186,6 +198,7 @@ mockIPC((command, payload) => {
       overlayFixture.opened.push((payload as {id:string}).id);
       if (overlayFixture.openError) throw {code: overlayFixture.openError};
       return null;
+    case "cancel_island_job": return true;
     case "show_config_window": overlayFixture.showCalls++; return null;
     case "get_overlay_config": return {items:overlayFixture.items,desktop:false,anchor:null};
     case "resize_overlay": overlayFixture.sizes.push((payload as {args:typeof overlayFixture.sizes[number]}).args); return null;

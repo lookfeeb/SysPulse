@@ -65,7 +65,15 @@ public static class InProcessTests
             Check(reader.ReadBoolean() && reader.ReadDouble() == 0);
             encoder.Encode(new HwSnapshot { Cpu = new() { Name = new string('x', 20000) } });
             Check(encoder.Encode(snapshot).SequenceEqual(first));
-            if (Environment.GetEnvironmentVariable("HW_ABI_FIXTURE") is string file) File.WriteAllBytes(file, first);
+            var metrics = new SamplingMetrics();
+            metrics.Failed();
+            var slow = new SamplingPlan(7);
+            Check(slow.StorageMs == 15000 && slow.SensorsMs == 2000 && slow.PortsMs == 12000);
+            var frame = encoder.Encode(snapshot, metrics, slow).ToArray();
+            Check(Encoding.ASCII.GetString(frame, 0, 4) == "SPW3");
+            Check(frame.Length == first.Length + 48 && BitConverter.ToInt32(frame, first.Length) == 15000);
+            Check(encoder.Encode(snapshot).SequenceEqual(first));
+            if (Environment.GetEnvironmentVariable("HW_ABI_FIXTURE") is string file) File.WriteAllBytes(file, frame);
         });
     }
     public static HwSnapshot Fixture() => new() {

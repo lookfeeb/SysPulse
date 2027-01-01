@@ -95,6 +95,9 @@ body.vertical.expanded #root .island-panel[data-view=tools] { width: 272px; }
   background:color-mix(in srgb,var(--art-color,#3282fa) 74%,#10234b);
 }
 .player-spectrum { display:none; }
+.player-spectrum.unavailable { display:block; flex:none; color:var(--muted); font-size:11px; }
+.player-spectrum.unavailable::before { content:"频谱不可用"; }
+.player-spectrum.unavailable i { display:none; }
 .player-spectrum.live {
   display:flex; flex:none; align-items:center; margin-left:auto; gap:2px;
   color:color-mix(in srgb,var(--art-color,var(--accent)) 60%,var(--ink));

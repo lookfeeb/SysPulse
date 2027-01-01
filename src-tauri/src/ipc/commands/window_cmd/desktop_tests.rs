@@ -412,6 +412,11 @@ fn island_webview_keeps_the_same_viewport_and_readings() {
                     .as_slice()
             );
             assert_eq!(bounds(), host);
+            // Transparent CSS cannot hide a native caption on focus changes.
+            assert_eq!(
+                unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32 & WS_CAPTION.0,
+                0
+            );
         }
         eprintln!("{name} stable viewport and readings: {reference:?}");
     }
@@ -549,4 +554,117 @@ fn packaged_dashboard_styles() {
         result.unwrap(),
         "styles=flex|flex|true|rgb(255, 255, 255)|0"
     );
+}
+
+#[cfg(feature = "custom-protocol")]
+#[test]
+#[ignore = "requires npm run build, WebView2 and network access to the configured update manifest"]
+#[allow(deprecated)]
+fn packaged_history_and_update_check() {
+    use crate::ipc::commands::{history_cmd, system_cmd};
+    use crate::storage::{spawn_writer, TrafficDelta};
+    let pool = r2d2::Pool::builder()
+        .max_size(1)
+        .build(r2d2_sqlite::SqliteConnectionManager::memory())
+        .unwrap();
+    pool.get().unwrap().execute_batch(
+        "CREATE TABLE traffic_daily(date_iso TEXT, luid INTEGER, bytes_recv INTEGER, bytes_sent INTEGER, PRIMARY KEY(date_iso,luid));"
+    ).unwrap();
+    let writer = spawn_writer(Arc::new(pool));
+    let send = |bytes| {
+        tauri::async_runtime::block_on(writer.send_delta(TrafficDelta {
+            luid: 1,
+            date_local: chrono::Local::now().date_naive(),
+            bytes_recv: bytes,
+            bytes_sent: 0,
+        }))
+    };
+    send(1024);
+    let profile =
+        std::env::temp_dir().join(format!("sysora-history-test-{}", uuid::Uuid::new_v4()));
+    let mut context = tauri::generate_context!();
+    let mut config = context
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|w| w.label == CONFIG_LABEL)
+        .unwrap()
+        .clone();
+    context.config_mut().app.windows.clear();
+    config.data_directory = Some(profile.clone());
+    config.center = false;
+    config.visible = true;
+    config.focus = false;
+    config.skip_taskbar = true;
+    config.x = Some(-24000.);
+    config.y = Some(-24000.);
+    let reads = Arc::new(AtomicUsize::new(0));
+    let stops = Arc::new(AtomicUsize::new(0));
+    let (read_count, stop_count) = (reads.clone(), stops.clone());
+    fn test_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool {
+        tauri::generate_handler![
+            history_cmd::query_traffic_history,
+            history_cmd::unwatch_traffic_history,
+            system_cmd::get_app_info
+        ]
+    }
+    let handler = test_handler();
+    let mut app = tauri::Builder::default()
+        .any_thread()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(writer.clone())
+        .invoke_handler(move |invoke| {
+            match invoke.message.command() {
+                "query_traffic_history" => {
+                    read_count.fetch_add(1, Ordering::Relaxed);
+                }
+                "unwatch_traffic_history" => {
+                    stop_count.fetch_add(1, Ordering::Relaxed);
+                }
+                _ => {}
+            }
+            handler(invoke)
+        })
+        .build(context)
+        .unwrap();
+    app.run_iteration(|_, _| {});
+    let (tx, rx) = std::sync::mpsc::channel();
+    let view = tauri::WebviewWindowBuilder::from_config(app.handle(), &config)
+        .unwrap()
+        .initialization_script(include_str!("history_probe.js"))
+        .on_document_title_changed(move |_, title| {
+            if title.starts_with("probe=") {
+                let _ = tx.send(title);
+            }
+        })
+        .build()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let mut result = String::new();
+    while Instant::now() < deadline {
+        app.run_iteration(|_, _| {});
+        if let Ok(title) = rx.try_recv() {
+            eprintln!(
+                "{title} (reads={}, stops={})",
+                reads.load(Ordering::Relaxed),
+                stops.load(Ordering::Relaxed)
+            );
+            if title == "probe=initial" {
+                send(2048);
+            }
+            if title.starts_with("probe=end") || title.starts_with("probe=failed") {
+                result = title;
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    view.destroy().unwrap();
+    pump_until(&mut app, |app| app.webview_windows().is_empty());
+    drop(app);
+    let _ = std::fs::remove_dir_all(profile);
+    assert_eq!(result, "probe=end");
+    assert_eq!(reads.load(Ordering::Relaxed), 2);
+    assert_eq!(stops.load(Ordering::Relaxed), 2);
 }

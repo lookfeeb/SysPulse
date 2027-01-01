@@ -16,6 +16,7 @@ import { reminders,reminderPicker } from "./reminders";
 import { systemActivity } from "./systemActivity";
 import { alerts } from "./insights";
 import { enabled } from "@/utils/islandOptions";
+import { installJobs } from "./jobs";
 import { installActivity } from "./activity";
 import { installDock, installMotion } from "./motion";
 import { overviewSections, type Section } from "@/utils/islandSections";
@@ -112,6 +113,7 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
   const motion = installMotion(panel);
   const spectrum = installSpectrum(root);
   const clearPreview = installDockPreview(panel, () => !!config?.dockPreview && !config.privatePreviews && config.scene !== "game", collapse);
+  const jobs = await installJobs(strip,refit,activity.job,collapse);
   const system = systemActivity(root, refit, activity.system, notify);
   let tasks: CodingTask[] = [];
   const summary = taskSummary(() => tasks, collapse, refit, () => tools.showCoding(), () => config);
@@ -190,6 +192,7 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
           player.append(tools.musicPreview(hoverMusic), dismiss());
           insertSection("music",player);
         }
+        panel.prepend(jobs.card);
         insertSection("metrics",trends.card);
         summary.refresh();
         insertSection("coding",summary.card);
@@ -1180,7 +1183,7 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     } else {
       card.append(pinGrid(pins), element("div", "return-hint", "拖动排序或拖回托盘"));
     }
-    card.append(tools.musicPreview(),system.box,later.box);
+    card.append(jobs.card,tools.musicPreview(),system.box,later.box);
     if (history.items.length) {
       const header = element("header", "recent-heading");
       const center = button("open-history", "最近通知 ›", () => showHistory());
@@ -1337,6 +1340,8 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     if ((pressedOpenStrip?.inbox && strip.contains(e.target as Node)) ||
         (e.detail === 0 && inbox.contains(e.target as Node))) {
       if (config?.desktop && unread.size) showHistory();
+    } else if (secondary && activity.showingJob() && strip.contains(e.target as Node)) {
+      void jobs.open();
     } else if (pressedOpenStrip && mode !== "closed" && (e.target as Element).closest(".ov-strip")) {
       if (mode === "hover") showApps();
       else close();
@@ -1397,7 +1402,9 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     }
     pressing = false;
     // The native click can arrive on either side of the WebView click.
-    if (payload === "toggle" && !pressedOpenStrip?.inbox && mode !== "history") showApps();
+    if (payload === "toggle" && !pressedOpenStrip?.inbox && mode !== "history") {
+      if(activity.showingJob()) void jobs.open(); else showApps();
+    }
     if (payload === "dismiss" && (mode === "apps" || mode === "history" || mode === "hover" || mode === "tools")) collapse();
   });
   function notify(source: string, title: string, body: string) {
@@ -1508,10 +1515,11 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     root.toggleAttribute("data-vinyl",enabled(cfg,"vinyl"));
     activity.configure(cfg);
     if (previous?.privatePreviews !== cfg.privatePreviews) summary.refresh();
+    jobs.configure(cfg.desktop && enabled(cfg,"jobs"));
     system.configure(cfg);
     later.configure(cfg.desktop && enabled(cfg,"snooze"));
     clearPreview();
-    spectrum(!!cfg.desktop && !!cfg.musicSpectrum);
+    spectrum(!!cfg.desktop && !!cfg.musicSpectrum, cfg.islandOptions?.spectrumSource === "player");
     if (isOverview() && previous?.overviewSections?.join() !== cfg.overviewSections?.join()) collapse();
     tools.configure();
     retraction.configure(!!(cfg.desktop && cfg.autoRetract));

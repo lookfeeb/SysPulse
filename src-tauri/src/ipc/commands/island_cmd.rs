@@ -44,7 +44,42 @@ pub struct TakeoverStatus {
     hidden: Vec<String>,
     banners: u32,
     hooks: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    codex_review: Option<CodexReview>,
     warnings: Vec<String>,
+}
+
+#[derive(Clone, serde::Serialize, specta::Type)]
+pub struct CodexReview {
+    trusted: u32,
+    disabled: u32,
+    total: u32,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn island_hook_plan() -> Vec<(String, String, Vec<String>)> {
+    #[cfg(windows)]
+    return tauri::async_runtime::spawn_blocking(hooks::preview)
+        .await
+        .unwrap_or_default();
+    #[cfg(not(windows))]
+    vec![]
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn island_trust_codex(window: tauri::WebviewWindow) -> Result<bool, IpcError> {
+    #[cfg(windows)]
+    return tauri::async_runtime::spawn_blocking(move || hooks::confirm(window))
+        .await
+        .map_err(AppError::Tauri)?
+        .map_err(|s| AppError::Invalid(s.into()).into());
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        Ok(false)
+    }
 }
 
 #[tauri::command]
@@ -53,6 +88,9 @@ pub async fn island_takeover_status(app: AppHandle) -> Result<TakeoverStatus, Ip
     #[cfg(windows)]
     return tauri::async_runtime::spawn_blocking(move || {
         let mut status = takeover::sync(&app);
+        if status.hooks.iter().any(|client| client == "Codex") {
+            status.codex_review = hooks::codex_review();
+        }
         tray_apps::check_visible(&mut status);
         status
     })
@@ -124,6 +162,7 @@ pub(super) fn coding_fixture(name: &str) -> impl serde::Serialize + Clone {
 pub(crate) fn start(app: AppHandle) {
     takeover::start(app.clone());
     notifications::start(app.clone());
+    super::jobs::listen(&app);
     coding::start(app);
 }
 

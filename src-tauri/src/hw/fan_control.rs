@@ -69,6 +69,11 @@ impl FanControlManager {
         Self::default()
     }
 
+    pub(crate) fn is_active(&self) -> bool {
+        let inner = self.inner.read();
+        inner.fuse_hold || !inner.entries.is_empty()
+    }
+
     pub fn status(&self) -> FanControlStatus {
         let inner = self.inner.read();
         let mut entries: Vec<_> = inner.entries.values().cloned().collect();
@@ -91,6 +96,7 @@ impl FanControlManager {
             .entries
             .entry(fan_id.clone())
             .or_insert_with(|| FanControlEntry::new(fan_id));
+        super::policy::signal(0);
         entry.mode = FanControlMode::Manual;
         entry.manual_pwm = pwm;
         entry.last_written_pwm = None;
@@ -114,6 +120,7 @@ impl FanControlManager {
             .entries
             .entry(fan_id.clone())
             .or_insert_with(|| FanControlEntry::new(fan_id));
+        super::policy::signal(0);
         entry.mode = FanControlMode::Curve;
         entry.curve = curve;
         entry.last_written_pwm = Some(written);

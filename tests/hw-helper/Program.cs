@@ -217,6 +217,25 @@ Test("UTF-8 snapshot writer preserves wire format, nulls, Unicode and consecutiv
         Check(JsonNode.DeepEquals(JsonNode.Parse(frames[i]), JsonNode.Parse(expected)));
     }
 });
+Test("device changes wake the idle disk sampler and replace the device list", () => {
+    using var first = new ManualResetEventSlim();
+    using var second = new ManualResetEventSlim();
+    var oldDisk = Device(HardwareType.Storage, [], updated: first.Set);
+    var newDisk = Device(HardwareType.Storage, [], updated: second.Set);
+    using var sampler = new HardwareSampler([oldDisk], new object(), () => new WmiCache(),
+        diskInventory: () => [newDisk]);
+    sampler.Configure(new SamplingPlan(7));
+    Check(first.Wait(1500));
+    sampler.Configure(new SamplingPlan(7 | 64));
+    Check(second.Wait(1500));
+});
+Test("slow storage backs off without suppressing a healthy peer", () => {
+    int attempts = 0;
+    var slow = Device(HardwareType.Storage, [], updated: () => { attempts++; Thread.Sleep(2050); });
+    var fast = Device(HardwareType.Storage, []);
+    Check(ComputerHost.Refresh([slow, fast]).Count == 2);
+    Check(ComputerHost.Refresh([slow, fast]).Single() == fast && attempts == 1);
+});
 Test("failed parent and recursive children", () => {
     int updates = 0;
     int failures = 0;
@@ -241,6 +260,36 @@ Test("configured memory speed", () => {
     Check(WmiCache.ConfiguredSpeed(0u, 5600u) == 5600);
     Check(WmiCache.ConfiguredSpeed(0u, 0u) == null);
 });
+Test("Windows disk inventory fills missing indexes only, without inventing readings", () => {
+    var wmi = new WmiCache();
+    wmi.DiskDriveRows.AddRange([
+        new() { Index = 1, Name = "Same", SizeBytes = 200, Serial = "hidden" },
+        new() { Index = 0, Name = "Same", SizeBytes = 100 },
+        new() { Index = 2 }, new() { Index = 2 }, new() { Index = -1 }, new()
+    ]);
+    var original = new DiskHw { Index = 0, TempC = 42, Identifier = "native" };
+    var disks = new List<DiskHw> { original };
+    SnapshotBuilder.AddWindowsDisks(disks, wmi);
+    Check(disks.Count == 2 && disks[0] == original && disks[0].TempC == 42);
+    Check(disks[1].Identifier == "/windows/disk/1" && disks[1].TotalBytes == 200);
+    Check(disks[1].ReadBytesPerSec == null && disks[1].TempC == null && disks[1].UsedBytes == null);
+});
+
+Test("Windows metadata wakes empty storage even in background mode", () => {
+    var current = new WmiCache();
+    using var sampler = new HardwareSampler([], new object(), () => Volatile.Read(ref current));
+    sampler.Configure(new SamplingPlan(2));
+    Check(SpinWait.SpinUntil(() => sampler.Read().StorageAgeMs < 15000, 3000));
+    var wmi = new WmiCache();
+    wmi.DiskDriveRows.Add(new() { Index = 3, Name = "Data", SizeBytes = 400 });
+    Volatile.Write(ref current, wmi);
+    sampler.MetadataReady();
+    Check(SpinWait.SpinUntil(() => sampler.Read().Disks.Count == 1, 2000));
+    Check(sampler.Read().Disks.Single().Index == 3);
+    sampler.Dispose();
+    sampler.MetadataReady();
+});
+
 Test("duplicate disk models use physical identity", () => {
     var wmi = new WmiCache();
     wmi.DiskDriveRows.AddRange([

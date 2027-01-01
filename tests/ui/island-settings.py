@@ -64,6 +64,52 @@ with sync_playwright() as p:
         panel.locator(".island-appearance[open] [role=switch]").first.wait_for()
         assert panel.evaluate("root => root.scrollWidth <= root.clientWidth + 1")
         panel.locator(".island-appearance summary").click()
+    select_tab(page,"apps")
+    panel.get_by_role("switch", name="实时频谱").click()
+    panel.locator('[aria-label="频谱来源"]').click(force=True)
+    page.locator(".ant-select-item-option").filter(has_text="当前播放器").click()
+    panel.get_by_text("仅分析播放器进程", exact=False).wait_for()
+    assert panel.evaluate("root => root.scrollWidth <= root.clientWidth + 1")
+    panel.locator('[aria-label="编程完成提醒"]').click()
+    panel.locator(".hook-plan summary").click()
+    panel.get_by_text("StopFailure",exact=False).wait_for()
+    panel.locator('[aria-label="官方事件回调"]').click()
+    panel.locator(".hook-diagnostics").wait_for()
+    panel.get_by_text("等待授权 14 项").wait_for()
+    panel.get_by_role("button", name="审核并信任").click()
+    panel.get_by_text("已信任 · 等待新事件").wait_for()
+    copilot = panel.get_by_role("switch", name="VS Code Copilot 回调")
+    assert copilot.get_attribute("aria-checked") == "false"
+    copilot.click()
+    # The fixture has no native receiver. Verify that enabling a client
+    # does not report a live connection before the receiver responds.
+    rows = panel.locator(".hook-client")
+    rows.filter(has_text="VS Code Copilot").get_by_text("等待接收端").wait_for()
+    page.evaluate("""async () => {
+        const {emit}=await import('/node_modules/@tauri-apps/api/event.js');
+        await emit('island:monitor',{ready:true,last:[0,0,0,0,0],failures:0,limits:0,retries:0});
+    }""")
+    for name in ("Claude Code", "Gemini CLI", "Antigravity", "VS Code Copilot"):
+        rows.filter(has_text=name).get_by_text("等待新事件").wait_for()
+    assert panel.evaluate("root => root.scrollWidth <= root.clientWidth + 1")
+    page.evaluate("""async () => {
+        const {emit}=await import('/node_modules/@tauri-apps/api/event.js');
+        await emit('island:monitor',{ready:true,last:[0,Date.now(),0,0,Date.now()],failures:1,limits:2,retries:3});
+    }""")
+    for name in ("Claude Code", "VS Code Copilot"):
+        rows.filter(has_text=name).get_by_text("已连接 · 最近", exact=False).wait_for()
+    assert "今日失败 1 · 限流 2 · 重试 3" in panel.inner_text()
+    panel.locator(".hook-diagnostics").screenshot(path=out/"diagnostics.png")
+    vs = rows.filter(has_text="VS Code Copilot")
+    for ready, label in ((False, "连接异常，重试中"), (True, "已连接 · 最近")):
+        page.evaluate("""async ready => {
+            const {emit}=await import('/node_modules/@tauri-apps/api/event.js');
+            await emit('island:monitor',{ready,last:[0,Date.now(),0,0,Date.now()],failures:1,limits:2,retries:3});
+        }""", ready)
+        vs.get_by_text(label, exact=False).wait_for()
+    copilot.click()
+    vs.get_by_text("已关闭").wait_for()
+    rows.filter(has_text="Claude Code").get_by_text("已连接 · 最近", exact=False).wait_for()
     page.goto("http://127.0.0.1:5186/tests/ui/overlay.html")
     page.wait_for_function("() => !!window.overlayFixture")
     page.mouse.move(600, 940)

@@ -56,12 +56,33 @@
   @keyframes cover-drift {to {transform:translate(-35%,-31%)}}
 }
 /* Each stage is derived from the same task snapshot as its text. */
+#root [data-phase=model] {--stage-icon:"↗";--stage-color:#007f9c}
 #root [data-phase=read] {--stage-icon:"≡";--stage-color:#096bd1}
 #root [data-phase=edit] {--stage-icon:"✎";--stage-color:#693fd2}
 #root [data-phase=command] {--stage-icon:"›_";--stage-color:#116764}
 #root [data-phase=test] {--stage-icon:"▷";--stage-color:#007754}
 #root [data-phase=build] {--stage-icon:"⚙";--stage-color:#ad5608}
 #root [data-phase=analyze] {--stage-icon:"⋯";--stage-color:#4459b8}
+#root [data-phase=compact] {--stage-icon:"⊟";--stage-color:#007578}
+#root [data-phase=retry] {--stage-icon:"↻";--stage-color:#b25900}
+#root [data-phase=failure] {--stage-icon:"!";--stage-color:#c13536}
+#root .compiler[data-phase=retry] :is(.phase-text,time) {color:#ffd074}
+#root .compiler[data-phase=failure] .phase-text {color:#ff9191}
+.compact.vertical #root .compiler[data-phase=retry] :is(.phase-text,time) {color:#994800}
+.compact.vertical #root .compiler[data-phase=failure] .phase-text {color:#af2424}
+.vertical #root .compiler:is([data-phase=retry],[data-phase=failure]) strong {
+  writing-mode:horizontal-tb;letter-spacing:0;
+}
+#root .summary-open:is([data-phase=retry],[data-phase=failure]) time {display:none}
+#root .summary-open:is([data-phase=retry],[data-phase=failure]) .summary-status {
+  flex:0 1 auto;
+  color:color-mix(in srgb,var(--stage-color) 65%,var(--ink));
+}
+#root .coding-task[data-phase=retry] {--tone:#ee9a29}
+#root .coding-task:is([data-phase=retry],[data-phase=failure]) {
+  & strong {grid-column:1/-1}
+  & > span {grid-column:1/-1;justify-self:start;max-width:100%}
+}
 #root [data-phase=think] {--stage-icon:"⋯";--stage-color:#7750da}
 #root [data-phase=reason] {--stage-icon:"✦";--stage-color:#126fc4}
 #root :is(.compiler,.summary-open)[data-phase]:not([data-phase=""]) .task-orbit::after {
@@ -75,9 +96,11 @@
 }
 @media (prefers-reduced-motion:no-preference) {
   #root[data-task-motion] :is(.compiler,.summary-open) {
+    &[data-phase=model] .task-orbit::after {animation:stage-send 1.6s ease-out infinite}
+    &[data-phase=compact] .task-orbit::after {animation:stage-compact 1.85s ease-in-out infinite}
     &[data-phase=read] .task-orbit::after {animation:stage-read 1.7s ease-in-out infinite}
     &[data-phase=edit] .task-orbit::after {animation:stage-write 1.4s ease-in-out infinite}
-    &[data-phase=build] .task-orbit::after {animation:stage-turn 4s linear infinite}
+    &:is([data-phase=build],[data-phase=retry]) .task-orbit::after {animation:stage-turn 4s linear infinite}
     &:is([data-phase=test],[data-phase=command],[data-phase=analyze]) .task-orbit::after {animation:stage-pulse 1.5s ease-in-out infinite}
     &[data-phase=reason] .task-orbit::after {animation:stage-reason 2s ease-in-out infinite}
     &[data-phase=think] .task-orbit::after {animation:stage-think 1.35s ease-in-out infinite}
@@ -85,6 +108,8 @@
   #root[data-task-motion] .coding-task:is([data-phase=think],[data-phase=reason]) > span::before {
     background:var(--stage-color); animation:stage-think 1.35s ease-in-out infinite;
   }
+  @keyframes stage-send {35% {translate:1px -1px} 70% {translate:0 0}}
+  @keyframes stage-compact {65% {scale:1 .78}}
   @keyframes stage-reason {50% {rotate:90deg;scale:1.12} to {rotate:180deg}}
   @keyframes stage-think {50% {translate:0 -2px;box-shadow:0 0 0 3px color-mix(in srgb,var(--stage-color) 24%,transparent)}}
   @keyframes stage-read {50% {translate:0 -2px}}

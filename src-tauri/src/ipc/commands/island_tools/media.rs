@@ -1,3 +1,4 @@
+pub(super) mod watch;
 use crate::error::{AppError, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use windows::{
@@ -20,6 +21,8 @@ pub struct IslandMedia {
     artist: String,
     cover: Option<String>,
     playing: bool,
+    playback_rate: f64,
+    pub(super) subscribed: bool,
     can_toggle: bool,
     can_next: bool,
     can_previous: bool,
@@ -78,6 +81,28 @@ fn seek_target(start: i64, end: i64, seconds: f64) -> Option<i64> {
     start.checked_add(((seconds * 1e7).round() as i64).min(span))
 }
 
+// Use the same identifiers for transport controls and process loopback.
+pub(super) fn session_list(
+    manager: &Manager,
+) -> windows::core::Result<(Vec<String>, Vec<Session>)> {
+    let sessions = manager.GetSessions()?;
+    let mut list: Vec<Session> = Vec::new();
+    let mut sources = Vec::new();
+    for i in 0..sessions.Size()? {
+        let session = sessions.GetAt(i)?;
+        let app = session.SourceAppUserModelId()?.to_string();
+        let mut id = app.clone();
+        let mut n = 1;
+        while sources.contains(&id) {
+            n += 1;
+            id = format!("{app} ({n})");
+        }
+        sources.push(id);
+        list.push(session);
+    }
+    Ok((sources, list))
+}
+
 pub(super) fn read(
     source: String,
     action: String,
@@ -95,21 +120,11 @@ pub(super) fn read(
     }
     let _apartment = Apartment;
     let manager = Manager::RequestAsync()?.get()?;
-    let sessions = manager.GetSessions()?;
-    let mut list: Vec<Session> = Vec::new();
-    let mut result = IslandMedia::default();
-    for i in 0..sessions.Size()? {
-        let session = sessions.GetAt(i)?;
-        let app = session.SourceAppUserModelId()?.to_string();
-        let mut id = app.clone();
-        let mut n = 1;
-        while result.sources.contains(&id) {
-            n += 1;
-            id = format!("{app} ({n})");
-        }
-        result.sources.push(id);
-        list.push(session);
-    }
+    let (sources, list) = session_list(&manager)?;
+    let mut result = IslandMedia {
+        sources,
+        ..Default::default()
+    };
     let found = result.sources.iter().position(|s| s == &source);
     let preview = action == "nowPlaying";
     let control = action != "read" && !preview;
@@ -221,7 +236,13 @@ pub(super) fn read(
         } else {
             0.
         };
-        let rate = info.PlaybackRate().and_then(|r| r.Value()).unwrap_or(1.);
+        let rate = info
+            .PlaybackRate()
+            .and_then(|r| r.Value())
+            .ok()
+            .filter(|v| v.is_finite())
+            .unwrap_or(1.);
+        result.playback_rate = rate;
         result.elapsed = progress(position, result.duration, since, rate);
     }
     Ok(result)
