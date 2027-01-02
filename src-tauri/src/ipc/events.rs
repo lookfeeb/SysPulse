@@ -31,11 +31,14 @@ pub(crate) fn is_config_window_visible() -> bool {
     true
 }
 
+// Keep compact and full payloads on distinct channels. Tauri global listeners
+// receive targeted emits too, and compact readings omit timestamps or metadata
+// required by the dashboard.
 pub fn emit_stats(app: &AppHandle, snap: &Snapshot) {
     let overlay = active_overlay_label();
     let compact = compact_stats(snap);
-    screens::broadcast(app, "stats:update", &compact);
-    let _ = app.emit_to(&overlay, "stats:update", &compact);
+    screens::broadcast(app, "overlay:stats", &compact);
+    let _ = app.emit_to(&overlay, "overlay:stats", &compact);
     // 主窗口隐藏时跳过广播，避免闲置 WebView2 持续序列化和解析高频数据
     if is_config_window_visible() {
         let _ = app.emit_to("config", "stats:update", snap);
@@ -46,8 +49,8 @@ pub fn emit_hw_update(app: &AppHandle, snap: &HwSnapshot) {
     let overlay = active_overlay_label();
     // 悬浮窗仅需精简标量读数，剥离主板接口拓扑与每核数组以降低序列化开销
     let compact = compact_hw_for_overlay(snap);
-    screens::broadcast(app, "hw:update", &compact);
-    let _ = app.emit_to(&overlay, "hw:update", &compact);
+    screens::broadcast(app, "overlay:hardware", &compact);
+    let _ = app.emit_to(&overlay, "overlay:hardware", &compact);
     if is_config_window_visible() {
         let _ = app.emit_to("config", "hw:update", snap);
     }

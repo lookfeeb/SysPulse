@@ -16,6 +16,7 @@ export const useLiveStore = create<LiveState>((set, get) => ({
   current: null,
   history: [],
   push: (s) => {
+    if (!Number.isFinite(s.timestampMs)) return;
     const next = get().history.filter((v) =>
       v.timestampMs < s.timestampMs && s.timestampMs - v.timestampMs <= WINDOW_MS);
     next.push(s);

@@ -1,4 +1,5 @@
 import { Channel } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { commands } from "@/bindings";
 import type {
@@ -54,7 +55,7 @@ export const getRealtimeStats = () => call(commands.getRealtimeStats());
 export function subscribeStats(
   handler: (s: Snapshot) => void,
 ): Promise<UnlistenFn> {
-  return listen<Snapshot>("stats:update", (e) => handler(e.payload));
+  return getCurrentWindow().listen<Snapshot>("stats:update", (e) => handler(e.payload));
 }
 
 // The writer owns one live view. Serialize registrations so a late IPC request
@@ -141,7 +142,7 @@ export const resetAllFanControls = () => call(commands.resetAllFanControls());
 export function subscribeHwUpdate(
   handler: (s: HwSnapshot) => void,
 ): Promise<UnlistenFn> {
-  return listen<HwSnapshot>("hw:update", (e) => handler(e.payload));
+  return getCurrentWindow().listen<HwSnapshot>("hw:update", (e) => handler(e.payload));
 }
 
 export function subscribeHelperStatus(

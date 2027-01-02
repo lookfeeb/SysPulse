@@ -15,7 +15,7 @@
       "eco": "Eco",
       "realtime": "Live",
       "manual": "Manual",
-      "smartHint": "CPU load and network rates refresh every 0.5 s on Dashboard and Hardware, and up to every 2 s when idle.",
+      "smartHint": "CPU or network spikes trigger 0.5 s updates. When idle, Dashboard and Hardware update every second and background sampling slows to every 2 s.",
       "ecoHint": "Refresh every second on Dashboard and Hardware, every 2 s in the background. Active fan controls and thermal alerts keep 1 s updates.",
       "realtimeHint": "CPU load and network rates update every 0.5 s, sensors every second and disks every 3 s.",
       "manualHint": "Set the CPU and network interval (500–5000 ms). Temperatures and fans still update every second."

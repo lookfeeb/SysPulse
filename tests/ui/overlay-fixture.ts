@@ -20,8 +20,8 @@ export const overlayFixture = {
   trafficDenied: false,
   trafficExhausted: false,
   reading: (temperature:number, memory:number, sampleAgeMs=0) => Promise.all([
-    emit("stats:update",{cpu:{usagePercent:11},memory:{usedPercent:memory},network:{total:{bytesSentPerSec:3,bytesRecvPerSec:4}}}),
-    emit("hw:update",{sampleAgeMs,cpu:{packageTempC:temperature,frequencyMhz:3300}}),
+    emit("overlay:stats",{cpu:{usagePercent:11},memory:{usedPercent:memory},network:{total:{bytesSentPerSec:3,bytesRecvPerSec:4}}}),
+    emit("overlay:hardware",{sampleAgeMs,cpu:{packageTempC:temperature,frequencyMhz:3300}}),
   ]),
   codingLinks: [] as string[],
   codingNotice: (body = "可返回查看结果") => emit("island:notice",{kind:"coding",source:"Codex",session:"task-110003",title:"本轮回复已完成",body}),
@@ -95,8 +95,8 @@ export const overlayFixture = {
   configure: (items: string[], edge?: "left" | "right" | "top") =>
     emit("overlay:config-changed", { items, desktop: !!edge, anchor: edge ? {edge} : null }),
   publish: (up: number, down: number, cpu = 100, rpm = 1403) => Promise.all([
-    emit("stats:update", {cpu:{usagePercent:cpu},memory:{usedPercent:81},network:{total:{bytesSentPerSec:up,bytesRecvPerSec:down}}}),
-    emit("hw:update", {cpu:{packageTempC:60,frequencyMhz:4200},fans:[{rpm}],disks:[{readBytesPerSec:down,writeBytesPerSec:up,tempC:42}]}),
+    emit("overlay:stats", {cpu:{usagePercent:cpu},memory:{usedPercent:81},network:{total:{bytesSentPerSec:up,bytesRecvPerSec:down}}}),
+    emit("overlay:hardware", {cpu:{packageTempC:60,frequencyMhz:4200},fans:[{rpm}],disks:[{readBytesPerSec:down,writeBytesPerSec:up,tempC:42}]}),
   ]),
 };
 

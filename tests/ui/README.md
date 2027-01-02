@@ -211,7 +211,7 @@ python tests/ui/brand.py
 
 ### 正式版主窗口样式
 
-先运行 `npm run build`，再单独运行以下命令，验证打包时 Tauri 写入的内容安全策略。测试使用独立 WebView2 配置和测试读数，检查侧栏、菜单、概览卡片和样式拦截次数。开发服务器不会走这条资源加载路径。
+先运行 `npm run build`，再单独运行以下命令，验证打包时 Tauri 写入的内容安全策略。测试使用独立 WebView2 配置，检查侧栏、菜单、概览卡片和样式拦截次数。初始测试读数后，使用生产事件发送函数分发 10 次真实 CPU、内存、网络采样及模拟显卡数据，同时发送悬浮窗精简读数和主窗口完整读数。检查网络和内存历史点数、累计流量与设备名称闪烁、数字左对齐及卡片位置。另可在 5186 端口的隔离页运行 `python -X utf8 tests/ui/dashboard-live.py` 检查五种宽度下的模拟交错采样。开发服务器不会走这条资源加载路径。
 
 ```powershell
 cargo test --manifest-path src-tauri/Cargo.toml --locked --target x86_64-pc-windows-msvc --features desktop-tests,custom-protocol --lib packaged_dashboard_styles -- --ignored --test-threads=1 --nocapture

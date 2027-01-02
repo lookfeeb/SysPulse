@@ -103,8 +103,6 @@ body,
 }
 .sysora-window .ant-card-head-title { font-weight: 600; }
 .sysora-window .ant-card-head .ant-btn-default { border-radius: 9px; }
-.sysora-window .dashboard-card .ant-statistic-content,
-.sysora-window .dashboard-speed-value { font-variant-numeric: tabular-nums; }
 @media (prefers-reduced-motion:no-preference) {
   .sysora-brand { transition: transform .18s ease-out; }
   .sysora-brand:hover { transform: scale(1.04); }

@@ -590,40 +590,141 @@ body.expanded [data-view=history] .notice-done { box-shadow: 0 0 0 1px #fff; }
 [data-view=history] .detailed .notice-content:not(:empty) { display:block; }
 [data-view=history] .recent-list:has(.detailed) { max-height:338px; }
 [data-view=history] .recent-list .notice-row.detailed {
-  max-height:338px; grid-template-rows:auto minmax(0,auto) auto;
+  max-height: 338px;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  row-gap: 9px;
+  padding: 11px 13px 8px;
+  container-type: inline-size;
 }
+#root[data-tone=light] [data-view=history] .notice-row.detailed {
+  background: radial-gradient(ellipse at 90% 0%, #edf4ff, transparent 68%), linear-gradient(#fff, #f9fbff) #fff;
+  box-shadow: inset 0 0 0 1px #cfdced;
+}
+[data-view=history] .detailed .notice-primary { gap: 9px; }
+body.expanded [data-view=history] .detailed .notice-meta { font-size: 13px; }
 [data-view=history] .detailed .notice-copy {
-  cursor:text; user-select:text; overflow-y:auto; max-height:188px;
-  line-height:1.65; padding:6px 9px; background:var(--chip); border-radius:10px;
+  align-self: stretch;
+  min-height: 0;
+  cursor: text;
+  user-select: text;
+  overflow-y: auto;
+  max-height: 188px;
+  padding: 0 2px 2px;
+  line-height: 1.6;
 }
 body.expanded [data-view=history] .detailed .notice-copy :is(strong,small) {
-  font-size:12px; color:var(--secondary); white-space:pre-wrap; overflow-wrap:anywhere;
+  font-size: 12px;
+  color: var(--ink-soft);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 body.expanded [data-view=history] .detailed .notice-copy strong:not(.reply-excerpt) {
-  font-weight:600; color:var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
 }
-[data-view=history] .notice-actions .notice-launch { color:white; background:#2269d7; }
-[data-view=history] .notice-actions .notice-launch:hover { background:#1759bd; }
-[data-view=history] .notice-actions { align-items:center; margin-top:2px; cursor:default; }
-[data-view=history] .notice-actions small:empty { display:none; }
-[data-view=history] .notice-actions :is(select,button) {
-  min-height:24px; padding:3px 7px; border-radius:10px; font-size:11px;
-}
-[data-view=history] .notice-actions select { background:var(--chip); cursor:pointer; }
-[data-view=history] .notice-actions select:hover { background:var(--hover); }
-[data-view=history] .notice-actions select option { background:Canvas; color:CanvasText; }
-.notice-actions { display: none; }
-.detailed .notice-actions {
+body.expanded [data-view=history] .detailed .notice-copy small { color: var(--muted); }
+.notice-actions, .notice-options {
   display: flex;
-  gap: 5px;
+  align-items: center;
+  gap: 6px;
   flex-wrap: wrap;
-  margin-top: 7px;
+  cursor: default;
   font-size: 11px;
+}
+.notice-actions > button, .notice-options button, .notice-choice {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  white-space: nowrap;
+  border-radius: 8px;
+  height: 29px;
+  color: var(--ink-soft);
+  transition: background-color .14s, color .14s;
+}
+.notice-actions > button {
+  flex: 1 0 auto;
+  padding: 0 6px;
+  background: var(--chip);
+  font-weight: 500;
+}
+.notice-actions svg { width: 13px; height: 13px; flex: none; }
+.notice-actions > button:hover, .notice-options button:hover, .notice-choice:hover {
+  background-color: var(--hover);
   color: var(--accent);
 }
-.notice-actions button { padding: 4px 9px; border-radius: 12px; background: var(--chip); }
-.notice-actions button:hover { background: var(--hover); }
-.notice-actions .action-error { flex-basis: 100%; color: var(--secondary); }
+.notice-actions .notice-launch {
+  background: linear-gradient(#ffffff14,transparent) #2464e2;
+  color: white;
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px #154eb322, 0 2px 4px #1e56ad20;
+}
+.notice-actions .notice-launch:hover { background-color: #1957c5; color: white; }
+.notice-actions .notice-launch svg { stroke-width: 2.3; }
+.notice-options {
+  flex: 1 0 100%;
+  min-width: 0;
+  gap: 3px;
+  justify-content: space-around;
+  color: var(--muted);
+}
+.notice-actions > button + .notice-options {
+  border-top: var(--divider);
+  padding-top: 5px;
+  margin-top: 3px;
+}
+.notice-options .reminder-picker { display: contents; }
+.notice-options button, .notice-choice { flex: none; height: 25px; color: inherit; }
+.notice-choice { position: relative; cursor: pointer; }
+.notice-choice > svg { position: absolute; pointer-events: none; }
+.notice-choice > svg:first-child { left: 6px; color: var(--accent); }
+.notice-choice > svg:last-child { right: 6px; width: 12px; height: 12px; stroke-width: 2.3; }
+.notice-options .notice-choice select {
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  max-width: none;
+  width: auto;
+  height: 100%;
+  text-align: center;
+  padding: 0 22px;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  appearance: none;
+}
+.notice-options .notice-choice option { background: Canvas; color: CanvasText; }
+.notice-choice:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: -1px; }
+.notice-choice select:focus-visible { outline: none; }
+.notice-options .reminder-picker:has(input) {
+  display: flex;
+  flex: 1 0 100%;
+  gap: 5px;
+  align-items: center;
+}
+.notice-options input {
+  padding: 4px;
+  border: var(--divider);
+  border-radius: 6px;
+  color: var(--ink);
+  background: var(--surface);
+  font: inherit;
+}
+.notice-options .reminder-picker button { flex: 1; color: var(--accent); background: var(--chip); }
+.notice-result:empty { display: none; }
+.notice-result, .notice-actions .action-error {
+  flex-basis: 100%;
+  color: var(--muted);
+  font-size: 11px;
+  text-align: center;
+}
+@container (max-width: 252px) {
+  .notice-actions > button { padding-inline: 4px; }
+  .notice-actions > button:not(.notice-launch) svg { display: none; }
+  .notice-options:has(.notice-source) .notice-choice > svg:first-child { display: none; }
+  .notice-options:has(.notice-source) .notice-choice select { padding-left: 3px; }
+}
 .notice-row .notice-mark.dark-tile { background: #2859c7; }
 .notice-mark:is(.light-tile, .dark-tile) { overflow: hidden; }
 .notice-row .notice-mark.light-tile { background: #fff; }

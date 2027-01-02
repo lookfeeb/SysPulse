@@ -448,7 +448,8 @@ async function main() {
     syncTooltipRegions(root);
     autoFitWindow(root);
   };
-  await listen<OverlayConfig>("overlay:config-changed", (e) => {
+  const overlayWindow = getCurrentWindow();
+  await overlayWindow.listen<OverlayConfig>("overlay:config-changed", (e) => {
     revision++;
     renderConfig(e.payload);
   });
@@ -467,7 +468,7 @@ async function main() {
   resizeObserver.observe(root);
   resizeObserver.observe(document.body);
 
-  await listen<Snapshot>("stats:update", (e) => {
+  await overlayWindow.listen<Snapshot>("overlay:stats", (e) => {
     const s = e.payload;
     lastStats = s;
     island.sample({ at: Date.now(), cpu: s.cpu.usagePercent, mem: s.memory.usedPercent,
@@ -479,7 +480,7 @@ async function main() {
     if (!desktop) renderStats(s);
   });
 
-  await listen<HwSnapshot>("hw:update", (e) => {
+  await overlayWindow.listen<HwSnapshot>("overlay:hardware", (e) => {
     const repeated = e.payload.timestampMs != null && e.payload.timestampMs === lastHardware.timestampMs;
     lastHardwareAt = performance.now();
     lastHardware = e.payload;

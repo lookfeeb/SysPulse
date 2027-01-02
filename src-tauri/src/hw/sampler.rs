@@ -188,7 +188,7 @@ mod tests {
         let sampler = spawn(client.clone(), cfg.clone(), FanControlManager::new());
         let mut hw = sampler.subscribe();
         client.start();
-        let result = tokio::time::timeout(Duration::from_secs(55), async {
+        let result = tokio::time::timeout(Duration::from_secs(75), async {
             // The first frame after changing cadence can still be from the old schedule.
             let background = loop {
                 let s = hw.recv().await.unwrap();
@@ -231,6 +231,28 @@ mod tests {
                 if s.health.is_none() && s.storage_interval_ms==15000 {break;}
             }
             println!("left hardware page: storage 15000 ms, diagnostics disabled");
+
+            // Observe past both smart holds. Real background activity can keep
+            // the machine busy, so only assert the supported cadence bands.
+            let mut cpu = stats.subscribe();
+            cfg.apply_patch(json!({"general":{"samplingMode":"smart"}})).unwrap();
+            let start = Instant::now();
+            cpu.recv().await.unwrap(); // may straddle the mode change
+            while start.elapsed() < Duration::from_secs(20) {
+                let sample = cpu.recv().await.unwrap();
+                let period = sample.network.sample_interval_ms;
+                println!("smart background {period} ms, CPU {:.1}%, traffic {} B/s",
+                    sample.cpu.usage_percent, sample.network.total.bytes_sent_per_sec
+                        .saturating_add(sample.network.total.bytes_recv_per_sec));
+                assert!([500, 1000, 2000].iter().any(|ms| period.abs_diff(*ms) < 150));
+            }
+            policy::page(r#""dashboard""#);
+            for _ in 0..3 {
+                let period = cpu.recv().await.unwrap().network.sample_interval_ms;
+                println!("smart dashboard {period} ms");
+                assert!(period.abs_diff(500) < 150 || period.abs_diff(1000) < 150);
+            }
+            policy::page(r#""other""#);
         }).await;
         stats.shutdown().await;
         sampler.shutdown().await;

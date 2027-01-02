@@ -10,11 +10,36 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Keep the decimal and suffix at the same position from 0.0 to 100.0. */
-.dashboard-card .ant-statistic-content-value {
-  display: inline-block;
-  min-width: 4.55ch;
-  text-align: right;
+/* Stable line boxes. The first digit shares the title's left edge at any load. */
+.dashboard-metric-title,
+.dashboard-speed-label,
+.dashboard-card-lines {
+  color: rgba(0, 0, 0, 0.45);
+}
+
+.dashboard-percent {
+  margin-top: 4px;
+  font-size: 22px;
+  line-height: 34px;
+  white-space: nowrap;
+}
+
+.dashboard-card-lines {
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 19px;
+}
+
+.dashboard-card-lines > div {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dashboard-percent,
+.dashboard-speed-number,
+.dashboard-card-lines {
+  contain: layout paint;
 }
 
 .dashboard-card > .ant-card-body {
@@ -43,10 +68,12 @@
   gap: 8px;
   padding: 8px 10px;
   border-radius: 8px;
+  color: #3388cc;
   background: rgba(51, 136, 204, 0.055);
 }
 
 .dashboard-speed-value + .dashboard-speed-value {
+  color: #ff8844;
   background: rgba(255, 136, 68, 0.055);
 }
 

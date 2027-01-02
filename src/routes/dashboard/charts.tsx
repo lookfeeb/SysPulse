@@ -2,23 +2,17 @@ import { useLiveStore } from "@/stores/liveStore";
 import { useHwStore } from "@/stores/hwStore";
 import { fmtSpeed, fmtTemp } from "@/utils/format";
 import { useState } from "react";
-import { alignHistory, historyTimeline } from "./historyTimeline";
+import { historyPoints, readingAt, tracePath, WINDOW_MS, type ChartPoint } from "./historyTimeline";
 type SparklineSeries = {
   key: string;
   label: string;
   color: string;
-  values: Array<number | null | undefined>;
+  points: ChartPoint[];
+  maxGap: number;
   format: (value: number) => string;
   unit: "speed" | "percent" | "temp";
   axis: "left" | "right";
 };
-
-function seriesMax(values: Array<number | null | undefined>) {
-  return Math.max(
-    1,
-    ...values.filter((v): v is number => v != null && Number.isFinite(v)),
-  );
-}
 
 function niceTickMax(rawMax: number, unit: SparklineSeries["unit"]): number {
   if (unit === "percent") return 100;
@@ -28,30 +22,23 @@ function niceTickMax(rawMax: number, unit: SparklineSeries["unit"]): number {
     if (rawMax <= 90) return 90;
     return 100;
   }
-  // Use round steps within each speed unit.
-  const KB = 1024, MB = 1024 * 1024, GB = 1024 * 1024 * 1024;
-  if (rawMax < KB) return Math.ceil(rawMax / 100) * 100 || 100;
-  if (rawMax < MB) return Math.ceil(rawMax / KB / 100) * 100 * KB || KB;
-  if (rawMax < GB) return Math.ceil(rawMax / MB / 10) * 10 * MB || MB;
-  return Math.ceil(rawMax / GB) * GB;
-}
-
-function historyTimeLabel(index: number, timestamps: number[]) {
-  const secondsAgo = Math.round(((timestamps.at(-1) ?? 0) - (timestamps[index] ?? 0)) / 1000);
-  return secondsAgo <= 0 ? "最新采样" : `${secondsAgo} 秒前`;
+  // Continuous 1/2/5 scale across byte units. Crossing 1 KB/s must not
+  // compress the entire graph into a 100 KB/s range.
+  const step = 10 ** Math.floor(Math.log10(Math.max(100, rawMax)));
+  return step * (rawMax <= step ? 1 : rawMax <= 2 * step ? 2 : rawMax <= 5 * step ? 5 : 10);
 }
 
 export function NetworkChart() {
   const history = useLiveStore(s => s.history);
-  const timestamps = historyTimeline(history);
-  const live = alignHistory(history, timestamps, 6000);
+  const end = history.at(-1)?.timestampMs ?? 0;
   const networkSeries: SparklineSeries[] = [
     {
       key: "down",
       label: "下行",
       color: "#3388cc",
       unit: "speed",
-      values: live.map((s) => s?.network.total.bytesRecvPerSec),
+      points: historyPoints(history, end, s => s.network.total.bytesRecvPerSec),
+      maxGap: 6000,
       format: fmtSpeed,
       axis: "left",
     },
@@ -60,30 +47,30 @@ export function NetworkChart() {
       label: "上行",
       color: "#ff8844",
       unit: "speed",
-      values: live.map((s) => s?.network.total.bytesSentPerSec),
+      points: historyPoints(history, end, s => s.network.total.bytesSentPerSec),
+      maxGap: 6000,
       format: fmtSpeed,
       axis: "left",
     },
   ];
   return (
     <HistoryChart chartId="network" title="网络流量" subtitle="上下行使用同一速度刻度"
-      series={networkSeries} timestamps={timestamps} />
+      series={networkSeries} end={end} />
   );
 }
 
 export function SystemChart() {
   const history = useLiveStore(s => s.history);
   const hwHistory = useHwStore(s => s.history);
-  const timestamps = historyTimeline(history, hwHistory);
-  const live = alignHistory(history, timestamps, 6000);
-  const hardware = alignHistory(hwHistory, timestamps, 5000);
+  const end = Math.max(history.at(-1)?.timestampMs ?? 0, hwHistory.at(-1)?.timestampMs ?? 0);
   const systemSeries: SparklineSeries[] = [
     {
       key: "cpu-temp",
       label: "CPU 温度",
       color: "#d946ef",
       unit: "temp",
-      values: hardware.map((s) => s?.cpuTempC),
+      points: historyPoints(hwHistory, end, s => s.cpuTempC),
+      maxGap: 5000,
       format: fmtTemp,
       axis: "left",
     },
@@ -92,7 +79,8 @@ export function SystemChart() {
       label: "GPU 温度",
       color: "#22c55e",
       unit: "temp",
-      values: hardware.map((s) => s?.gpuTempC),
+      points: historyPoints(hwHistory, end, s => s.gpuTempC),
+      maxGap: 5000,
       format: fmtTemp,
       axis: "left",
     },
@@ -101,7 +89,8 @@ export function SystemChart() {
       label: "内存",
       color: "#64748b",
       unit: "percent",
-      values: live.map((s) => s?.memory.usedPercent),
+      points: historyPoints(history, end, s => s.memory.usedPercent),
+      maxGap: 6000,
       format: (value) => `${value.toFixed(0)}%`,
       axis: "right",
     },
@@ -109,7 +98,7 @@ export function SystemChart() {
 
   return (
     <HistoryChart chartId="system" title="系统状态" subtitle="左轴温度 · 右轴内存占用"
-      series={systemSeries} timestamps={timestamps} />
+      series={systemSeries} end={end} />
   );
 }
 
@@ -118,13 +107,13 @@ function HistoryChart({
   title,
   subtitle,
   series,
-  timestamps,
+  end,
 }: {
   chartId: string;
   title: string;
   subtitle: string;
   series: SparklineSeries[];
-  timestamps: number[];
+  end: number;
 }) {
   const [hoverAge, setHoverAge] = useState<number | null>(null);
   const [hiddenSeries, setHiddenSeries] = useState<Set<string>>(() => new Set());
@@ -137,16 +126,9 @@ function HistoryChart({
   const CHART_W = W - PAD_LEFT - PAD_RIGHT;
   const CHART_H = H - PAD_TOP - PAD_BOTTOM;
 
-  const availableSeries = series.filter((item) =>
-    item.values.some((value) => value != null && Number.isFinite(value)),
-  );
-  const visibleSeries = availableSeries.filter((item) => !hiddenSeries.has(item.key));
-  // Keep a constant time scale while the first minute fills. A stationary
-  // pointer tracks an age, not an array index that shifts as samples arrive.
-  const end = timestamps.at(-1) ?? 0;
-  const windowMs = 60_000;
-  let hoverIndex = hoverAge == null ? -1 : timestamps.length - 1;
-  while (hoverIndex >= 0 && timestamps[hoverIndex] > end - (hoverAge ?? 0)) hoverIndex--;
+  const availableSeries = series.filter(item => item.points.some(point => point.value != null));
+  const visibleSeries = availableSeries.filter(item => !hiddenSeries.has(item.key));
+  const hoverTime = hoverAge == null ? null : end - hoverAge;
 
   const toggleSeries = (key: string) => {
     setHiddenSeries((current) => {
@@ -160,7 +142,7 @@ function HistoryChart({
   const axisMax = (axis: "left" | "right") => {
     const axisSeries = visibleSeries.filter((item) => item.axis === axis);
     const unit = axisSeries[0]?.unit ?? "percent";
-    return niceTickMax(Math.max(1, ...axisSeries.map((item) => seriesMax(item.values))), unit);
+    return niceTickMax(Math.max(1, ...axisSeries.flatMap(item => item.points.map(p => p.value ?? 0))), unit);
   };
   const leftMax = axisMax("left");
   const rightMax = axisMax("right");
@@ -171,24 +153,7 @@ function HistoryChart({
     return PAD_TOP + CHART_H - ratio * CHART_H;
   };
 
-  const toX = (index: number) => PAD_LEFT + CHART_W * (1 - (end - timestamps[index]) / windowMs);
-
-  const toPath = (seriesItem: SparklineSeries) => {
-    const parts: string[] = [];
-    let connected = false;
-    for (const [index, value] of seriesItem.values.entries()) {
-      if (value == null || !Number.isFinite(value)) {
-        connected = false;
-        continue;
-      }
-      const x = toX(index).toFixed(1);
-      const y = toY(value, seriesItem).toFixed(1);
-      // A round zero-length segment keeps an isolated reading visible.
-      parts.push((connected ? "L" : "M") + x + "," + y + (connected ? "" : "l0,0"));
-      connected = true;
-    }
-    return parts.join(" ");
-  };
+  const toX = (time: number) => PAD_LEFT + CHART_W * (1 - (end - time) / WINDOW_MS);
 
   const primarySeries = visibleSeries.find((item) => item.axis === "left");
   const secondarySeries = visibleSeries.find((item) => item.axis === "right");
@@ -214,7 +179,7 @@ function HistoryChart({
     : [];
 
   // Use actual sample times, including variable collection intervals.
-  const durationSeconds = windowMs / 1000;
+  const durationSeconds = WINDOW_MS / 1000;
   const xTickCount = 4;
   const xTicks = Array.from({ length: xTickCount + 1 }, (_, i) => {
     const secAgo = durationSeconds * (1 - i / xTickCount);
@@ -223,26 +188,20 @@ function HistoryChart({
     return { x, label };
   });
 
-  const hover =
-    hoverIndex < 0
-      ? null
-      : {
-        lines: visibleSeries
-          .map((item) => {
-            const value = item.values[hoverIndex];
-            return value == null ? null : { ...item, value };
-          })
-          .filter((item): item is SparklineSeries & { value: number } => item != null),
-        x: toX(hoverIndex),
-        tooltipX: PAD_LEFT + CHART_W * (1 - (hoverAge ?? 0) / windowMs),
-      };
+  const hover = hoverTime == null ? null : {
+    lines: visibleSeries.flatMap(item => {
+      const value = readingAt(item.points, hoverTime, item.maxGap);
+      return value == null ? [] : [{ ...item, value }];
+    }),
+    x: toX(hoverTime),
+  };
 
   const updateHover = (clientX: number, svg: SVGSVGElement) => {
     const rect = svg.getBoundingClientRect();
     const x = ((clientX - rect.left) / rect.width) * W;
     const chartX = x - PAD_LEFT;
     const fraction = Math.min(1, Math.max(0, chartX / CHART_W));
-    setHoverAge(Math.round((1 - fraction) * durationSeconds) * 1000);
+    setHoverAge(Math.round((1 - fraction) * WINDOW_MS));
   };
 
   return (
@@ -254,7 +213,7 @@ function HistoryChart({
       <div className="dashboard-history-legend">
         {series.map((item) => {
           const hidden = hiddenSeries.has(item.key);
-          const latest = item.values.at(-1);
+          const latest = readingAt(item.points, end, item.maxGap);
           return (
             <button
               type="button"
@@ -366,7 +325,8 @@ function HistoryChart({
           {visibleSeries.map((item) => (
             <path
               key={item.key}
-              d={toPath(item)}
+              transform={`translate(${toX(item.points.at(-1)!.timestampMs)} 0)`}
+              d={tracePath(item.points, item.maxGap, CHART_W / WINDOW_MS, value => toY(value, item))}
               stroke={item.color}
               fill="none"
               strokeWidth={2.2}
@@ -420,8 +380,8 @@ function HistoryChart({
         </svg>
 
         {!!hover?.lines.length && (
-          <div className="dashboard-history-tooltip" style={{ left: `min(calc(${(hover.tooltipX / W) * 100}% + 10px), calc(100% - 178px))` }}>
-            <strong>{historyTimeLabel(hoverIndex, timestamps)}</strong>
+          <div className="dashboard-history-tooltip" style={{ left: `min(calc(${(hover.x / W) * 100}% + 10px), calc(100% - 178px))` }}>
+            <strong>{!hoverAge ? "最新采样" : `${(hoverAge / 1000).toFixed(1)} 秒前`}</strong>
             {hover.lines.map((item) => (
               <div key={item.key}>
                 <span><i style={{ background: item.color }} />{item.label}</span>

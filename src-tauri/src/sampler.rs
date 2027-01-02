@@ -1,34 +1,24 @@
-use crate::config::ConfigManager;
+mod adaptive;
+
+use crate::config::{schema::SamplingMode, ConfigManager};
 use crate::hw::policy;
 use crate::monitor::{MonitorRegistry, Snapshot};
 use crate::storage::{TrafficDelta, WriterHandle};
+use adaptive::{AdaptiveEngine, FAST_MS};
 use chrono::NaiveDate;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, mpsc};
-use tokio::time::{interval_at, Interval, MissedTickBehavior};
+use tokio::time::{sleep_until, Instant as Tick};
 
-fn sampling_interval(milliseconds: u64) -> Interval {
-    let period = Duration::from_millis(milliseconds.max(1));
-    let mut tick = interval_at(tokio::time::Instant::now() + period, period);
-    tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    tick
+fn deadline(start: Tick, period_ms: u64) -> Tick {
+    start + Duration::from_millis(period_ms.max(1))
 }
 
-// Move a deadline forward on demand, never postpone a scheduled tick.
-// Leave enough time between counter reads to compute a valid network rate.
-fn expedite(
-    tick: &mut Interval,
-    last: tokio::time::Instant,
-    scheduled_ms: &mut u64,
-    target_ms: u64,
-) {
-    let target_ms = target_ms.max(250);
-    if target_ms < *scheduled_ms {
-        *scheduled_ms = target_ms;
-        tick.reset_at(last + Duration::from_millis(target_ms));
-    }
+// Only advance the deadline. Counter reads need at least 200 ms between them.
+fn expedite(next: &mut Tick, last: Tick, target_ms: u64) {
+    *next = (*next).min(deadline(last, target_ms.max(250)));
 }
 
 #[cfg(test)]
@@ -52,182 +42,31 @@ mod interval_tests {
     }
 
     #[tokio::test]
-    async fn demand_only_advances_a_deadline_and_coalesces_bursts() {
-        let last = tokio::time::Instant::now() - Duration::from_millis(600);
-        let mut scheduled = 2000;
-        let mut tick = sampling_interval(scheduled);
-        expedite(&mut tick, last, &mut scheduled, 500);
-        expedite(&mut tick, last, &mut scheduled, 1000);
-        assert_eq!(scheduled, 500);
-        tokio::time::timeout(Duration::from_millis(200), tick.tick())
-            .await
-            .unwrap();
-        expedite(&mut tick, tokio::time::Instant::now(), &mut scheduled, 0);
-        assert_eq!(scheduled, 250);
-        assert!(tick.tick().now_or_never().is_none());
+    async fn initial_and_reconfigured_timers_wait_for_their_period() {
+        for milliseconds in [500, 1250, 5000] {
+            let start = Tick::now();
+            let next = deadline(start, milliseconds);
+            assert_eq!(next - start, Duration::from_millis(milliseconds));
+            assert!(Box::pin(sleep_until(next)).now_or_never().is_none());
+        }
     }
 
     #[tokio::test]
-    async fn initial_and_reconfigured_timers_wait_for_their_period() {
-        for milliseconds in [5000, 6000, 7000] {
-            let mut tick = sampling_interval(milliseconds);
-            assert!(tick.tick().now_or_never().is_none());
-        }
+    async fn demand_only_advances_a_deadline_and_coalesces_bursts() {
+        let last = Tick::now() - Duration::from_millis(600);
+        let mut next = last + Duration::from_secs(2);
+        expedite(&mut next, last, 500);
+        expedite(&mut next, last, 1000);
+        assert_eq!(next, last + Duration::from_millis(500));
+        tokio::time::timeout(Duration::from_millis(200), sleep_until(next))
+            .await
+            .unwrap();
+        let last = Tick::now();
+        next = last + Duration::from_secs(2);
+        expedite(&mut next, last, 0);
+        assert_eq!(next, last + Duration::from_millis(250));
+        assert!(Box::pin(sleep_until(next)).now_or_never().is_none());
     }
-}
-
-// ─── Adaptive Interval Engine ───────────────────────────────────────────────
-//
-// Multi-signal EWMA-based adaptive sampling algorithm.
-//
-// Design goals:
-//   1. React quickly to bursts (network spikes, CPU jumps)
-//   2. Decay slowly to conserve resources during idle
-//   3. Avoid oscillation (hysteresis + smoothing)
-//   4. Minimal per-tick overhead (no allocations, O(1) math)
-//
-// Signals tracked (each with independent EWMA):
-//   - CPU usage (0–100%)
-//   - Network throughput (bytes/sec, combined up+down)
-//   - Rate-of-change of CPU (derivative, detects sudden jumps)
-//   - Rate-of-change of network (derivative)
-//
-// The final interval is computed as:
-//   activity_score = weighted_blend(cpu_signal, net_signal, cpu_delta, net_delta)
-//   target_interval = MAX - (MAX - MIN) * activity_score^CURVE_EXP
-//   actual_interval = ewma_smooth(current, target, SMOOTHING_FACTOR)
-//   actual_interval = clamp(actual_interval, MIN, MAX)
-//
-// The exponential curve (CURVE_EXP < 1) makes the system more responsive
-// at low activity levels, ensuring even moderate load triggers faster sampling.
-
-const ADAPTIVE_MIN_MS: u64 = 500;
-const ADAPTIVE_MAX_MS: u64 = 2000;
-
-/// EWMA smoothing factor for individual signals (higher = more responsive)
-const SIGNAL_ALPHA: f64 = 0.3;
-
-/// EWMA smoothing factor for the output interval (lower = smoother transitions)
-const INTERVAL_ALPHA_UP: f64 = 0.6; // speed up quickly
-const INTERVAL_ALPHA_DOWN: f64 = 0.15; // slow down gradually (hysteresis)
-
-/// Curve exponent: <1 makes it more aggressive at low activity
-const CURVE_EXP: f64 = 0.7;
-
-/// Signal weights (must sum to 1.0)
-const W_CPU: f64 = 0.30;
-const W_NET: f64 = 0.30;
-const W_CPU_DELTA: f64 = 0.20;
-const W_NET_DELTA: f64 = 0.20;
-
-/// Normalization constants
-const CPU_FULL: f64 = 100.0;
-const NET_FULL: f64 = 10_000_000.0; // 10 MB/s = "full" activity
-const DELTA_CPU_FULL: f64 = 30.0; // 30% jump per tick = max delta signal
-const DELTA_NET_FULL: f64 = 5_000_000.0; // 5 MB/s change per tick = max
-
-struct AdaptiveEngine {
-    /// Smoothed CPU usage (0..1)
-    ewma_cpu: f64,
-    /// Smoothed network throughput (0..1)
-    ewma_net: f64,
-    /// Smoothed CPU rate-of-change (0..1)
-    ewma_cpu_delta: f64,
-    /// Smoothed network rate-of-change (0..1)
-    ewma_net_delta: f64,
-    /// Previous raw CPU value for delta computation
-    prev_cpu: f64,
-    /// Previous raw net value for delta computation
-    prev_net: f64,
-    /// Current smoothed interval in ms (f64 for precision)
-    smoothed_interval: f64,
-    /// Whether we have at least one prior sample
-    initialized: bool,
-}
-
-impl AdaptiveEngine {
-    fn new() -> Self {
-        Self {
-            ewma_cpu: 0.0,
-            ewma_net: 0.0,
-            ewma_cpu_delta: 0.0,
-            ewma_net_delta: 0.0,
-            prev_cpu: 0.0,
-            prev_net: 0.0,
-            smoothed_interval: ADAPTIVE_MAX_MS as f64,
-            initialized: false,
-        }
-    }
-
-    /// Feed a new snapshot and return the recommended interval in ms.
-    fn update(&mut self, snap: &Snapshot) -> u64 {
-        let raw_cpu = snap.cpu.usage_percent as f64;
-        let raw_net =
-            (snap.network.total.bytes_recv_per_sec + snap.network.total.bytes_sent_per_sec) as f64;
-
-        if !self.initialized {
-            // First sample: initialize without delta
-            self.ewma_cpu = (raw_cpu / CPU_FULL).min(1.0);
-            self.ewma_net = (raw_net / NET_FULL).min(1.0);
-            self.prev_cpu = raw_cpu;
-            self.prev_net = raw_net;
-            self.initialized = true;
-            // Start at a middle ground
-            self.smoothed_interval = (ADAPTIVE_MIN_MS + ADAPTIVE_MAX_MS) as f64 / 2.0;
-            return self.smoothed_interval as u64;
-        }
-
-        // Compute deltas (absolute change since last tick)
-        let delta_cpu = (raw_cpu - self.prev_cpu).abs();
-        let delta_net = (raw_net - self.prev_net).abs();
-        self.prev_cpu = raw_cpu;
-        self.prev_net = raw_net;
-
-        // Update EWMAs (normalize to 0..1 range)
-        self.ewma_cpu = ewma(self.ewma_cpu, (raw_cpu / CPU_FULL).min(1.0), SIGNAL_ALPHA);
-        self.ewma_net = ewma(self.ewma_net, (raw_net / NET_FULL).min(1.0), SIGNAL_ALPHA);
-        self.ewma_cpu_delta = ewma(
-            self.ewma_cpu_delta,
-            (delta_cpu / DELTA_CPU_FULL).min(1.0),
-            SIGNAL_ALPHA,
-        );
-        self.ewma_net_delta = ewma(
-            self.ewma_net_delta,
-            (delta_net / DELTA_NET_FULL).min(1.0),
-            SIGNAL_ALPHA,
-        );
-
-        // Weighted activity score (0..1)
-        let score = (W_CPU * self.ewma_cpu
-            + W_NET * self.ewma_net
-            + W_CPU_DELTA * self.ewma_cpu_delta
-            + W_NET_DELTA * self.ewma_net_delta)
-            .clamp(0.0, 1.0);
-
-        // Apply curve: score^0.7 makes moderate activity (0.3) map to ~0.41
-        let curved = score.powf(CURVE_EXP);
-
-        // Target interval: high activity → MIN, low activity → MAX
-        let range = (ADAPTIVE_MAX_MS - ADAPTIVE_MIN_MS) as f64;
-        let target = ADAPTIVE_MAX_MS as f64 - range * curved;
-
-        // Asymmetric smoothing: speed up fast, slow down gradually
-        let alpha = if target < self.smoothed_interval {
-            INTERVAL_ALPHA_UP
-        } else {
-            INTERVAL_ALPHA_DOWN
-        };
-        self.smoothed_interval = ewma(self.smoothed_interval, target, alpha);
-
-        // Quantize to 50ms steps to avoid excessive timer resets
-        let quantized = ((self.smoothed_interval / 50.0).round() * 50.0) as u64;
-        quantized.clamp(ADAPTIVE_MIN_MS, ADAPTIVE_MAX_MS)
-    }
-}
-
-#[inline]
-fn ewma(prev: f64, new_val: f64, alpha: f64) -> f64 {
-    prev + alpha * (new_val - prev)
 }
 
 #[derive(Clone)]
@@ -245,6 +84,26 @@ impl SamplerHandle {
     pub fn subscribe(&self) -> broadcast::Receiver<Snapshot> {
         self.bus.subscribe()
     }
+}
+
+fn sample_interval(
+    cfg: &crate::config::AppConfig,
+    engine: &mut AdaptiveEngine,
+    now: Instant,
+    snap: &Snapshot,
+) -> u64 {
+    let total = &snap.network.total;
+    let traffic = total
+        .bytes_recv_per_sec
+        .saturating_add(total.bytes_sent_per_sec);
+    let cpu = snap.cpu.usage_percent;
+    policy::observe(cpu, traffic);
+    let adaptive = if cfg.general.mode() == SamplingMode::Smart {
+        engine.update(now, cpu, traffic)
+    } else {
+        FAST_MS
+    };
+    policy::system_ms(cfg, adaptive)
 }
 
 pub fn spawn(config: Arc<ConfigManager>, writer: WriterHandle) -> SamplerHandle {
@@ -269,52 +128,41 @@ pub fn spawn(config: Arc<ConfigManager>, writer: WriterHandle) -> SamplerHandle 
             }
         };
         let mut current_cfg = initial_cfg;
-        let mut current_interval_ms = policy::system_ms(&current_cfg, ADAPTIVE_MAX_MS);
-        let mut tick = sampling_interval(current_interval_ms);
-        let mut adaptive_engine = AdaptiveEngine::new();
+        let mut last_sample = Tick::now();
+        let mut adaptive_engine = AdaptiveEngine::new(last_sample.into_std());
 
         // Per-luid prev totals to compute deltas for persistence (separate from
         // per-second rate computation in the collector).
         let mut delta_tracker = TrafficDeltaTracker::new();
 
-        let mut scheduled_ms = current_interval_ms;
-        let mut last_sample = tokio::time::Instant::now();
         // Immediately perform first sample so UI gets data ASAP (don't wait for first tick),
         // and initialize persistence baselines so the next sample records real deltas.
-        {
-            let snap = registry.sample(Instant::now(), &current_cfg);
+        let mut next = {
+            let now = last_sample.into_std();
+            let snap = registry.sample(now, &current_cfg);
+            let interval = sample_interval(&current_cfg, &mut adaptive_engine, now, &snap);
             delta_tracker.observe(&snap, &writer).await;
             let _ = bus_for_task.send(snap);
-        }
+            deadline(last_sample, interval)
+        };
 
         loop {
             tokio::select! {
                 _ = policy::SYSTEM_WAKE.notified() => {
-                    let demand = if policy::take_system_refresh() {
+                    let mut demand = policy::wake_ms(&current_cfg);
+                    if policy::take_system_refresh() {
                         registry.invalidate_memory();
-                        adaptive_engine = AdaptiveEngine::new();
-                        250
-                    } else {
-                        policy::system_ms(&current_cfg, current_interval_ms)
-                    };
-                    expedite(&mut tick, last_sample, &mut scheduled_ms, demand);
-                }
-                _ = tick.tick() => {
-                    last_sample = tokio::time::Instant::now();
-                    let snap = registry.sample(Instant::now(), &current_cfg);
-
-                    let total = &snap.network.total;
-                    policy::observe(snap.cpu.usage_percent, total.bytes_recv_per_sec.saturating_add(total.bytes_sent_per_sec));
-                    let target = policy::system_ms(&current_cfg, adaptive_engine.update(&snap));
-                    // Quantize EWMA noise without rounding user-entered periods.
-                    let target = if current_cfg.general.mode() == crate::config::schema::SamplingMode::Smart {
-                        (target + 50) / 100 * 100
-                    } else { target };
-                    scheduled_ms = target;
-                    if target != current_interval_ms {
-                        current_interval_ms = target;
-                        tick = sampling_interval(target);
+                        adaptive_engine = AdaptiveEngine::new(Instant::now());
+                        demand = 250;
                     }
+                    expedite(&mut next, last_sample, demand);
+                }
+                _ = sleep_until(next) => {
+                    last_sample = Tick::now();
+                    let now = last_sample.into_std();
+                    let snap = registry.sample(now, &current_cfg);
+                    let target = sample_interval(&current_cfg, &mut adaptive_engine, now, &snap);
+                    next = deadline(last_sample, target);
                     delta_tracker.observe(&snap, &writer).await;
 
                     let _ = bus_for_task.send(snap);
@@ -329,10 +177,13 @@ pub fn spawn(config: Arc<ConfigManager>, writer: WriterHandle) -> SamplerHandle 
                         Err(broadcast::error::RecvError::Closed) => break,
                     };
                     if current_cfg.general != new_cfg.general {
-                        adaptive_engine = AdaptiveEngine::new();
-                        current_interval_ms = policy::system_ms(&new_cfg, ADAPTIVE_MAX_MS);
-                        scheduled_ms = current_interval_ms;
-                        tick = sampling_interval(current_interval_ms);
+                        let now = Tick::now();
+                        adaptive_engine = AdaptiveEngine::new(now.into_std());
+                        next = deadline(now, policy::system_ms(&new_cfg, FAST_MS));
+                    } else if current_cfg.network != new_cfg.network && new_cfg.general.mode() == SamplingMode::Smart {
+                        // A different set of interfaces has a different throughput baseline.
+                        adaptive_engine = AdaptiveEngine::new(Instant::now());
+                        expedite(&mut next, last_sample, FAST_MS);
                     }
                     if let Err(e) = registry.reconfigure(&new_cfg) {
                         tracing::warn!(?e, "registry reconfigure failed");

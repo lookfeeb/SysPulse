@@ -50,9 +50,30 @@ pub fn process_changed() {
     }
 }
 
+fn active_page() -> bool {
+    PAGE.load(Relaxed) != 0 && crate::ipc::events::is_config_window_visible()
+}
+
 pub fn system_ms(cfg: &AppConfig, adaptive: u64) -> u64 {
-    let active = PAGE.load(Relaxed) != 0 && crate::ipc::events::is_config_window_visible();
-    let burst = PROCESS_CHANGE.swap(false, Relaxed);
+    interval_ms(cfg, active_page(), adaptive)
+}
+
+// A process notification is only a hint. Probe once without extending the
+// high-load hold, even when many short-lived processes start together.
+pub fn wake_ms(cfg: &AppConfig) -> u64 {
+    let process = PROCESS_CHANGE.swap(false, Relaxed);
+    let active = active_page();
+    let probe = if process {
+        1000
+    } else if active {
+        500
+    } else {
+        2000
+    };
+    interval_ms(cfg, active, probe)
+}
+
+fn interval_ms(cfg: &AppConfig, active: bool, adaptive: u64) -> u64 {
     use SamplingMode::*;
     match cfg.general.mode() {
         Manual => cfg.general.sample_interval_ms.into(),
@@ -64,8 +85,7 @@ pub fn system_ms(cfg: &AppConfig, adaptive: u64) -> u64 {
                 2000
             }
         }
-        Smart if active => 500,
-        Smart if burst => adaptive.min(1000),
+        Smart if active => adaptive.min(1000),
         Smart => adaptive,
     }
 }
@@ -144,6 +164,29 @@ mod tests {
         assert_eq!(system_ms(&c, 2000), 500);
         assert_eq!(flags(&c, false, 0, false, false), EXTENDED | COMPACT);
     }
+    #[test]
+    fn foreground_caps_only_smart_idle_and_eco_intervals() {
+        let mut c = AppConfig::default();
+        for (mode, expected) in [
+            (SamplingMode::Smart, [500, 1000, 500, 2000]),
+            (SamplingMode::Eco, [1000, 1000, 2000, 2000]),
+            (SamplingMode::Manual, [1250; 4]),
+            (SamplingMode::Realtime, [500; 4]),
+        ] {
+            c.general.sampling_mode = Some(mode);
+            c.general.sample_interval_ms = 1250;
+            assert_eq!(
+                [
+                    interval_ms(&c, true, 500),
+                    interval_ms(&c, true, 2000),
+                    interval_ms(&c, false, 500),
+                    interval_ms(&c, false, 2000),
+                ],
+                expected
+            );
+        }
+    }
+
     #[test]
     fn independent_demand_and_safety() {
         let mut c = AppConfig::default();

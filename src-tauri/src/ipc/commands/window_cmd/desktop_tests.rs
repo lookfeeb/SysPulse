@@ -527,6 +527,41 @@ fn packaged_dashboard_styles() {
                         getComputedStyle(menu).display,
                         menu.getBoundingClientRect().right <= card.getBoundingClientRect().left,
                         getComputedStyle(card).backgroundColor, blocked];
+                    const readings = [...document.querySelectorAll('.dashboard-percent')];
+                    const nodes = readings.map(n => n.firstChild);
+                    const cards = [...document.querySelectorAll('.dashboard-card, .dashboard-history-panel')];
+                    const layoutKey = () => JSON.stringify(cards.map(n => n.getBoundingClientRect()));
+                    const initial = layoutKey();
+                    let stable = true;
+                    let flashes = 0, lostModel = 0;
+                    const totals = document.querySelectorAll('.dashboard-card-lines')[3];
+                    const model = document.querySelectorAll('.dashboard-card-lines')[2].lastElementChild;
+                    new MutationObserver(records => {
+                        for (const change of records) {
+                            if (totals.contains(change.target) && change.oldValue?.includes('--')) flashes++;
+                            if (model.contains(change.target) && change.oldValue === 'Test GPU') lostModel++;
+                        }
+                    }).observe(document.querySelector('.dashboard-metric-grid'), {
+                        subtree: true, characterData: true, characterDataOldValue: true
+                    });
+                    new MutationObserver(() => {
+                        stable &&= readings.length === 3 && layoutKey() === initial && cards.every(n => n.isConnected)
+                            && readings.every((n, i) => {
+                                const range = document.createRange();
+                                range.selectNodeContents(n);
+                                return n.isConnected && n.firstChild === nodes[i] &&
+                                    range.getBoundingClientRect().left === n.previousElementSibling.getBoundingClientRect().left;
+                            });
+                    }).observe(document.querySelector('.dashboard-history-grid'), {
+                        subtree: true, attributes: true, attributeFilter: ['d'], childList: true
+                    });
+                    window.reportDashboard = () => {
+                        const charts = document.querySelectorAll('.dashboard-history-chart');
+                        const count = path => path?.getAttribute('d').match(/[ML]/g)?.length ?? 0;
+                        const network = count(charts[0].querySelector('path'));
+                        const memory = count(charts[1].querySelector('path:last-of-type'));
+                        document.title = 'samples=' + [network, memory, stable, flashes, lostModel, model.textContent].join('|');
+                    };
                     document.title = 'styles=' + result.join('|');
                 }, 250);
             });
@@ -534,7 +569,7 @@ fn packaged_dashboard_styles() {
         "#,
         )
         .on_document_title_changed(move |_, title| {
-            if title.starts_with("styles=") {
+            if title.starts_with("styles=") || title.starts_with("samples=") {
                 let _ = sender.send(title);
             }
         })
@@ -545,10 +580,52 @@ fn packaged_dashboard_styles() {
         result = receiver.try_recv().ok();
         result.is_some()
     });
+    // Exercise the production CPU, memory and network collector in the isolated
+    // WebView. No helper, fan control, history writer or user config is needed.
+    let config = crate::config::AppConfig::default();
+    let mut monitor = crate::monitor::MonitorRegistry::build(&config).unwrap();
+    let mut count = 0;
+    let mut next = Instant::now();
+    let mut report = String::new();
+    pump_until(&mut app, |app| {
+        if count < 10 && Instant::now() >= next {
+            let snap = monitor.sample(Instant::now(), &config);
+            // Exercise both the compact overlay and full dashboard events.
+            // Directly emitting only to CONFIG_LABEL masks cross-window delivery.
+            crate::ipc::events::emit_stats(app.handle(), &snap);
+            crate::ipc::events::emit_hw_update(
+                app.handle(),
+                &crate::hw::HwSnapshot {
+                    timestamp_ms: snap.timestamp_ms,
+                    gpus: vec![crate::hw::GpuHw {
+                        name: "Test GPU".into(),
+                        usage_percent: Some(23.),
+                        temp_c: Some(25.),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            );
+            count += 1;
+            // Exercise smart foreground cadence changes without remounting cards.
+            let period = if (4..=6).contains(&count) { 1000 } else { 500 };
+            next = Instant::now() + Duration::from_millis(period);
+        }
+        if count == 10 && Instant::now() >= next {
+            view.eval("window.reportDashboard()").unwrap();
+            count += 1;
+        }
+        for message in receiver.try_iter() {
+            report = message;
+        }
+        report.starts_with("samples=")
+    });
     view.destroy().unwrap();
     pump_until(&mut app, |app| app.webview_windows().is_empty());
     drop(app);
     let _ = std::fs::remove_dir_all(profile);
+    eprintln!("network | memory | stable | blank totals | GPU resets | model: {report}");
+    assert_eq!(report, "samples=10|10|true|0|0|Test GPU");
     assert_eq!(
         result.unwrap(),
         "styles=flex|flex|true|rgb(255, 255, 255)|0"

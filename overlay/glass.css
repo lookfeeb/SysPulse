@@ -24,15 +24,14 @@ body.island.compact #root[data-tone] .trend-card {color:var(--ink);background:no
 body.island.expanded #root[data-tone] .island-panel[data-view]{--secondary:var(--ink);--glass:linear-gradient(148deg,#ffffff0e,transparent 76%),var(--surface)}
 .system-list:not(:empty),.reminders:not(:empty){max-height:110px;overflow:auto;scrollbar-width:thin;font-size:11px;padding:6px 3px;color:var(--ink)}
 .system-list p,.system-list section,.reminders section {white-space:pre-line;overflow-wrap:anywhere;background:var(--chip);border-radius:10px;padding:6px;margin:2px 0}
-.system-list button,.reminders button,.notice-actions select {display:block;color:var(--accent);font:inherit;padding:3px;max-width:100%;border:none;background:transparent}
+.system-list button,.reminders button {display:block;color:var(--accent);font:inherit;padding:3px;max-width:100%;border:none;background:transparent}
 .system-list small {display:block}
 @media (min-height:600px) {
   .system-list:not(:empty):last-child,.system-list:not(:empty):has(+ .reminders:empty) {max-height:200px}
 }
 
 .notice-row[data-priority="3"] .notice-meta span:first-child{color:#e75a43}
-.notice-actions {flex-wrap:wrap}
 .reminder-picker {display:inline-flex;flex-wrap:wrap;gap:3px}
 .reminder-picker input {max-width:62px}
-.reminder-picker select,.notice-priority {font-size:11px;max-width:110px;background:var(--chip);color:var(--ink);border-radius:8px}
-.reminder-picker option,.notice-priority option{background:var(--surface);color:var(--ink)}
+.reminder-picker select {font-size:11px;max-width:110px;background:var(--chip);color:var(--ink);border-radius:8px}
+.reminder-picker option{background:var(--surface);color:var(--ink)}

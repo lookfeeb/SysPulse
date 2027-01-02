@@ -1903,6 +1903,17 @@ export async function checkCodexReplies() {
       click('[aria-label="返回通知中心"]');
       if (!readingAt || panel.querySelector(".detailed .notice-copy")?.scrollTop !== readingAt)
         throw new Error("Reply reading position lost " + edge);
+      const restored = panel.querySelector<HTMLElement>(".detailed")!;
+      const reminder = restored.querySelector<HTMLSelectElement>(".reminder-picker select")!;
+      reminder.value = "custom";
+      reminder.dispatchEvent(new Event("change"));
+      const bounds = restored.getBoundingClientRect();
+      const controls = restored.querySelector<HTMLElement>(".notice-actions")!.getBoundingClientRect();
+      const body = restored.querySelector<HTMLElement>(".notice-copy")!.getBoundingClientRect();
+      if (!restored.querySelector(".reminder-picker input") || body.bottom > controls.top ||
+          controls.bottom > bounds.bottom || restored.scrollWidth > restored.clientWidth) {
+        throw new Error("Custom reminder clipped or overlapping reply " + edge);
+      }
       click(".history-back");
       await fixture.preferences({ privatePreviews: true });
       if (panel.textContent?.includes("回复，") || panel.querySelector(".reply-excerpt")) throw new Error("Private recent");

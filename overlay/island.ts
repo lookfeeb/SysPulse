@@ -49,6 +49,10 @@ const paths = {
   check: "m5 12 5 5 9-10",
   checks: "m2 12 4.5 4.5L16 7m-5 7 2.5 2.5L23 7",
   down: "m6 9 6 6 6-6",
+  arrow: "M4 12h16m-7-7 7 7-7 7",
+  muted: "M3 3l18 18M6.3 6.3A8 8 0 0 0 5 11c0 3-2 4-2 6h14M10 20q2 2 4 0M9.5 3.5A7 7 0 0 1 19 10v2l1 2",
+  clock: "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM12 6v6l4 2",
+  flag: "M5 21V4c5-4 9 4 15 0v11c-6 4-10-4-15 0",
 };
 
 function symbol(name: keyof typeof paths) {
@@ -671,6 +675,12 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     timer = window.setTimeout(close, duration);
   }
 
+  function noticeChoice(select: HTMLSelectElement, icon: "flag" | "bell") {
+    const label = element("label", "notice-choice");
+    label.append(symbol(icon), select, symbol("down"));
+    return label;
+  }
+
   function historyItem(n: Notice) {
     const item = row(n);
     historyRows.set(item, n);
@@ -702,8 +712,9 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
       primary.click();
     });
     const content = element("div", "notice-content");
+    const actions = element("div", "notice-actions");
+    const options = element("div", "notice-options");
     if (n.kind !== "preview" && n.kind !== "local") {
-      const actions = element("div", "notice-actions");
       const pin = noticePin(n, config?.trayPins ?? []);
       if (coding) {
         actions.append(button("notice-launch", "查看会话", () => openNotice(n)));
@@ -734,6 +745,7 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
         });
         actions.append(launch);
       }
+      actions.querySelector(".notice-launch")?.append(symbol("arrow"));
       const key = sourceKey(n);
       const muted = config?.mutedSources ?? [];
       const silent = muted.includes(key);
@@ -754,7 +766,10 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
         const next = durations[durations.indexOf(ms) + 1] ?? 0;
         void savePreference({noticeRules:changeDuration(rules, key, next)}, timing);
       });
+      mute.prepend(symbol(silent ? "bell" : "muted"));
+      timing.prepend(symbol("clock"));
       timing.title = "单击切换此来源的横幅停留时间";
+      timing.ariaLabel = "横幅停留时间，" + timing.textContent;
       actions.append(mute, timing);
       if(enabled(config,"priority")){
         const select=element("select","notice-priority");
@@ -764,19 +779,27 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
         const option="priority."+key;
         select.value=config?.islandOptions?.[option]??"";
         select.onchange=()=>void savePreference({islandOptions:{...config?.islandOptions,[option]:select.value}},timing);
-        actions.append(select);
+        options.append(noticeChoice(select, "flag"));
       }
-      if (!group) actions.append(button("notice-source", "同来源", () => showHistory(n, feed)));
-      content.append(actions);
+      if (!group) options.append(button("notice-source", "同来源", () => showHistory(n, feed)));
     }
-    if(enabled(config,"snooze") && n.kind!=="preview"){
-      const actions=content.querySelector(".notice-actions")??element("div","notice-actions");
-      const result=element("small","");
-      actions.append(reminderPicker(minutes=>{
-        void later.schedule(n,minutes).then(()=>{result.textContent="已设置";refit();},()=>{result.textContent="保存失败";refit();});
-      },refit),result);
-      content.append(actions);
+    if (enabled(config, "snooze") && n.kind !== "preview") {
+      const result = element("small", "notice-result");
+      result.setAttribute("role", "status");
+      const picker = reminderPicker(minutes => {
+        void later.schedule(n, minutes).then(() => {
+          result.textContent = "已设置";
+          refit();
+        }, () => {
+          result.textContent = "保存失败";
+          refit();
+        });
+      }, refit);
+      picker.prepend(noticeChoice(picker.querySelector("select")!, "bell"));
+      options.append(picker, result);
     }
+    if (options.childElementCount) actions.append(options);
+    if (actions.childElementCount) content.append(actions);
     item.append(content);
     return item;
   }

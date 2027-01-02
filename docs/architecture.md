@@ -79,8 +79,9 @@ AI 模块使用独立 `AiState` 和数据目录。MCP 配置适配 Kiro、Codex�
 
 | 事件 | 用途 |
 | --- | --- |
-| `stats:update` | CPU、内存和网络快照，驱动概览及悬浮窗 |
-| `hw:update`、`hw:helper-status` | 硬件数据、helper 生命周期和显示新鲜度 |
+| `stats:update`、`hw:update` | 主窗口订阅的完整系统和硬件快照，包含采样时间、累计流量及设备详情 |
+| `overlay:stats`、`overlay:hardware` | 各悬浮窗按窗口标签订阅精简读数，与主窗口分开传输 |
+| `hw:helper-status` | 所有窗口共享的硬件模块运行状态 |
 | `config:changed`、`overlay:config-changed` | 配置状态及悬浮窗显示项更新 |
 | `fan-control:changed` | 风扇控制状态 |
 | `cleanup:scan-progress`、`cleanup:progress` | 扫描与清理任务进度 |

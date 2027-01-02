@@ -1,218 +1,150 @@
-import type { DiskHw, GpuHw } from "@/bindings";
-import { fmtBytes, fmtSpeed, fmtTemp, maxValid, sumValid } from "@/utils/format";
-import { Card, Statistic, Tooltip, Typography } from "antd";
-import { type ReactNode } from "react";
-import { firstText, joinLines } from './helpers';
-export function MetricCard({
-  title,
-  value,
-  precision,
-  suffix,
-  lines,
-  details,
-}: {
+import type { ComponentType } from "react";
+import { Card, Tooltip } from "antd";
+import { useTranslation } from "react-i18next";
+import { useShallow } from "zustand/react/shallow";
+import { useHwStore } from "@/stores/hwStore";
+import { useLiveStore } from "@/stores/liveStore";
+import { fmtBytes, fmtFreq, fmtSpeed, fmtTemp, maxValid, sumValid } from "@/utils/format";
+import { firstText, joinLines } from "./helpers";
+
+type ReadingProps = { details?: boolean };
+
+// Sampling only updates the readout. The card, tooltip trigger and title stay
+// outside the subscriptions, and a closed tooltip has no live subscribers.
+export function MetricCard({ title, reading: Reading, wide }: {
   title: string;
-  value: number;
-  precision?: number;
-  suffix?: string;
-  lines: string[];
-  details: string[];
+  reading: ComponentType<ReadingProps>;
+  wide?: boolean;
 }) {
   return (
-    <Tooltip title={joinLines(details)}>
-      <Card
-        className="dashboard-card dashboard-card--third"
-        styles={{ body: { minWidth: 0 } }}
-      >
-        <Statistic title={title} value={value} precision={precision} suffix={suffix} />
-        <CardLines lines={lines} />
+    <Tooltip title={<Reading details />} destroyOnHidden
+      styles={{ root: { width: 220, fontVariantNumeric: "tabular-nums" } }}>
+      <Card className={`dashboard-card dashboard-card--${wide ? "half" : "third"}`}>
+        <div className="dashboard-metric-title">{title}</div>
+        <Reading />
       </Card>
     </Tooltip>
   );
 }
 
-export function NetworkCard({
-  down,
-  up,
-  totalDown,
-  totalUp,
-}: {
-  down: number;
-  up: number;
-  totalDown: number;
-  totalUp: number;
-}) {
-  return (
-    <Tooltip
-      title={joinLines([
-        `下行速度：${fmtSpeed(down)}`,
-        `上行速度：${fmtSpeed(up)}`,
-        `下行累计：${fmtBytes(totalDown)}`,
-        `上行累计：${fmtBytes(totalUp)}`,
-      ])}
-    >
-      <Card
-        className="dashboard-card dashboard-card--half"
-        styles={{ body: { minWidth: 0 } }}
-      >
-        <Typography.Text type="secondary">网速</Typography.Text>
-        <SpeedRow>
-          <SpeedValue label="↓" value={fmtSpeed(down)} color="#3388cc" />
-          <SpeedValue label="↑" value={fmtSpeed(up)} color="#ff8844" />
-        </SpeedRow>
-        <CardLines
-          lines={[
-            `下行累计 ${fmtBytes(totalDown)}`,
-            `上行累计 ${fmtBytes(totalUp)}`,
-          ]}
-        />
-      </Card>
-    </Tooltip>
-  );
+function percent(value?: number | null) {
+  return value != null && Number.isFinite(value) ? `${value.toFixed(1)}%` : "--";
 }
 
-export function GpuCard({ gpus }: { gpus: GpuHw[] }) {
-  const usage = maxValid(gpus.map((gpu) => gpu.usagePercent));
-  const temp = maxValid(gpus.map((gpu) => gpu.tempC));
-  const memUsed = sumValid(gpus.map((gpu) => gpu.memUsedMb));
-  const memTotal = sumValid(gpus.map((gpu) => gpu.memTotalMb));
-
-  return (
-    <Tooltip
-      title={joinLines([
-        `显卡占用：${usage == null ? "--" : `${usage.toFixed(1)}%`}`,
-        `显卡温度：${fmtTemp(temp)}`,
-        `显存：${memUsed != null && memTotal != null
-          ? `${memUsed.toFixed(0)} / ${memTotal.toFixed(0)} MB`
-          : "--"
-        }`,
-        `数量：${gpus.length}`,
-        ...gpus.map((gpu) => gpu.name || `GPU ${gpu.index}`),
-      ])}
-    >
-      <Card
-        className="dashboard-card dashboard-card--third"
-        styles={{ body: { minWidth: 0 } }}
-      >
-        <Statistic title="显卡" value={usage ?? "--"} precision={1} suffix={usage == null ? undefined : "%"} />
-        <CardLines
-          lines={[
-            `温度 ${fmtTemp(temp)} · 显存 ${memUsed != null && memTotal != null
-              ? `${memUsed.toFixed(0)} / ${memTotal.toFixed(0)} MB`
-              : "--"
-            }`,
-            firstText(gpus.map((gpu) => gpu.name)),
-          ]}
-        />
-      </Card>
-    </Tooltip>
-  );
+function PercentReading({ value, first, second }: { value: string; first: string; second: string }) {
+  return <>
+    <div className="dashboard-percent">{value}</div>
+    <CardLines first={first} second={second} />
+  </>;
 }
 
-export function DiskCard({ disks }: { disks: DiskHw[] }) {
-  const read = sumValid(disks.map((disk) => disk.readBytesPerSec));
-  const write = sumValid(disks.map((disk) => disk.writeBytesPerSec));
-  const primaryDisk = disks.find(
-    (disk) =>
-      disk.totalBytes > 0 &&
-      disk.usedBytes != null &&
-      Number.isFinite(disk.usedBytes),
-  );
-  const temp = maxValid(disks.map((disk) => disk.tempC));
-  const available =
-    primaryDisk && primaryDisk.usedBytes != null
-      ? Math.max(0, primaryDisk.totalBytes - primaryDisk.usedBytes)
-      : null;
-  const spaceText =
-    primaryDisk && available != null
-      ? `可用 ${fmtBytes(available)} / ${fmtBytes(primaryDisk.totalBytes)}`
-      : "--";
-
-  return (
-    <Tooltip
-      title={joinLines([
-        `读取速度：${fmtSpeed(read)}`,
-        `写入速度：${fmtSpeed(write)}`,
-        `最高温度：${fmtTemp(temp)}`,
-        `主盘空间：${spaceText}`,
-        `数量：${disks.length}`,
-        ...disks.map(
-          (disk) =>
-            `${disk.model || `Disk ${disk.index}`} · 温度 ${fmtTemp(disk.tempC)} · 健康 ${disk.health || "--"
-            }`,
-        ),
-      ])}
-    >
-      <Card
-        className="dashboard-card dashboard-card--half"
-        styles={{ body: { minWidth: 0 } }}
-      >
-        <Typography.Text type="secondary">硬盘</Typography.Text>
-        <SpeedRow>
-          <SpeedValue label="读" value={fmtSpeed(read)} color="#3388cc" />
-          <SpeedValue label="写" value={fmtSpeed(write)} color="#ff8844" />
-        </SpeedRow>
-        <CardLines
-          lines={[
-            `温度 ${fmtTemp(temp)} · ${spaceText}`,
-            firstText(disks.map((disk) => disk.model)),
-          ]}
-        />
-      </Card>
-    </Tooltip>
-  );
+export function CpuReading({ details }: ReadingProps) {
+  const { t } = useTranslation();
+  const { usage, model, cores } = useLiveStore(useShallow(({ current }) => ({
+    usage: percent(current?.cpu.usagePercent), model: current?.cpu.model, cores: current?.cpu.physicalCores,
+  })));
+  const { temp, freq, name } = useHwStore(useShallow(({ current }) => ({
+    temp: fmtTemp(current?.cpu?.packageTempC), freq: fmtFreq(current?.cpu?.frequencyMhz),
+    name: model || current?.cpu?.name || "--",
+  })));
+  if (details) return joinLines([
+    `CPU 占用：${usage}`, `CPU 温度：${temp}`, `CPU 频率：${freq}`, `型号：${name}`, `核心：${cores || "--"}`,
+  ]);
+  return <PercentReading value={usage} first={`温度 ${temp} · 频率 ${freq}`}
+    second={cores ? `${name} · ${cores} ${t("dashboard.cores")}` : name} />;
 }
 
-function SpeedRow({ children }: { children: ReactNode }) {
-  return <div className="dashboard-speed-row">{children}</div>;
+export function MemoryReading({ details }: ReadingProps) {
+  const { usage, used, total } = useLiveStore(useShallow(({ current }) => ({
+    usage: percent(current?.memory.usedPercent),
+    used: fmtBytes(current?.memory.usedBytes), total: fmtBytes(current?.memory.totalBytes),
+  })));
+  const frequency = useHwStore(s => fmtFreq(s.current?.memory?.frequencyMhz));
+  if (details) return joinLines([`内存占用：${usage}`, `已用：${used}`, `总量：${total}`, `频率：${frequency}`]);
+  return <PercentReading value={usage} first={`${used} / ${total}`} second={`频率 ${frequency}`} />;
 }
 
-function SpeedValue({
-  label,
-  value,
-  color,
-}: {
-  label: string;
-  value: string;
-  color: string;
-}) {
+export function GpuReading({ details }: ReadingProps) {
+  const { usage, temp, memory, model } = useHwStore(useShallow(({ current }) => {
+    const gpus = current?.gpus ?? [];
+    const used = sumValid(gpus.map(gpu => gpu.memUsedMb));
+    const total = sumValid(gpus.map(gpu => gpu.memTotalMb));
+    return {
+      usage: percent(maxValid(gpus.map(gpu => gpu.usagePercent))),
+      temp: fmtTemp(maxValid(gpus.map(gpu => gpu.tempC))),
+      memory: used != null && total != null ? `${used.toFixed(0)} / ${total.toFixed(0)} MB` : "--",
+      model: firstText(gpus.map(gpu => gpu.name)),
+    };
+  }));
+  const gpus = useHwStore(s => details ? s.current?.gpus : undefined);
+  if (details) {
+    const list = (gpus ?? []).map(gpu => gpu.name || `GPU ${gpu.index}`);
+    return joinLines([`显卡占用：${usage}`, `显卡温度：${temp}`, `显存：${memory}`, `数量：${list.length}`, ...list]);
+  }
+  return <PercentReading value={usage} first={`温度 ${temp} · 显存 ${memory}`} second={model} />;
+}
+
+export function NetworkReading({ details }: ReadingProps) {
+  const { down, up, totalDown, totalUp } = useLiveStore(useShallow(({ current }) => {
+    const net = current?.network.total;
+    return {
+      down: fmtSpeed(net?.bytesRecvPerSec), up: fmtSpeed(net?.bytesSentPerSec),
+      totalDown: fmtBytes(net?.bytesRecvTotal), totalUp: fmtBytes(net?.bytesSentTotal),
+    };
+  }));
+  if (details) return joinLines([
+    `下行速度：${down}`, `上行速度：${up}`, `下行累计：${totalDown}`, `上行累计：${totalUp}`,
+  ]);
+  return <>
+    <div className="dashboard-speed-row">
+      <SpeedValue label="↓" value={down} />
+      <SpeedValue label="↑" value={up} />
+    </div>
+    <CardLines first={`下行累计 ${totalDown}`} second={`上行累计 ${totalUp}`} />
+  </>;
+}
+
+export function DiskReading({ details }: ReadingProps) {
+  const { read, write, temp, space, model } = useHwStore(useShallow(({ current }) => {
+    const disks = current?.disks ?? [];
+    const primary = disks.find(d => d.totalBytes > 0 && d.usedBytes != null && Number.isFinite(d.usedBytes));
+    return {
+      read: fmtSpeed(sumValid(disks.map(d => d.readBytesPerSec))),
+      write: fmtSpeed(sumValid(disks.map(d => d.writeBytesPerSec))),
+      temp: fmtTemp(maxValid(disks.map(d => d.tempC))),
+      space: primary?.usedBytes != null
+        ? `可用 ${fmtBytes(Math.max(0, primary.totalBytes - primary.usedBytes))} / ${fmtBytes(primary.totalBytes)}` : "--",
+      model: firstText(disks.map(d => d.model)),
+    };
+  }));
+  const disks = useHwStore(s => details ? s.current?.disks : undefined);
+  if (details) {
+    const list = (disks ?? []).map(d => `${d.model || `Disk ${d.index}`} · 温度 ${fmtTemp(d.tempC)} · 健康 ${d.health || "--"}`);
+    return joinLines([`读取速度：${read}`, `写入速度：${write}`, `最高温度：${temp}`, `主盘空间：${space}`, `数量：${list.length}`, ...list]);
+  }
+  return <>
+    <div className="dashboard-speed-row">
+      <SpeedValue label="读" value={read} />
+      <SpeedValue label="写" value={write} />
+    </div>
+    <CardLines first={`温度 ${temp} · ${space}`} second={model} />
+  </>;
+}
+
+function SpeedValue({ label, value }: { label: string; value: string }) {
   return (
     <div className="dashboard-speed-value">
-      <Typography.Text className="dashboard-speed-label" type="secondary">
-        {label}
-      </Typography.Text>
-      <div
-        className="dashboard-speed-number"
-        style={{
-          color,
-        }}
-        title={value}
-      >
-        {value}
-      </div>
+      <span className="dashboard-speed-label">{label}</span>
+      <div className="dashboard-speed-number">{value}</div>
     </div>
   );
 }
 
-function CardLines({ lines }: { lines: string[] }) {
+function CardLines({ first, second }: { first: string; second: string }) {
   return (
-    <div style={{ marginTop: 8 }}>
-      {lines.map((line, index) => (
-        <Typography.Text
-          key={index}
-          type="secondary"
-          style={{
-            display: "block",
-            fontSize: 12,
-            overflow: "hidden",
-            textOverflow: "ellipsis",
-            whiteSpace: "nowrap",
-          }}
-          title={line}
-        >
-          {line}
-        </Typography.Text>
-      ))}
+    <div className="dashboard-card-lines">
+      <div>{first}</div>
+      <div>{second}</div>
     </div>
   );
 }

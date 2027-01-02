@@ -1,28 +1,47 @@
 type Timed = { timestampMs: number };
+export type ChartPoint = Timed & { value: number | null };
+export const WINDOW_MS = 60_000;
 
-export function historyTimeline(...sources: readonly Timed[][]): number[] {
-  const timestamps = sources.flatMap((source) => source.map((s) => s.timestampMs)).filter(Number.isFinite);
-  if (!timestamps.length) return [];
-  const end = Math.max(...timestamps);
-  // Only the open second may move. Re-aligning every past second to the
-  // newest arrival makes old peaks jump when the two collectors interleave.
-  const boundary = Math.ceil(end / 1000) * 1000;
-  const first = Math.min(...timestamps);
-  const start = Math.max(boundary - 59_000, Math.ceil(first / 1000) * 1000);
-  const timeline: number[] = [];
-  if (first < start && first < end && first > boundary - 59_000) timeline.push(first);
-  for (let at = start; at < end; at += 1000) timeline.push(at);
-  timeline.push(end);
-  return timeline;
+// Preserve actual sample times. Rounding to seconds discarded alternate
+// half-second samples, including peaks that had just set the Y-axis scale.
+export function historyPoints<T extends Timed>(samples: readonly T[], end: number,
+  read: (sample: T) => number | null | undefined): ChartPoint[] {
+  const points: ChartPoint[] = [];
+  for (const sample of samples) {
+    const time = sample.timestampMs;
+    if (!Number.isFinite(time) || time < end - WINDOW_MS || time > end) continue;
+    const value = read(sample);
+    points.push({ timestampMs: time, value: value != null && Number.isFinite(value) ? value : null });
+  }
+  return points;
 }
 
-/** Hold only a recent preceding sample; never pull a future value into a gap. */
-export function alignHistory<T extends Timed>(samples: readonly T[], timeline: readonly number[], maxAgeMs: number): Array<T | null> {
-  const sorted = [...samples].sort((a, b) => a.timestampMs - b.timestampMs);
-  let index = -1;
-  return timeline.map((at) => {
-    while (index + 1 < sorted.length && sorted[index + 1].timestampMs <= at) index++;
-    const sample = sorted[index];
-    return sample && at - sample.timestampMs <= maxAgeMs ? sample : null;
-  });
+// Only the tooltip/legend may hold a recent preceding sample. A gap in the
+// actual trace must stay empty, even if another collector is still running.
+export function readingAt(points: readonly ChartPoint[], time: number, maxAgeMs: number) {
+  for (let i = points.length - 1; i >= 0; i--) {
+    const point = points[i];
+    if (point.timestampMs <= time) return time - point.timestampMs <= maxAgeMs ? point.value : null;
+  }
+  return null;
+}
+
+export function tracePath(points: readonly ChartPoint[], maxGap: number, pixelsPerMs: number,
+  toY: (value: number) => number) {
+  const last = points.at(-1)?.timestampMs ?? 0;
+  const parts: string[] = [];
+  let previous = -Infinity;
+  for (const { timestampMs, value } of points) {
+    if (value == null) {
+      previous = -Infinity;
+      continue;
+    }
+    const connected = timestampMs - previous <= maxGap;
+    const x = ((timestampMs - last) * pixelsPerMs).toFixed(1);
+    const y = toY(value).toFixed(1);
+    // A round zero-length segment keeps an isolated reading visible.
+    parts.push((connected ? "L" : "M") + x + "," + y + (connected ? "" : "l0,0"));
+    previous = timestampMs;
+  }
+  return parts.join(" ");
 }
