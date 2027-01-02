@@ -96,6 +96,7 @@ impl Cache {
                 call: None,
                 success: None,
                 issue: None,
+                reply: None,
             })
         })?;
         rows.collect()
@@ -171,10 +172,16 @@ mod tests {
         assert!(!String::from_utf8_lossy(&std::fs::read(&path).unwrap()).contains("private-id"));
         assert!(next.checkpoints(now + 900_000).unwrap().is_empty());
         wait.action = Action::Stop;
+        wait.reply = Reply::excerpt("memory-only-reply");
         wait.at += 100;
         write(&mut writer, &wait).unwrap();
         write(&mut writer, &e).unwrap();
-        assert_eq!(next.checkpoints(now).unwrap()[0].action, Action::End);
+        let restored = next.checkpoints(now).unwrap();
+        assert_eq!(restored[0].action, Action::End);
+        assert!(restored[0].reply.is_none());
+        assert!(
+            !String::from_utf8_lossy(&std::fs::read(&path).unwrap()).contains("memory-only-reply")
+        );
         for i in 0..100 {
             e.session = i.to_string();
             next.save(&e).unwrap();

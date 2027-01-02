@@ -166,7 +166,78 @@ fn gemini_wait_pauses_elapsed_and_next_activity_ends_compression() {
 }
 
 #[test]
-fn only_classification_and_counters_leave_the_hook() {
+fn codex_replies_follow_their_own_session_and_turn_only() {
+    let mut t = Tracker::default();
+    let make = |id: &str, turn: &str, name: &str, text: &str| {
+        let data = json!({"hook_event_name":name,"session_id":id,"turn_id":turn,
+            "last_assistant_message": text, "prompt":"never-forward", "transcript_path":"never-forward"});
+        let e = parse(0, &serde_json::to_vec(&data).unwrap()).unwrap();
+        let bytes = serde_json::to_vec(&e).unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains("never-forward"));
+        serde_json::from_slice::<Event>(&bytes).unwrap()
+    };
+    t.ingest(make("s", "old", "UserPromptSubmit", ""));
+    t.ingest(make("s", "new", "UserPromptSubmit", ""));
+    t.ingest(make("other", "new", "UserPromptSubmit", ""));
+    assert!(t.ingest(make("s", "old", "Stop", "stale")).is_none());
+    let other = t
+        .ingest(make("other", "new", "Stop", "另一条回复"))
+        .unwrap();
+    let stop = make("s", "new", "Stop", " \n**已完成**\r\n检查完毕 🎉\0 ");
+    assert!(!format!("{stop:?}").contains("检查完毕"));
+    let n = t.ingest(stop.clone()).unwrap();
+    assert_eq!(
+        n.session.as_deref(),
+        Some(task(&t, Tool::Codex).id.as_str())
+    );
+    assert_ne!(n.session, other.session);
+    assert_eq!(other.reply.as_deref(), Some("另一条回复"));
+    assert_eq!(
+        serde_json::to_value(n).unwrap()["reply"],
+        "**已完成**\n检查完毕 🎉"
+    );
+    assert!(t.ingest(stop).is_none());
+    assert!(!serde_json::to_string(task(&t, Tool::Codex))
+        .unwrap()
+        .contains("检查完毕"));
+    t.ingest(make("s", "next", "UserPromptSubmit", ""));
+    let empty = t.ingest(make("s", "next", "Stop", " \r\n ")).unwrap();
+    assert!(serde_json::to_value(empty).unwrap().get("reply").is_none());
+}
+
+#[test]
+fn only_codex_root_stop_can_include_a_bounded_reply() {
+    let private = json!({"last_assistant_message":"private"});
+    for e in [
+        event(1, "Stop", private.clone()),
+        event(0, "SubagentStop", private.clone()),
+        event(0, "PostModelRequest", private.clone()),
+        event(
+            0,
+            "Stop",
+            json!({"agent_id":"child","last_assistant_message":"private"}),
+        ),
+        event(
+            0,
+            "Stop",
+            json!({"last_assistant_message":{"text":"private"}}),
+        ),
+        event(0, "Stop", json!({"prompt":"private","message":"private"})),
+    ] {
+        assert!(e.reply.is_none());
+        assert!(!serde_json::to_string(&e).unwrap().contains("private"));
+    }
+    let e = event(0, "Stop", json!({"lastAssistantMessage":"内容"}));
+    assert_eq!(e.reply.unwrap().0, "内容");
+    let text = "🎉".repeat(769);
+    let e = event(0, "Stop", json!({"last_assistant_message":text}));
+    let reply = e.reply.unwrap().0;
+    assert_eq!(reply.chars().count(), 768);
+    assert!(reply.ends_with('…'));
+}
+
+#[test]
+fn tool_callbacks_only_send_classification_and_counters() {
     let mut t = Tracker::default();
     for name in ["PreToolUse", "PostToolUse"] {
         let e = event(

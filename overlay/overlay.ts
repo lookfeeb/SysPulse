@@ -210,7 +210,11 @@ function fitWindow(root: HTMLElement) {
   const strip = root.querySelector<HTMLElement>(".ov-strip")!;
   const state = strip.dataset.shape;
   if (state !== "coding") taskWidth = 0;
-  if (desktop && !compact && state && root.dataset.dynamic !== "off") {
+  if (desktop && root.hasAttribute("data-strip-drag")) {
+    // Collapse the panel without remeasuring its handle under the pointer.
+    width = strip.offsetWidth;
+    height = strip.offsetHeight;
+  } else if (desktop && !compact && state && root.dataset.dynamic !== "off") {
     if (vertical) height = Math.max(height, state === "dual" ? 312 : 164);
     else if (state === "coding") {
       // Fit live text changes while the preview is open so dismissal itself

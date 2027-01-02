@@ -79,6 +79,8 @@ struct Notice {
     toast: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     icon: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reply: Option<String>,
     source: String,
     title: String,
     body: String,
@@ -89,6 +91,7 @@ impl Notice {
     #[cfg(windows)]
     fn coding(name: &str) -> Self {
         Self {
+            reply: None,
             source: name.into(),
             title: "本轮回复已完成".into(),
             body: "可返回查看结果".into(),
@@ -363,6 +366,7 @@ pub fn island_system_settings(notifications: bool) -> Result<(), IpcError> {
 #[specta::specta]
 pub fn island_preview(app: AppHandle) -> Result<(), IpcError> {
     Notice {
+        reply: None,
         source: "Sysora".into(),
         title: "灵动岛通知预览".into(),
         body: "编程助手已完成本轮回复".into(),

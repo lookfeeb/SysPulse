@@ -6,7 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { IslandApp, OverlayConfig, TrayState } from "@/bindings";
 import { priority, levels, enqueue, noticeDuration, noticePin, showBanner, sourceKey, type Notice } from "./noticePreferences";
-import { HISTORY_LIMIT, UNDO_MS, NoticeHistory, matchesFeed, codexCompletion, replyExcerpt, type Feed } from "./noticeHistory";
+import { HISTORY_LIMIT, UNDO_MS, NoticeHistory, matchesFeed, codexCompletion, completionExcerpt, type Feed } from "./noticeHistory";
 import "./island.css";
 import "./compact.css";
 import "./glass.css";
@@ -145,7 +145,7 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     pendingHover = target;
     hoverTimer = window.setTimeout(() => {
       pendingHover = undefined;
-      if (!config?.desktop || (mode !== "closed" && mode !== "hover") || pressing ||
+      if (!config?.desktop || (mode !== "closed" && mode !== "hover") || stripBusy() ||
           root.matches(".tray-hover, .menu-open")) return;
       if (messages && !unread.size) return;
       hoverMusic ??= { track: activity.nowPlaying(), onTrack: activity.fromPlayer };
@@ -244,12 +244,15 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
   let timer = 0;
   let opening: string | undefined;
   let pressing = false;
-  const retraction = installRetraction(root, refit, () => pressing || mode !== "closed");
+  const dragging = () => root.hasAttribute("data-strip-drag");
+  const stripBusy = () => pressing || dragging();
+  const retraction = installRetraction(root, refit, () => stripBusy() || mode !== "closed");
   let pressedOpenStrip: { x: number; y: number; inbox: boolean } | undefined;
   const history = new NoticeHistory();
   const historyRows = new WeakMap<Element, Notice>();
   const unread = new Set<Notice>();
   function updateUnread() {
+    if (dragging()) return;
     root.classList.toggle("has-unread", unread.size > 0);
     strip.dataset.unread = unread.size > 99 ? "99+" : String(unread.size);
     if (config?.desktop && unread.size) {
@@ -583,7 +586,7 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     const hidden = config?.privatePreviews && (n.kind === "windows" || n.kind==="local" || codex || n.reminder) && mode !== "history";
     if (compactBanner && !n.reminder && (!codex || hidden) && (n.kind!=="coding" || priority(n,config)<2)) return node;
     if (codex && !hidden) {
-      const excerpt = n.paired ? n.body : replyExcerpt(n.body);
+      const excerpt = completionExcerpt(n);
       if (n.paired && mode === "history") copy.append(element("strong", "", n.title));
       // Flatten Markdown lists in the two-line inbox preview only.
       const preview = panel.dataset.view === "inbox"
@@ -1249,7 +1252,7 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
   }
 
   function drain() {
-    if (!pressing && mode === "closed" && queue.length) display(queue.shift()!);
+    if (!stripBusy() && mode === "closed" && queue.length) display(queue.shift()!);
   }
 
   await listen<boolean>("island:tray-hover", ({payload}) => {
@@ -1353,6 +1356,10 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     pressing = true;
     if (!secondary && e.isTrusted) strip.setPointerCapture(e.pointerId);
   });
+  function resumeStrip() {
+    retraction.schedule();
+    window.setTimeout(drain, 600);
+  }
   const release = (e: PointerEvent) => {
     if (pinPress && !pinPress.ended && pinPress.pointer === e.pointerId && e.button !== 2) {
       const ended = pinPress;
@@ -1381,8 +1388,7 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     if (e.type === "pointerup") checkStripMotion(e);
     else pressedOpenStrip = undefined;
     pressing = false;
-    retraction.schedule();
-    window.setTimeout(drain, 600);
+    if (!dragging()) resumeStrip();
   };
   window.addEventListener("pointerup", release);
   window.addEventListener("pointercancel", release);
@@ -1393,9 +1399,21 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     if (!config?.desktop) return;
     if (payload === "drag") {
       pressedOpenStrip = undefined;
+      activity.dragging(true);
       if (mode !== "closed") collapse();
       return;
     }
+    // WebView pointer-up and capture loss can precede the native drag.
+    // Only the native end guarantees the window can resize again.
+    if (dragging()) {
+      if (payload !== "drag-end" && payload !== "toggle") return;
+      pressing = false;
+      activity.dragging(false);
+      updateUnread();
+      refit();
+      resumeStrip();
+    }
+    if (payload === "drag-end") return;
     pressing = false;
     // The native click can arrive on either side of the WebView click.
     if (payload === "toggle" && !pressedOpenStrip?.inbox && mode !== "history") {
@@ -1509,6 +1527,7 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     root.dataset.dynamic=enabled(cfg,"dynamic")?"on":"off";
     root.toggleAttribute("data-spin",enabled(cfg,"spin"));
     root.toggleAttribute("data-vinyl",enabled(cfg,"vinyl"));
+    if (!cfg.desktop) root.removeAttribute("data-strip-drag");
     activity.configure(cfg);
     if (previous?.privatePreviews !== cfg.privatePreviews) summary.refresh();
     jobs.configure(cfg.desktop && enabled(cfg,"jobs"));

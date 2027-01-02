@@ -253,6 +253,7 @@ export function codingView(body: HTMLElement, getTasks:()=>CodingTask[], refit:(
   const filters = ["当前","待确认","运行中","异常","近24h"];
   const historyIndex = filters.length - 1;
   let filter: number | undefined = session ? historyIndex : undefined;
+  let pendingHighlight = session;
   filters.forEach((label,index) => {
     const tab = document.createElement("button");
     tab.textContent = label;
@@ -314,6 +315,17 @@ export function codingView(body: HTMLElement, getTasks:()=>CodingTask[], refit:(
         row = document.createElement("article");
         row.className = "coding-task";
         row.classList.toggle("from-notice", task.id === session);
+        // Consume the cue once per notification, even if a filter recreates the row.
+        if (task.id === pendingHighlight) {
+          pendingHighlight = undefined;
+          if (enabled(cfg(), "taskMotion") && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+            row.animate([
+              { backgroundColor: "#3980f52b" },
+              { backgroundColor: "#3980f52b", offset: .2 },
+              { backgroundColor: "var(--tile)" },
+            ], { id: "coding-arrival", duration: 1500, easing: "ease-out" });
+          }
+        }
         const badge = document.createElement("span");
         const clock = document.createElement("small");
         const insights = el("div","task-insights");

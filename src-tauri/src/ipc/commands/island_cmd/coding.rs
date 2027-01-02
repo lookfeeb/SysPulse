@@ -91,6 +91,40 @@ pub(super) struct Event {
     call: Option<u64>,
     success: Option<bool>,
     issue: Option<api::Issue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reply: Option<Reply>,
+}
+
+// Only the live completion notification receives this field. Keep it out of
+// task snapshots, checkpoints and debug formatting, even on a failed send.
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[serde(transparent)]
+struct Reply(String);
+
+impl std::fmt::Debug for Reply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[reply omitted]")
+    }
+}
+
+impl Reply {
+    fn excerpt(raw: &str) -> Option<Self> {
+        // 768 Unicode scalars occupy at most 3072 bytes in the 8 KiB frame
+        // after removing controls that JSON would escape as six bytes.
+        let mut chars = raw
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'));
+        let mut text: String = chars.by_ref().take(768).collect();
+        if text.trim().is_empty() {
+            return None;
+        }
+        if chars.next().is_some() {
+            text.pop();
+            text.push('…');
+        }
+        Some(Self(text))
+    }
 }
 fn hash(s: &str) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -229,6 +263,14 @@ pub(super) fn parse(index: usize, bytes: &[u8]) -> Option<Event> {
         call,
         success,
         issue: matches!(action, RequestError | Failed).then(|| api::issue(&v)),
+        reply: if tool == self::Tool::Codex && action == Stop && !child {
+            v["last_assistant_message"]
+                .as_str()
+                .or_else(|| v["lastAssistantMessage"].as_str())
+                .and_then(Reply::excerpt)
+        } else {
+            None
+        },
     })
 }
 static READY: AtomicBool = AtomicBool::new(false);

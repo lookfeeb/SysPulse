@@ -24,7 +24,10 @@ export const overlayFixture = {
     emit("overlay:hardware",{sampleAgeMs,cpu:{packageTempC:temperature,frequencyMhz:3300}}),
   ]),
   codingLinks: [] as string[],
-  codingNotice: (body = "可返回查看结果") => emit("island:notice",{kind:"coding",source:"Codex",session:"task-110003",title:"本轮回复已完成",body}),
+  codingNotice: (reply?: string) => emit("island:notice", {
+    kind: "coding", source: "Codex", session: "task-110003", title: "本轮回复已完成",
+    body: "可返回查看结果", reply,
+  }),
   singleTask: (detail: string, elapsed: number | null, project = "Sysora", source = "Codex") => emit("island:tasks", [{
     source, id: "task-110001", state: "running", updated: Date.now(), elapsed,
     detail, project, quotaAt: 0, quota: [],

@@ -15,6 +15,10 @@ export function replyExcerpt(body: string) {
     .replace(/^#{1,6}\s+/gm, "").replace(/\*\*|`/g, "").trim() || body;
 }
 
+export function completionExcerpt(n: Notice) {
+  return replyExcerpt(n.reply ?? "") || (n.paired ? n.body : replyExcerpt(n.body));
+}
+
 function completionKind(n: Notice) {
   if (n.paired || n.reminder) return;
   if (codexCompletion(n)) return "coding";
@@ -104,7 +108,7 @@ export class NoticeHistory {
         if (!allowed(coding) || !allowed(windows)) {
           const remaining = allowed(coding) ? coding : windows;
           Object.assign(n, remaining, {
-            session: remaining.session, paired: undefined, toast: remaining.toast, icon: remaining.icon,
+            session: remaining.session, reply: remaining.reply, paired: undefined, toast: remaining.toast, icon: remaining.icon,
           });
         }
       }

@@ -326,6 +326,10 @@ impl Tracker {
         if done {
             let mut notice = Notice::coding(task.source);
             notice.session = Some(task.id.clone());
+            // Task::apply already rejected duplicate, stale and failed turns.
+            if e.tool == Tool::Codex && e.action == Action::Stop {
+                notice.reply = e.reply.map(|reply| reply.0);
+            }
             Some(notice)
         } else {
             None

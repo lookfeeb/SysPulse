@@ -124,7 +124,7 @@ body.island.vertical.expanded #root .island-panel[data-view=tools]:has(.coding-t
 .coding-task {
   min-width:0; display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center;
   padding:11px 12px; border-radius:15px; background:var(--tile); gap:5px;
-  box-shadow:inset 0 0 0 1px var(--line); --tone:#8997ab;
+  --tone:#8997ab;
 }
 .coding-task[data-state=running] { --tone:var(--blue); }
 .coding-task[data-state=waiting] { --tone:#ee9a29; }
@@ -169,5 +169,3 @@ body.island.vertical.expanded #root .island-panel[data-view=tools]:has(.coding-t
 .has-ring span:first-child { color:var(--ink); }
 .has-ring b { margin-left:5px; font-size:12px; }
 .has-ring span:last-child { margin-left:auto; }
-
-.coding-tasks .coding-task.from-notice { box-shadow:inset 0 0 0 1px var(--accent); }

@@ -114,6 +114,7 @@ fn parse(n: &UserNotification) -> windows::core::Result<Notice> {
         .map(|name| name.to_string_lossy().chars().take(48).collect())
         .unwrap_or_else(|_| "Windows".into());
     Ok(Notice {
+        reply: None,
         icon: None,
         session: None,
         toast: Some(format!("{}-{}", n.Id()?, n.CreationTime()?.UniversalTime)),

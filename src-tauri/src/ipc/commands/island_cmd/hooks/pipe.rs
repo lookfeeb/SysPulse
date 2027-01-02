@@ -181,6 +181,33 @@ mod tests {
         }
     }
     #[tokio::test]
+    async fn long_codex_stop_survives_the_real_pipe_without_forwarding_prompts() {
+        let path = name(&uuid::Uuid::new_v4().to_string());
+        let pipe = create(&sid().unwrap(), &path, true).unwrap();
+        let input = serde_json::json!({
+            "session_id":"s".repeat(160), "turn_id":"t".repeat(160),
+            "hook_event_name":"Stop","cwd":format!("C:\\{}", "a\\".repeat(510)),
+            "prompt":"private","last_assistant_message":"🎉".repeat(50000)
+        });
+        let event =
+            super::super::super::coding::parse(0, &serde_json::to_vec(&input).unwrap()).unwrap();
+        let bytes = serde_json::to_vec(&event).unwrap();
+        assert!(bytes.len() <= LIMIT);
+        assert!(!String::from_utf8_lossy(&bytes).contains("private"));
+        let client = tokio::task::spawn_blocking(move || deliver(&path, &bytes));
+        tokio::time::timeout(Duration::from_secs(3), pipe.connect())
+            .await
+            .unwrap()
+            .unwrap();
+        let received = read(pipe).await.unwrap();
+        assert!(client.await.unwrap());
+        assert_eq!(
+            serde_json::to_value(received).unwrap()["reply"],
+            "🎉".repeat(767) + "…"
+        );
+    }
+
+    #[tokio::test]
     async fn local_pipe_delivers_sanitized_events() {
         let user = sid().unwrap();
         let path = name(&uuid::Uuid::new_v4().to_string());

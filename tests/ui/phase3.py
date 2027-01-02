@@ -116,6 +116,27 @@ with sync_playwright() as p:
     print("paired Codex reminder privacy OK",flush=True)
     boot()
     page.evaluate("""async()=>{
+        await f.preferences({windowsNotifications:false});
+        await f.codingNotice("仅保留在内存中的回复");
+    }""")
+    click(".island-dismiss")
+    inbox()
+    assert "仅保留在内存中的回复" in page.locator(".inbox-group").inner_text()
+    page.evaluate("()=>f.preferences({privatePreviews:true})")
+    assert "仅保留在内存中的回复" not in page.locator(".island-panel").inner_text()
+    click(".inbox-group .inbox-entry")
+    click('[aria-label="返回通知中心"]')
+    assert "仅保留在内存中的回复" in page.locator(".detailed").inner_text()
+    page.locator(".detailed .reminder-picker select").select_option("5")
+    page.get_by_text("已设置",exact=True).first.wait_for()
+    boot(301000)
+    page.wait_for_selector(".notice-open")
+    click(".notice-open")
+    click('[aria-label="返回通知中心"]')
+    assert "仅保留在内存中的回复" not in page.locator(".recent-list").inner_text()
+    print("Codex Stop excerpt, hidden inbox and memory-only reminder OK",flush=True)
+    boot()
+    page.evaluate("""async()=>{
         f.playing=true;f.mediaCover="/app-icon.png";
         await f.island(false);await f.island(true,"top");
     }""")

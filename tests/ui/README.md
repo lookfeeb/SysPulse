@@ -155,7 +155,7 @@ CPU 温度应为 62°C，缺失占用显示未知；等待 6 秒后读数标记�
 - 在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkTopNotch()`，核对顶部自适应刘海的四角、任务留白、长计时、悬停未读及收起恢复。原生窗口区域与命中由 Rust taskbar 测试独立验证。
 
 - 在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkCompactStyles()`，覆盖顶部和两侧的上下行读数及双色曲线、零速和长读数、旧样式配置自动使用合并曲线、悬停期间更新未读消息、移开保留未读、隐私、静音、侧边透明图标、应用菜单和模式切换。
-- 在同一页面执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkStripDrag()`，检查三边展开曲线、应用和通知时拖动常驻条，覆盖松手早于原生事件、轻移点击与取消。开启自动收纳后，将鼠标按住拖出常驻条再松手，确认约 4 秒后收纳，移入唤醒后仍能单击。原生吸附位置由 `expanded_strip_drags_without_moving_the_panel_or_losing_the_grab_point` 独立检查。
+- 在同一页面执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkStripDrag()`，检查三边展开曲线、应用和通知时拖动常驻条，覆盖松手早于原生事件、轻移点击与取消。检查从 Codex 切到硬件图标后拖动时的边界与圆角，确认任务和未读通知在松手后再更新。开启自动收纳后，将鼠标按住拖出常驻条再松手，确认约 4 秒后收纳，移入唤醒后仍能单击。原生吸附位置由 `expanded_strip_drags_without_moving_the_panel_or_losing_the_grab_point` 独立检查。
 - `checkIslandSettings()` 检查已移除样式选择及预览，覆盖保存失败回退、三边吸附位置和任务栏指标保留。Windows 实机另验跨屏拖动、不同缩放比例下的裁切和真实托盘菜单。
 
 在隔离页执行 checkIslandEnhancements()，检查三边的悬停模块顺序、频谱、封面取色、拖动提交、只读进度、缩略图关闭与隐私、待确认优先及指定会话直达。使用模拟媒体、任务和窗口，不操作真实播放器。

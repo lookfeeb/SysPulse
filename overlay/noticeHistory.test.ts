@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { matchesFeed, NoticeHistory, replyExcerpt, UNDO_MS } from "./noticeHistory";
+import { completionExcerpt, matchesFeed, NoticeHistory, replyExcerpt, UNDO_MS } from "./noticeHistory";
 import type { Notice } from "./noticePreferences";
 
 const message = (title: string, kind: Notice["kind"] = "windows"): Notice =>
@@ -22,6 +22,21 @@ describe("Codex completion", () => {
     expect(h.mergeCompletion(toast())).toBeUndefined();
     h.undo();
     expect(h.items).toEqual([merged, message("old")]);
+  });
+
+  it.each([true, false])("prefers the live hook excerpt without writing it into the toast body (%s)", first => {
+    const h = new NoticeHistory();
+    const direct = { ...coding(), body: "可返回查看结果", reply: "**会话 A** 已完成" };
+    expect(completionExcerpt(direct)).toBe("会话 A 已完成");
+    const [a, b] = first ? [direct, toast()] : [toast(), direct];
+    h.push(a);
+    const merged = h.mergeCompletion(b)!;
+    expect(merged.session).toBe("a");
+    expect(completionExcerpt(merged)).toBe("会话 A 已完成");
+    expect(merged.body).toBe("正文");
+    h.retain(n => n.kind === "windows");
+    expect(h.items[0].reply).toBeUndefined();
+    expect(completionExcerpt(h.items[0])).toBe("正文");
   });
 
   it("uses the local answer when a paired system message has only a generic body", () => {

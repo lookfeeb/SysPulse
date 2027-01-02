@@ -623,6 +623,8 @@ pub(super) fn begin(window: HWND, point: POINT) -> Result<()> {
     if !enabled(window) {
         return Ok(());
     }
+    // A new press also ends a previous gesture whose release was lost.
+    stop(window);
     let original = strip_bounds(window)?;
     if unsafe { SetTimer(window, TIMER, 12, None) } == 0 {
         return Err(windows::core::Error::from_win32());
@@ -641,9 +643,12 @@ pub(super) fn is_timer(id: usize) -> bool {
 }
 
 pub(crate) fn stop(window: HWND) {
-    if DRAG.take().is_some() {
+    if let Some(drag) = DRAG.take() {
         unsafe {
             let _ = KillTimer(window, TIMER);
+        }
+        if drag.moved {
+            super::input::strip_drag(window, false);
         }
     }
 }
@@ -684,30 +689,36 @@ pub(super) fn update(window: HWND, cursor: POINT, released: bool) -> Result<()> 
             drag.pending_size = None;
         }
         set_expanded(false);
-        super::input::strip_drag_started(window);
+        // Record even a drag first detected on mouse-up so stop always
+        // pairs the start with an end, including on a failed move.
+        DRAG.set(Some(drag));
+        super::input::strip_drag(window, true);
+    }
+    if drag.moved {
+        let result = move_strip(window, drag, cursor, released, dpi);
+        if released || result.is_err() {
+            stop(window);
+        }
+        return result;
     }
     if released {
         stop(window);
-    } else {
-        DRAG.set(Some(drag));
-    }
-    if !drag.moved {
-        if let (true, Some(size), Some(config)) = (
-            released,
-            drag.pending_size,
-            CONFIG.with(|c| c.borrow().clone()),
-        ) {
+        if let (Some(size), Some(config)) = (drag.pending_size, CONFIG.with(|c| c.borrow().clone()))
+        {
             let overlay = config.snapshot().overlay;
             if overlay.desktop {
                 dock_layout(window, &overlay, config, Some(size), SIDE.get())?;
             }
         }
-        return Ok(());
     }
+    Ok(())
+}
+
+fn move_strip(window: HWND, drag: Drag, cursor: POINT, released: bool, dpi: i32) -> Result<()> {
     let area = work(cursor)?;
     let size = drag.pending_size.unwrap_or(dimensions(drag.original));
-    let left = drag.original.left + dx;
-    let top = drag.original.top + dy;
+    let left = drag.original.left + (cursor.x - drag.down.x);
+    let top = drag.original.top + (cursor.y - drag.down.y);
     let free = RECT {
         left,
         top,

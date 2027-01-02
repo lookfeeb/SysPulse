@@ -52,6 +52,7 @@ export function installActivity(root:HTMLElement, strip:HTMLElement, panel:HTMLE
   let generation=0, poll=0, tick=0, switchAt=0, collecting=false;
   let systemText="",jobText="";
   let measuredTask = "", labelKey = "", selectedId = "";
+  let reveal: Animation | undefined;
   // Keep the strip live above hover previews. Click-open panels and notices
   // still take over, and the existing shape stays locked until collapse.
   const hovering = () => panel.matches('[data-view="overview"],[data-view="inbox"]');
@@ -59,6 +60,9 @@ export function installActivity(root:HTMLElement, strip:HTMLElement, panel:HTMLE
     && document.body.matches(".island") && (!document.body.matches(".expanded") || hovering());
   function render() {
     clearTimeout(tick);
+    // The native window keeps the grabbed strip's clip until release.
+    // Keep accepting task and job updates, but paint the latest only once.
+    if (root.hasAttribute("data-strip-drag")) return;
     const now=Date.now();
     // Include the dwell delay before the preview opens, and its exit animation.
     // Real task updates (including waiting requests) still render immediately.
@@ -142,6 +146,9 @@ export function installActivity(root:HTMLElement, strip:HTMLElement, panel:HTMLE
     const resized = measuredTask !== measure;
     measuredTask = measure;
     if(shapeChanged || resized || (strip.dataset.activity??"")!==state) {
+      // An old reveal mask would cut into a narrower handle on a quick click.
+      reveal?.cancel();
+      reveal = undefined;
       if(state) strip.dataset.activity=state;
       else delete strip.dataset.activity;
       if (document.body.matches(".expanded")) {
@@ -155,7 +162,7 @@ export function installActivity(root:HTMLElement, strip:HTMLElement, panel:HTMLE
         if(shapeChanged && (!running || enabled(cfg,"taskMotion")) && enabled(cfg,"dynamic") && visible() && Math.abs(delta)>1 && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
           const axis=vertical?"block":"inline";
           const clip=(v:number)=>vertical?"inset("+v+"px 0 round 22px)":"inset(0 "+v+"px round 0 0 18px 18px)";
-          if(delta>0) strip.animate([{clipPath:clip(delta/2)},{clipPath:clip(0)}],{duration:380,easing:"cubic-bezier(.18,.88,.25,1.16)"});
+          if(delta>0) reveal = strip.animate([{clipPath:clip(delta/2)},{clipPath:clip(0)}],{duration:380,easing:"cubic-bezier(.18,.88,.25,1.16)"});
           view.animate([{opacity:.3,transform:axis==="block"?"translateY(5px)":"translateX(5px)"},{opacity:1,transform:"none"}],300);
         }
       }
@@ -203,7 +210,7 @@ export function installActivity(root:HTMLElement, strip:HTMLElement, panel:HTMLE
   function sync() {
     root.toggleAttribute("data-task-motion",!!cfg?.desktop && enabled(cfg,"taskMotion") && !document.hidden);
     const playerOwnsPoll = document.body.matches(".expanded") && !!panel.querySelector(".hover-player");
-    const next = visible() && enabled(cfg,"music") && !playerOwnsPoll;
+    const next = visible() && !root.hasAttribute("data-strip-drag") && enabled(cfg,"music") && !playerOwnsPoll;
     if(!cfg?.desktop || !enabled(cfg,"music")) {
       track=undefined;previous=[];art.replaceChildren();title.textContent="";
     }
@@ -222,6 +229,15 @@ export function installActivity(root:HTMLElement, strip:HTMLElement, panel:HTMLE
   document.addEventListener("visibilitychange",sync);
   return {
     configure(value:OverlayConfig) { cfg=value;sync(); },
+    dragging(active: boolean) {
+      root.toggleAttribute("data-strip-drag", active);
+      // A click-open panel may still remember the previous activity shape.
+      if (active) {
+        reveal?.cancel();
+        if (!strip.dataset.activity) strip.dataset.shape = "";
+      }
+      sync();
+    },
     job(text:string) { if(jobText!==text){jobText=text;render();} },
     showingJob:()=>!!jobText && strip.dataset.activity==="system",
     system(text:string) { if(systemText!==text){systemText=text;render();} },

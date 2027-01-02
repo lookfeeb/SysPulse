@@ -164,15 +164,21 @@ pub fn stop() {
 }
 
 // Called from the UI timer or release handler, never inside the hook.
-pub(super) fn strip_drag_started(window: HWND) {
+pub(super) fn strip_drag(window: HWND, active: bool) {
     let open = INPUT.with(|slot| {
         let mut slot = slot.borrow_mut();
         let input = slot.as_mut().filter(|input| input.overlay == window)?;
-        input.clicks = Clicks::default();
+        if active {
+            input.clicks = Clicks::default();
+        }
         Some(input.open.clone())
     });
     if let Some(open) = open {
-        open(OverlayAction::Click("drag"));
+        open(OverlayAction::Click(if active {
+            "drag"
+        } else {
+            "drag-end"
+        }));
     }
 }
 

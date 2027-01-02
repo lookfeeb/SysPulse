@@ -42,7 +42,7 @@ export function reminders(fire:(n:Notice)=>void,refit:()=>void,primary:boolean){
     const id=old?.id??crypto.randomUUID();
     const at=Date.now()+minutes*60000;
     const iv=crypto.getRandomValues(new Uint8Array(12));
-    // Don't persist duplicate Windows/Codex payloads or embedded logo bytes.
+    // Explicit allowlist: never serialize the live Codex reply, paired notices or logo bytes.
     const {kind, source, title, body, session, toast}=n;
     const message=JSON.stringify({kind, source, title, body, session, toast, at:n.at});
     const data=await crypto.subtle.encrypt({name:"AES-GCM",iv,additionalData:new TextEncoder().encode(id+at)},key,new TextEncoder().encode(message));

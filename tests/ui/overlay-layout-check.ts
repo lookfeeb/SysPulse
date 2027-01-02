@@ -419,6 +419,14 @@ export async function checkCodingTasks() {
         throw new Error("Missing linked task");
       }
       const linked = document.querySelector(".coding-task.from-notice")!;
+      const arrival = () => document.querySelector(".coding-task.from-notice")?.getAnimations()
+        .find(animation => animation.id === "coding-arrival");
+      const cue = arrival();
+      const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (getComputedStyle(linked).boxShadow !== "none" ||
+          (reduced ? !!cue : cue?.effect?.getTiming().duration !== 1500)) {
+        throw new Error("Unexpected notification highlight " + edge);
+      }
       for (const git of ["0","1"]) {
         await fixture.preferences({islandOptions:{git}});
         if (!linked.isConnected || !document.querySelector('[aria-label="返回通知中心"]') ||
@@ -426,6 +434,17 @@ export async function checkCodingTasks() {
           throw new Error("Git preference lost notification session or back navigation");
         }
       }
+      await fixture.tasks();
+      await wait(1100);
+      if (arrival() && arrival() !== cue) throw new Error("Data refresh replayed the highlight");
+      await wait(520);
+      const peer = document.querySelector(".coding-task:not(.from-notice)")!;
+      if (arrival() || getComputedStyle(linked).backgroundColor !== getComputedStyle(peer).backgroundColor) {
+        throw new Error("Notification highlight did not fade " + edge);
+      }
+      click(".coding-tabs button:first-child");
+      click(".coding-tabs button:last-child");
+      if (arrival()) throw new Error("Changing tabs replayed the highlight");
       click(".coding-task.from-notice button");
       await wait(70);
       if (fixture.codingLinks.at(-1) !== "task-110003") throw new Error("Incorrect notification target");
@@ -544,6 +563,7 @@ export async function checkMusicHover() {
     if (!panel.querySelector(".trend-card")) throw new Error("Default adaptive hover missing");
     await fixture.input("drag");
     if (panel.childElementCount) throw new Error("Drag failed to dismiss player");
+    await fixture.input("drag-end");
     fixture.playing = false;
     await wait(1600);
     pointer(strip, "enter");
@@ -1459,7 +1479,12 @@ export async function checkStripDrag() {
     for (const edge of ["top", "left", "right"]) {
       await fixture.island(true, edge, 5000, ["dark.exe"]);
       await fixture.preferences({autoRetract:true});
+      const grabbed = () => {
+        const { x, y, width, height } = strip.getBoundingClientRect();
+        return [x, y, width, height, getComputedStyle(strip).borderRadius, strip.dataset.activity].join();
+      };
       const drag = async (late = false) => {
+        const original = grabbed();
         pointer("down");
         if (!late) {
           pointer("move", 140);
@@ -1472,9 +1497,10 @@ export async function checkStripDrag() {
           await fixture.input("drag");
         }
         const size = fixture.sizes.at(-1)!;
-        if (panel.childElementCount || size.expanded || size.side || calls() !== before) {
+        if (panel.childElementCount || size.expanded || size.side || calls() !== before || grabbed() !== original) {
           throw new Error(edge + " strip drag failed");
         }
+        await fixture.input("drag-end");
       };
       await hover();
       await drag(true);
@@ -1492,11 +1518,56 @@ export async function checkStripDrag() {
       await fixture.input("toggle");
       await drag();
       await fixture.island(false);
+
+      // A click replaces the wide Codex row with the metric handle. Windows
+      // retains that exact region during motion, even after DOM pointer-up.
+      await fixture.island(true, edge, 5000, [], ["cpu", "mem", "net-down"]);
+      await fixture.singleTask("请求模型", 200000);
+      await fixture.input("toggle");
+      const handle = grabbed();
+      const clip = fixture.sizes.at(-1)!.side!;
+      if (strip.dataset.activity || !clip || getComputedStyle(strip).clipPath !== "none") {
+        throw new Error(edge + " expected unclipped metric handle");
+      }
+      pointer("down");
+      pointer("move", 140);
+      await fixture.input("drag");
+      pointer("up", 140);
+      await fixture.singleTask("编辑代码", 211000, "LongProjectNameForDrag", "Claude Code");
+      await fixture.reading(52, 23);
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      const held = fixture.sizes.at(-1)!;
+      if (grabbed() !== handle || held.expanded || held.width !== clip[0] || held.height !== clip[1]) {
+        throw new Error(edge + " activity escaped native clip");
+      }
+      await fixture.input("drag-end");
+      if (strip.dataset.activity !== "coding" || !strip.textContent?.includes("编辑代码")) {
+        throw new Error(edge + " latest activity missing on release");
+      }
+
+      const wide = grabbed();
+      pointer("down");
+      await fixture.input("drag");
+      pointer("cancel");
+      await fixture.tasks("done", "done");
+      if (grabbed() !== wide) throw new Error(edge + " direct drag shrank");
+      await fixture.input("drag-end");
+      if (strip.dataset.activity) throw new Error(edge + " ended task stuck");
+      await fixture.input("toggle");
+      if (!panel.querySelector(".app-card")) throw new Error(edge + " click lost after drag");
+      await fixture.input("drag");
+      await fixture.notify("拖动中收到通知 " + edge);
+      if (panel.childElementCount || strip.querySelector(".unread-inbox")) {
+        throw new Error(edge + " notice interrupted drag");
+      }
+      await fixture.input("drag-end");
+      if (!strip.querySelector(".unread-inbox")) throw new Error(edge + " unread lost after drag");
+      await fixture.island(false);
     }
   } finally {
     await fixture.island(false);
   }
-  return "top/left/right, hover, apps, notice, early release, click, cancel";
+  return "top/left/right, hover, apps, notice, early release, click, cancel, activity clip and restore";
 }
 
 async function checkUnreadInbox(edge: string) {
@@ -1553,6 +1624,7 @@ async function checkUnreadInbox(edge: string) {
   strip.click();
   await fixture.input("drag");
   check(!panel.childElementCount && bell(), "drag opened history");
+  await fixture.input("drag-end");
   pointer(bell(), "enter");
   await wait(230);
   panel.querySelector<HTMLButtonElement>(".inbox-read")!.click();

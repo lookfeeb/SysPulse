@@ -3,6 +3,8 @@ import type { OverlayConfig } from "@/bindings";
 export interface Notice {
   reminder?: boolean;
   session?: string;
+  /** Live Codex Stop excerpt. Never copy into the persisted reminder body. */
+  reply?: string;
   toast?:string;
   icon?:string;
   paired?: { coding: Notice; windows: Notice };
