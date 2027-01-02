@@ -136,6 +136,8 @@ struct Build {
 pub(super) struct Info {
     pub detail: Option<&'static str>,
     project: Option<String>,
+    #[serde(rename = "projectKey")]
+    project_key: Option<String>,
     session: Option<Usage>,
     round: Option<Usage>,
     #[serde(rename = "roundRequests")]
@@ -160,6 +162,11 @@ impl Info {
                     .to_str()
                     .is_some_and(|p| p.as_bytes().get(1) == Some(&b':'))
             {
+                // Equal folder names on different drives should have distinct
+                // colours without sending their paths to the overlay.
+                self.project_key = Some(
+                    super::recovery::key(&path.to_string_lossy().to_lowercase())[..12].to_owned(),
+                );
                 self.project = path
                     .file_name()
                     .and_then(|s| s.to_str())

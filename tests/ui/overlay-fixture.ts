@@ -81,6 +81,7 @@ export const overlayFixture = {
   opened: [] as string[],
   menus: [] as string[],
   unpinned: [] as string[],
+  overlap: (over: boolean) => emit("island:overlap", over),
   hover: (over: boolean) => emit("island:tray-hover", over),
   drop: (message: string) => emit("island:drop", message),
   returnToTray: (x: number, y: number) => emit("island:return", [x, y]),

@@ -34,6 +34,7 @@ export function alerts(task:CodingTask,cfg?:OverlayConfig) {
   const out:string[]=[];
   if(task.restored || !enabled(cfg,"errors")) return out;
   if(task.state==="waiting") out.push("等待确认");
+  if(task.frequentFailures && (task.state==="running" || task.state==="failed")) out.push("5 分钟内至少 3 次失败");
   if(task.state==="failed") {
     const issue = issueText(task,cfg);
     out.push(issue && issue.reason!=="任务异常" ? "请求失败 · " + issue.reason : "任务异常");
@@ -87,7 +88,7 @@ function usageTable(rows:[string,Usage|undefined][]) {
   const table = el("table", "usage-table");
   table.ariaLabel = "当前会话 Token 用量";
   const header = table.createTHead().insertRow();
-  for (const title of ["Token", "合计", ...kinds]) header.append(el("th", "", title));
+  for (const title of ["Token", "合计（含缓存）", ...kinds]) header.append(el("th", "", title));
   const body = table.createTBody();
   for (const [label, usage] of rows) {
     const row = body.insertRow();
@@ -138,11 +139,14 @@ export function details(node:HTMLElement,t:CodingTask,cfg:OverlayConfig|undefine
     node.append(line);
   }
   if (tokens && (t.round || t.session || day)) {
-    const scope = el("div","usage-scope",t.roundRequests
-      ? "本轮已统计 " + format(t.roundRequests) + " 次请求，合计含缓存。"
-      : "仅统计本会话已观测的请求，合计含缓存。");
+    const scope = el("div","usage-scope");
+    const requests = t.roundRequests ? "本轮 " + format(t.roundRequests) + " 次请求" : "仅统计已观测请求";
+    scope.append(el("span","usage-note",requests));
+    scope.title = requests + "。仅统计本会话已观测的请求，合计含缓存。";
     if (t.session) {
-      scope.append(el("div", "", "会话不含缓存 " + format(t.session[0] + t.session[1]) + " Token"));
+      const net = el("span","usage-net","会话不含缓存 ");
+      net.append(el("b","",format(t.session[0] + t.session[1])), " Token");
+      scope.append(net);
     }
     node.append(usageTable([["本轮",t.round],["会话",t.session],["今日",day]]),scope);
   }

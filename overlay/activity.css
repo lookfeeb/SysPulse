@@ -104,13 +104,6 @@
   .vertical .strip-activity strong { display: none; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .island .strip-activity { transition: opacity .16s, visibility .16s; }
-  [data-activity] .strip-activity > :is(.activity-art, strong, time, .activity-wave) {
-    animation: activity-in .28s cubic-bezier(.22,.78,.28,1.16);
-  }
-  @keyframes activity-in {
-    from { opacity: 0; transform: translateY(3px); }
-  }
   .compact .compact-strip [data-metric] { transition: opacity .15s, transform .16s, color .16s, background-color .16s; }
   .activity-wave[data-sampling]:not(.live) i { transform:scaleY(.14); }
   .activity-wave.live i { transition: transform 90ms linear; }
@@ -142,7 +135,13 @@
 .vertical [data-activity=dual] .compiler { border:0; border-top:1px solid #8596ac73; padding:7px 0 0 }
 .compiler .activity-art { background:#eef3fc;color:#152038 }
 .vertical .compiler time { font-size:10px }
-@media(prefers-reduced-motion:no-preference){.zone:not([hidden]){animation:activity-in .28s ease-out}}
+body.island:not(.vertical) #root[data-dynamic=on] [data-activity=music] .soundtrack,
+body.island:not(.vertical) #root[data-dynamic=on] [data-activity=system] .system-activity {
+  flex:none;
+  width:max-content;
+  max-width:274px;
+}
+.system-activity { font-variant-numeric:tabular-nums; }
 
 /* Intrinsic sizing must also work when the previous strip was too small
    for the container queries to show a label. Only the label may shrink. */
@@ -191,7 +190,7 @@ body.island:not(.vertical) #root[data-dynamic=on] [data-activity=coding] .strip-
   text-align: center;
   font-kerning: none;
 }
-.vertical .compiler[data-running] { width: 100%; }
+.vertical .compiler:is([data-running],[data-parallel]) { width: 100%; }
 .vertical .compiler[data-running] .phase-text { min-inline-size: 4.35em; }
 .vertical .compiler[data-running] time:not([hidden]) { min-width: min(33px, 100%); }
 .summary-open[data-state=running]:not([data-phase=retry]) .summary-status {
@@ -199,3 +198,91 @@ body.island:not(.vertical) #root[data-dynamic=on] [data-activity=coding] .strip-
   text-align: center;
 }
 .summary-open[data-state=running] time { font-variant-numeric: tabular-nums; font-kerning:none; }
+
+/* The selected session owns the text. The icons keep their places while
+   that text rotates, including two sessions from the same client. */
+.session-icons, .session-icon { display:flex; align-items:center; flex:none; }
+.session-icons { gap:6px; }
+.vertical .session-icons { flex-direction:column; }
+.session-more {
+  min-width:22px;
+  font:650 11px/19px "Segoe UI",sans-serif;
+  text-align:center;
+  font-variant-numeric:tabular-nums;
+  border-radius:10px;
+  background:color-mix(in srgb,currentColor 12%,transparent);
+}
+.session-icon .activity-art { color:#162246; }
+.session-icon [data-source="VS Code Copilot"] img { inset:10%; width:80%; height:80%; }
+.compiler[data-parallel] { --badge-size:11px; }
+.compiler[data-parallel] .session-icon .activity-art { border-radius:50%; }
+.compiler[data-parallel] .session-icon:not([data-current]) { opacity:.78; }
+.compiler[data-parallel] .session-icon[data-current] .activity-art {
+  box-shadow:0 0 0 1px #9ceaff, 0 0 9px #279aff80;
+}
+.compiler[data-parallel] .session-icon[data-state=waiting] .activity-art {
+  box-shadow:0 0 0 2px #ffb347;
+}
+@media (prefers-reduced-motion:no-preference) {
+  #root[data-task-motion] .session-icon { transition:opacity .18s; }
+  #root[data-task-motion] .session-icon[data-phase=waiting] .task-orbit::after {
+    animation:stage-pulse 1.65s ease-in-out infinite;
+  }
+}
+
+body.island:not(.vertical) #root[data-dynamic=on] [data-activity=coding] .compiler[data-parallel] {
+  /* Hold a stable label slot across project names, timers and phase changes. */
+  width:calc(235px + var(--extra-icons) * 30px);
+  max-width:calc(387px - var(--bell-space, 0px));
+  & .activity-art { width:21px; height:21px; }
+  & strong { flex:1; }
+  & strong > .phase-source { flex:0 1 auto; min-width:30px; overflow:hidden; text-overflow:ellipsis; }
+  & strong > .phase-project { flex:0 2 auto; }
+  & time { margin-left:auto; }
+}
+body.island:not(.vertical) #root[data-dynamic=on] .ov-strip:has(.unread-inbox) .compiler[data-parallel] {
+  & .phase-project, & .phase-project + .phase-separator { display:none; }
+}
+body.island:not(.vertical) #root[data-dynamic=on] .ov-strip:is([data-extra-icons="4"],[data-extra-icons="5"]):has(.unread-inbox)
+.compiler[data-parallel] strong:has(.phase-text) :is(.phase-source, .phase-separator) { display:none; }
+#root[data-dynamic=on] [data-activity=dual] .compiler[data-parallel] {
+  flex-basis:calc(var(--extra-icons) * 30px);
+}
+#root[data-dynamic=on] [data-activity=dual] .compiler[data-parallel] .activity-art,
+.vertical #root[data-dynamic=on] .compiler[data-parallel] .activity-art { width:20px; height:20px; }
+/* Keep the icon group anchored when the label changes from a short
+   phase to a longer client name, including a pending confirmation. */
+.vertical #root[data-dynamic=on] .compiler[data-parallel] strong {
+  flex:0 0 56px;
+  text-align:center;
+}
+body:not(.vertical) #root[data-dynamic=on] [data-activity=dual] .compiler[data-parallel] {
+  justify-content:flex-start;
+  & .phase-project, & .phase-source:has(~ .phase-text), & .phase-separator { display:none; }
+  & strong { display:flex; }
+}
+body:not(.vertical) #root[data-dynamic=on] [data-activity=dual]:is(:has(.unread-inbox),[data-extra-icons="4"],[data-extra-icons="5"]) {
+  & .compiler[data-parallel][data-running] time { display:none; }
+  & .strip-activity[data-waiting] .compiler[data-parallel] strong { display:none; }
+}
+body:not(.vertical) #root[data-dynamic=on] [data-activity=dual][data-extra-icons="5"]:has(.unread-inbox) {
+  & .soundtrack strong { display:none; }
+  & .soundtrack { flex:none; }
+}
+
+/* A fixed strip cannot grow. Reserve the music hit target and unread button,
+   then use the remaining space for the session icons and overflow count. */
+#root[data-dynamic=off] .compiler[data-parallel] {
+  --badge-size:10px;
+  & strong, & time { display:none; }
+  & .activity-art { width:18px; height:18px; }
+  & .session-icons { gap:5px; }
+}
+#root[data-dynamic=off] [data-activity=dual]:has(.compiler[data-parallel]) {
+  & .strip-activity { gap:4px; }
+  & .soundtrack { flex:1 0 20px; }
+  & .soundtrack .activity-art { width:18px; height:18px; }
+  & .compiler { flex:none; padding:4px; width:auto; }
+  & .compiler .activity-art { width:15px; height:15px; }
+  & .session-more { min-width:18px; font-size:10px; }
+}

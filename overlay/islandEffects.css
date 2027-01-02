@@ -1,0 +1,93 @@
+/* Local brightness can tint the material, but never changes the user's
+   chosen theme. The dense coding dashboard keeps its opaque backing. */
+@media (forced-colors:none) {
+  body.island.compact #root[data-ambient][data-tone]:not(.retracted) .ov-strip {
+    --strip-alpha:100%;
+    --strip-base:#111825;
+    --strip-text:#f5f9ff;
+    --strip-muted:#c1dcff;
+    --strip-time:#83f4dc;
+    --strip-wait:#ffce79;
+    --strip-error:#ffaca8;
+    --strip-music:#d6bcff;
+    background:linear-gradient(125deg,#bedaff0d,transparent 68%),
+      color-mix(in srgb,var(--strip-base) var(--strip-alpha),transparent);
+    color:var(--strip-text);
+    box-shadow:inset 0 -3px 10px #1238670c;
+  }
+  body.island.compact #root[data-ambient][data-tone=light]:not(.retracted) .ov-strip {
+    --strip-base:#f1f7ff;
+    --strip-text:#122037;
+    --strip-muted:#395677;
+    --strip-time:#00604f;
+    --strip-wait:#884200;
+    --strip-error:#ac2929;
+    --strip-music:#653699;
+    & .unread-inbox {
+      --inbox-ink:#0754a4; --inbox-fill:#2684ff19; --inbox-hover:#2684ff2b; --inbox-line:#23568633;
+    }
+  }
+  body.island.compact #root[data-ambient][data-glass][data-tone]:not(.retracted) .ov-strip {
+    --strip-alpha:var(--surface-alpha);
+  }
+  body.island.compact #root[data-ambient][data-tone]:not(.retracted) .ov-strip {
+    & .strip-activity, & .compact-strip span:not(.alert-value) { color:var(--strip-text); }
+    & .compiler .phase-project { color:var(--strip-muted); }
+    & .strip-activity time { color:var(--strip-time); }
+    & .strip-activity[data-waiting] time, & .compiler[data-phase=retry] :is(.phase-text,time) { color:var(--strip-wait); }
+    & .compiler[data-phase=failure] .phase-text { color:var(--strip-error); }
+    & .activity-wave { color:var(--strip-music); }
+  }
+  body.island.expanded #root[data-ambient][data-tone=light] .island-panel[data-view] {
+    --ink:#0d1b30; --muted:#374b64;
+  }
+  body.island.expanded #root[data-ambient][data-tone=dark] .island-panel[data-view] {
+    --ink:#fcfdff; --muted:#d0def0;
+  }
+}
+
+/* Paint only on the inside of the free edge. The rim and the animated
+   droplets are independent of the window region, the hit targets and text. */
+.edge-light, .strip-fusion { display:none; pointer-events:none; }
+.ov-strip {
+  --signal:#33bfff;
+  &[data-signal=music] { --signal:#b782ff; }
+  &[data-signal=dual] { --signal:#46c9ef; }
+  &[data-signal=edit], &[data-signal=done] { --signal:#22d7a3; }
+  &[data-signal=compact] { --signal:#bb83ff; }
+  &[data-signal=analyze] { --signal:#718cff; }
+  &[data-signal=wait] { --signal:#ffab24; }
+  &[data-signal=error] { --signal:#ff535c; }
+  &[data-signal=system] { --signal:#12c9cc; }
+}
+#root:has(.notice-surface) .ov-strip {
+  --signal:#439aff;
+}
+#root:has(.notice-surface[data-signal=wechat]) .ov-strip { --signal:#16cf64; }
+#root:has(.notice-surface[data-signal=done]) .ov-strip { --signal:#22d7a3; }
+#root:has(.notice-surface[data-signal=wait]) .ov-strip { --signal:#ffab24; }
+#root:has(.notice-surface[data-signal=error]) .ov-strip { --signal:#ff535c; }
+#root:has(.notice-surface[data-signal=system]) .ov-strip { --signal:#12c9cc; }
+@media (forced-colors:none) {
+  body.island #root[data-edge-glow]:not(.retracted,.tray-hover,.menu-open,[data-strip-drag])
+    :is(.ov-strip[data-signal],.ov-strip:has(~ .island-panel .notice-surface)) .edge-light {
+    display:block; position:absolute; inset:0; border-radius:inherit; z-index:2;
+    color:var(--signal);
+    box-shadow:inset 0 0 10px -1px currentColor, inset 0 0 3px currentColor;
+    mask-image:linear-gradient(var(--lit-edge,to bottom),transparent 20%,#000 100%);
+    opacity:.55;
+  }
+  body[data-edge=left] .edge-light { --lit-edge:to right; }
+  body[data-edge=right] .edge-light { --lit-edge:to left; }
+}
+@media (prefers-reduced-motion:no-preference) and (forced-colors:none) {
+  .edge-light { animation:island-breathe 2.8s ease-in-out infinite; transition:color .4s; }
+  .ov-strip:is([data-signal=error],[data-signal=wait]) .edge-light { animation-duration:1.9s; }
+  @keyframes island-breathe { 0%,100% {opacity:.28} 50% {opacity:.84} }
+  .island #root[data-fusion] .strip-fusion {
+    display:block; position:absolute; inset:0; width:100%; height:100%;
+    z-index:-1; opacity:0; fill:var(--signal);
+    mask-image:linear-gradient(var(--lit-edge,to bottom),#000, #0007 47%, #000);
+  }
+  .vertical .strip-fusion { --lit-edge:to right; }
+}

@@ -64,6 +64,7 @@
 #root [data-phase=build] {--stage-icon:"⚙";--stage-color:#ad5608}
 #root [data-phase=analyze] {--stage-icon:"⋯";--stage-color:#4459b8}
 #root [data-phase=compact] {--stage-icon:"⊟";--stage-color:#007578}
+#root [data-phase=waiting] {--stage-icon:"Ⅱ";--stage-color:#aa6100}
 #root [data-phase=retry] {--stage-icon:"↻";--stage-color:#b25900}
 #root [data-phase=failure] {--stage-icon:"!";--stage-color:#c13536}
 #root .compiler[data-phase=retry] :is(.phase-text,time) {color:#ffd074}
@@ -85,17 +86,17 @@
 }
 #root [data-phase=think] {--stage-icon:"⋯";--stage-color:#7750da}
 #root [data-phase=reason] {--stage-icon:"✦";--stage-color:#126fc4}
-#root :is(.compiler,.summary-open)[data-phase]:not([data-phase=""]) .task-orbit::after {
+#root :is(.session-icon,.summary-open)[data-phase]:not([data-phase=""]) .task-orbit::after {
   content:var(--stage-icon);
   position:absolute;bottom:-2px;right:-4px;
   pointer-events:none;
-  display:grid;place-items:center;width:12px;height:12px;
-  font:700 10px/1 "Segoe UI Symbol","Segoe UI",sans-serif;
+  display:grid;place-items:center;width:var(--badge-size,12px);height:var(--badge-size,12px);
+  font:700 calc(var(--badge-size,12px) - 2px)/1 "Segoe UI Symbol","Segoe UI",sans-serif;
   letter-spacing:-.3px;border-radius:50%;
   color:white;background:var(--stage-color);box-shadow:0 0 0 1px #ffffffbc;
 }
 @media (prefers-reduced-motion:no-preference) {
-  #root[data-task-motion] :is(.compiler,.summary-open) {
+  #root[data-task-motion] :is(.session-icon,.summary-open) {
     &[data-phase=model] .task-orbit::after {animation:stage-send 1.6s ease-out infinite}
     &[data-phase=compact] .task-orbit::after {animation:stage-compact 1.85s ease-in-out infinite}
     &[data-phase=read] .task-orbit::after {animation:stage-read 1.7s ease-in-out infinite}

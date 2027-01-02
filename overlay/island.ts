@@ -5,7 +5,7 @@ import { changeDuration, durations } from "../src/utils/islandSettings";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { IslandApp, OverlayConfig, TrayState } from "@/bindings";
-import { priority, levels, enqueue, noticeDuration, noticePin, showBanner, sourceKey, type Notice } from "./noticePreferences";
+import { isWechat, quietDuringTask, priority, levels, enqueue, noticeDuration, noticePin, showBanner, sourceKey, type Notice } from "./noticePreferences";
 import { HISTORY_LIMIT, UNDO_MS, NoticeHistory, matchesFeed, codexCompletion, completionExcerpt, type Feed } from "./noticeHistory";
 import "./island.css";
 import "./compact.css";
@@ -16,7 +16,7 @@ import { installTools, type MusicHover } from "./tools";
 import { reminders,reminderPicker } from "./reminders";
 import { systemActivity } from "./systemActivity";
 import { alerts } from "./insights";
-import { enabled } from "@/utils/islandOptions";
+import { enabled, wechatEnabled } from "@/utils/islandOptions";
 import { installJobs } from "./jobs";
 import { installActivity } from "./activity";
 import { installDock, installMotion } from "./motion";
@@ -24,7 +24,8 @@ import { overviewSections, type Section } from "@/utils/islandSections";
 import { installDockPreview } from "./dockPreview";
 import { installSpectrum } from "./music";
 import { autoHideScrollbar, el as element, button as makeButton } from "./toolElements";
-import { codingIcons, taskSummary, type CodingTask } from "./coding";
+import { codingIcons, taskSummary, sessionPreview, visibleTasks, type CodingTask } from "./coding";
+import { attention, projectPalette } from "./sessionInsights";
 
 import "./material.css";
 import "./dock.css";
@@ -44,6 +45,7 @@ const paths = {
   back: "M15 4.5 7.5 12l7.5 7.5",
   close: "M6 6l12 12M18 6 6 18",
   settings: "M9.5 4 10 2h4l.5 2 2 1.2 2.1-.6 2 3.5-1.6 1.5v4.8l1.6 1.5-2 3.5-2.1-.6-2 1.2-.5 2h-4l-.5-2-2-1.2-2.1.6-2-3.5L5 14.4V9.6L3.4 8.1l2-3.5 2.1.6Z M15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0Z",
+  chat: "M20 11a8 8 0 0 1-8 7H9l-5 3 1.4-5A7 7 0 0 1 3 11a8.5 7.5 0 0 1 17 0ZM8 11h.2m3.8 0h.2m3.8 0h.2",
   bell: "M5.5 10a6.5 6.5 0 0 1 13 0v2c0 3 2 3 2 5H3.5c0-2 2-2 2-5z M10 20q2 2 4 0",
   terminal: "m4 6 6 6-6 6m9-1h7",
   check: "m5 12 5 5 9-10",
@@ -90,9 +92,17 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
   const jobs = await installJobs(strip,refit,activity.job,collapse);
   const system = systemActivity(root, refit, activity.system, notify);
   let tasks: CodingTask[] = [];
+  const assignColors = projectPalette();
   const summary = taskSummary(() => tasks, collapse, refit, () => tools.showCoding(), () => config);
   type HoverTarget = "music" | "coding" | "inbox" | "overview";
-  let pendingHover: HoverTarget | undefined;
+  let pendingHover: string | undefined;
+  let preview: ReturnType<typeof sessionPreview> | undefined;
+  function refreshSession() {
+    if (!preview) return;
+    const before = preview.card.offsetHeight;
+    preview.refresh(tasks.find(t => t.id === preview?.id),config);
+    if (preview.card.offsetHeight !== before) refit();
+  }
   const sections = (): Section[] => {
     const focus = panel.dataset.focus;
     return focus === "music" || focus === "coding" ? [focus] : overviewSections(config?.overviewSections);
@@ -128,6 +138,8 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     pendingHover = undefined;
   }
   function cancelHover() {
+    preview = undefined;
+    activity.clearPoint();
     delete panel.dataset.focus;
     clearPendingHover();
     cancelLeave();
@@ -138,11 +150,14 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     cancelLeave();
     if (e.buttons || !config?.desktop || (mode !== "closed" && mode !== "hover")) return;
     const zone = messages ? undefined : activity.zoneAt(e);
-    const target = messages ? "inbox" : zone ?? "overview";
-    if (pendingHover === target) return;
+    const session = messages || e.button === 2 || zone === "music" ? undefined : activity.sessionAt(e);
+    if (messages || zone === "music") activity.clearPoint();
+    const target: HoverTarget = messages ? "inbox" : session ? "coding" : zone ?? "overview";
+    const key = session ? "session:" + session : target;
+    if (pendingHover === key) return;
     clearPendingHover();
-    if (mode === "hover" && target === panel.dataset.focus) return;
-    pendingHover = target;
+    if (mode === "hover" && target === panel.dataset.focus && session === preview?.id) return;
+    pendingHover = key;
     hoverTimer = window.setTimeout(() => {
       pendingHover = undefined;
       if (!config?.desktop || (mode !== "closed" && mode !== "hover") || stripBusy() ||
@@ -152,12 +167,21 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
       mode = "hover";
       window.clearInterval(staleTimer);
       const split = strip.dataset.activity === "dual";
-      panel.dataset.focus = messages || split ? target : "overview";
+      const task = session ? tasks.find(t => t.id === session) : undefined;
+      preview = undefined;
+      panel.dataset.focus = messages || split || task ? target : "overview";
       if (!messages && !sections().includes("music")) tools.reset();
       panel.dataset.view = messages ? "inbox" : "overview";
       if (messages) {
         tools.reset();
         stopTray();
+      } else if (task) {
+        stopTray();
+        preview = sessionPreview(task,collapse,refit,() => tools.showCoding(task.id));
+        panel.replaceChildren();
+        insertSection("coding",preview.card);
+        refreshSession();
+        watchOverview();
       } else {
         panel.replaceChildren(element("div","overview-empty",panel.dataset.focus === "coding" ? "暂无进行中的任务" : "暂无动态"));
         if (sections().includes("music")) {
@@ -184,6 +208,7 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     staleTimer = window.setInterval(() => {
       if (trends.card.isConnected) trends.paint();
       if (summary.card.isConnected) summary.refresh();
+      refreshSession();
     }, 1000);
   }
   // A split can appear or disappear under a stationary pointer. Re-evaluate
@@ -195,7 +220,7 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
   });
   strip.addEventListener("pointermove", e => {
     stripPointer = e;
-    if (strip.dataset.activity === "dual" || panel.dataset.view === "inbox")
+    if (preview || strip.dataset.activity === "coding" || strip.dataset.activity === "dual" || panel.dataset.view === "inbox")
       requestHover(e, inbox.contains(e.target as Node));
   });
   inbox.addEventListener("pointerenter", e => requestHover(e, true));
@@ -216,6 +241,7 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
   }
   strip.addEventListener("pointerleave", () => {
     stripPointer = undefined;
+    activity.clearPoint();
     leaveHover();
   });
   new MutationObserver(() => {
@@ -228,7 +254,13 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     if ((e.target as Element).matches(".player-time input") && !root.matches(":hover")) leaveHover();
   });
   strip.addEventListener("pointerdown", e => {
+    activity.clearPoint();
     if (e.button === 0) clearPendingHover();
+  });
+  // Right-click still previews the whole group, even when the centre of
+  // a vertical strip happens to coincide with one of its session icons.
+  strip.addEventListener("pointerup", e => {
+    if (e.button === 2) requestHover(e,inbox.contains(e.target as Node));
   });
   panel.addEventListener("pointerdown", cancelLeave);
   panel.addEventListener("contextmenu", cancelLeave);
@@ -290,16 +322,22 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     config: () => config,
     notify,
     onTasks(next) {
+      assignColors(next);
+      const previous = tasks;
+      tasks = next;
       for(const task of next) {
-        const old=tasks.find(t=>t.id===task.id);
+        const old=previous.find(t=>t.id===task.id);
         const before=old?alerts(old,config):[];
         const fresh=alerts(task,config).filter(text=>!before.includes(text));
         if(fresh.length && Date.now()-task.updated<90000)
           receive({kind:"coding",source:task.source,session:task.id,title:fresh.join(" · "),body:"查看会话",at:Date.now()});
       }
-      tasks = next;
       activity.setTasks(tasks);
       summary.refresh();
+      refreshSession();
+      if (stripPointer && (preview || pendingHover?.startsWith("session:"))) {
+        requestHover(stripPointer,inbox.matches(":hover"));
+      }
     },
     back: showApps,
     close,
@@ -345,10 +383,22 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     refit();
   }
 
+  function quiet(n: Notice) {
+    return n.kind === "windows" && !!config && quietDuringTask(n,config,
+      visibleTasks(tasks,Date.now(),config).some(t => attention(t,config) >= 4));
+  }
+
+  function nextBanner() {
+    // An urgent task can arrive after a banner was queued. Keep such messages
+    // in the inbox, without replaying them over the action that now needs input.
+    while (queue.length && quiet(queue[0])) queue.shift();
+    return queue.shift();
+  }
+
   function close() {
-    if (mode === "notice" && queue.length) {
-      display(queue.shift()!);
-    } else collapse();
+    const next = mode === "notice" && nextBanner();
+    if (next) display(next);
+    else collapse();
   }
 
   const dismiss = () => iconButton("island-dismiss", "收起", "close", close);
@@ -540,8 +590,12 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     const node = element("div", "notice-row");
     node.dataset.kind = n.kind;
     const badge = element("span", "notice-mark");
+    const wechat = isWechat(n);
+    if (wechat) node.dataset.wechat = "";
     if (n.kind === "windows" || n.kind === "local") {
-      if (/^(calendar|日历)$/i.test(n.source)) {
+      if (wechat) {
+        badge.append(symbol("chat"));
+      } else if (/^(calendar|日历)$/i.test(n.source)) {
         const date = new Date(n.at);
         badge.classList.add("calendar");
         badge.append(element("small", "", date.toLocaleDateString("zh-CN", { weekday: "short" })), String(date.getDate()));
@@ -584,6 +638,13 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     node.append(badge, copy);
     const codex = codexCompletion(n);
     const hidden = config?.privatePreviews && (n.kind === "windows" || n.kind==="local" || codex || n.reminder) && mode !== "history";
+    if (compactBanner && wechat) {
+      if (!hidden) {
+        copy.append(element("strong", "", n.title || "收到新消息"));
+        if (n.body && n.body !== n.title) copy.append(element("small", "", n.body));
+      }
+      return node;
+    }
     if (compactBanner && !n.reminder && (!codex || hidden) && (n.kind!=="coding" || priority(n,config)<2)) return node;
     if (codex && !hidden) {
       const excerpt = completionExcerpt(n);
@@ -627,6 +688,9 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     // A new surface restarts the entrance even for consecutive notices of the same kind.
     const surface = element("div", "notice-surface");
     surface.dataset.kind = n.kind;
+    surface.dataset.signal = isWechat(n) ? "wechat" : n.kind === "coding"
+      ? /失败|异常/.test(n.title) ? "error" : /等待确认|不足|耗尽|未收到新活动/.test(n.title) ? "wait" : "done"
+      : n.kind === "local" ? "system" : "message";
     const duration = noticeDuration(n, config);
     surface.style.setProperty("--notice-duration", duration + "ms");
     surface.toggleAttribute("data-replacing", replacing);
@@ -635,11 +699,10 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     panel.replaceChildren(surface);
     refit();
     if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      root.querySelector(".ov-strip")?.animate([
-        { boxShadow: "inset 0 0 0 1px #ffffff20" },
-        { boxShadow: "inset 0 0 0 1px #aaf9ff, inset 0 0 15px #84e7ff67", offset: .28 },
-        { boxShadow: "inset 0 0 0 1px #ffffff20" },
-      ], 820);
+      const bell = inbox.querySelector("svg");
+      bell?.getAnimations().find(a => a.id === "notice-bell")?.cancel();
+      bell?.animate([0, -14, 11, -6, 3, 0].map(angle => ({ transform: "rotate(" + angle + "deg)" })),
+        { id:"notice-bell", duration:420, easing:"ease-out" });
     }
     // Pause only the exit animation. The entrance should always finish.
     let remaining = duration;
@@ -1248,11 +1311,15 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
   }
 
   function allowed(n: Notice) {
-    return !!config?.desktop && (n.kind === "preview" || n.kind === "local" || n.kind === "coding" || config.windowsNotifications);
+    if (!config?.desktop) return false;
+    if (isWechat(n)) return wechatEnabled(config);
+    return n.kind === "preview" || n.kind === "local" || n.kind === "coding" || config.windowsNotifications;
   }
 
   function drain() {
-    if (!stripBusy() && mode === "closed" && queue.length) display(queue.shift()!);
+    if (stripBusy() || mode !== "closed") return;
+    const next = nextBanner();
+    if (next) display(next);
   }
 
   await listen<boolean>("island:tray-hover", ({payload}) => {
@@ -1395,12 +1462,15 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
   root.addEventListener("lostpointercapture", release);
   root.addEventListener("pointerleave", e => { if (!e.buttons) release(e); });
   window.addEventListener("keydown", e => { if (e.key === "Escape" && mode !== "closed") close(); });
+  await listen<number|null>("island:ambient", ({payload}) => system.ambient(payload));
+  await listen<boolean>("island:overlap", ({ payload }) => retraction.overlap(payload));
   await listen<string>("island:input", ({ payload }) => {
     if (!config?.desktop) return;
     if (payload === "drag") {
       pressedOpenStrip = undefined;
       activity.dragging(true);
       if (mode !== "closed") collapse();
+      else refit();
       return;
     }
     // WebView pointer-up and capture loss can precede the native drag.
@@ -1502,6 +1572,10 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
       refit();
       return;
     }
+    if (quiet(n)) {
+      refit();
+      return;
+    }
     if (mode === "hover") collapse();
     clearPendingHover();
     // Keep one pending banner per source. An active burst stacks in place
@@ -1523,13 +1597,16 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     const previous = config;
     config = cfg;
     root.toggleAttribute("data-dots",enabled(cfg,"dots"));
+    root.toggleAttribute("data-edge-glow",cfg.desktop && enabled(cfg,"edgeGlow"));
+    root.toggleAttribute("data-fusion",cfg.desktop && enabled(cfg,"fusion"));
     root.dataset.theme=cfg.islandOptions?.theme??"auto";
     root.dataset.dynamic=enabled(cfg,"dynamic")?"on":"off";
     root.toggleAttribute("data-spin",enabled(cfg,"spin"));
     root.toggleAttribute("data-vinyl",enabled(cfg,"vinyl"));
     if (!cfg.desktop) root.removeAttribute("data-strip-drag");
     activity.configure(cfg);
-    if (previous?.privatePreviews !== cfg.privatePreviews) summary.refresh();
+    summary.refresh();
+    refreshSession();
     jobs.configure(cfg.desktop && enabled(cfg,"jobs"));
     system.configure(cfg);
     later.configure(cfg.desktop && enabled(cfg,"snooze"));
@@ -1537,7 +1614,7 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     spectrum(!!cfg.desktop && !!cfg.musicSpectrum, cfg.islandOptions?.spectrumSource === "player");
     if (isOverview() && previous?.overviewSections?.join() !== cfg.overviewSections?.join()) collapse();
     tools.configure();
-    retraction.configure(!!(cfg.desktop && cfg.autoRetract));
+    retraction.configure(!!(cfg.desktop && cfg.autoRetract), !!cfg.desktop && cfg.islandOptions?.smartHide === "1");
     const changed = previous?.anchor?.edge !== cfg.anchor?.edge;
     if (!config?.desktop || changed) cancelHover();
     if (!cfg.desktop) trends.clear();

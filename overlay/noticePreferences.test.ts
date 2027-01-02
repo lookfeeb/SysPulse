@@ -1,9 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { noticePin, showBanner, type Notice } from "./noticePreferences";
+import { isWechat, noticePin, showBanner, type Notice } from "./noticePreferences";
 import type { OverlayConfig } from "@/bindings";
 
 const notice: Notice = {kind:"windows", source:"微信", title:"Notion", body:"QQ", at:0};
 describe("notification shortcuts", () => {
+  it("matches the WeChat source, never a sender or message mentioning it", () => {
+    for (const source of ["微信", "WeChat", "Weixin", "WeChat for Windows"]) {
+      expect(isWechat({...notice, source})).toBe(true);
+    }
+    expect(isWechat({...notice, source:"企业微信", title:"微信"})).toBe(false);
+    expect(isWechat({...notice, kind:"local"})).toBe(false);
+  });
   it("only targets an unambiguous pinned source", () => {
     expect(noticePin(notice, ["wechat.exe"])).toBe("wechat.exe");
     expect(noticePin(notice, ["weixin.exe", "wechat.exe"])).toBeUndefined();

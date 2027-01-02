@@ -20,7 +20,7 @@ body.island.expanded #root[data-glass][data-tone] .island-panel[data-view] {
 }
 body.island.expanded #root[data-glass][data-tone] .island-panel:is([data-view=overview],[data-view=tools],[data-view=inbox]),
 body.island.expanded #root[data-glass][data-tone] .notice-surface {
-  background: var(--frost),color-mix(in srgb,var(--surface) 86%,transparent);
+  background: var(--frost),color-mix(in srgb,var(--surface) var(--surface-alpha,86%),transparent);
   box-shadow: var(--edge);
   backdrop-filter: blur(24px) saturate(145%);
 }

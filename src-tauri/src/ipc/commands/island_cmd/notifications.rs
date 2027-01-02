@@ -18,6 +18,49 @@ pub(super) fn healthy() -> bool {
         .contains(&(chrono::Utc::now().timestamp_millis() - LAST_POLL.load(Ordering::Acquire)))
 }
 
+// Some classic clients show their own notification window instead of a toast.
+// Wait for the existing Windows feed before emitting a content-free fallback.
+static WECHAT_TOAST: AtomicI64 = AtomicI64::new(0);
+static WECHAT_POPUP: AtomicI64 = AtomicI64::new(0);
+
+pub(super) fn popup(app: &AppHandle, pid: u32) {
+    let cfg = app.state::<AppState>().config.snapshot().overlay;
+    if !cfg.desktop || !wechat_enabled(&cfg) {
+        return;
+    }
+    let app = app.clone();
+    let stamp = chrono::Utc::now().timestamp_millis();
+    tauri::async_runtime::spawn(async move {
+        let name = super::super::island_tools::process_name(pid).unwrap_or_default();
+        if !matches!(
+            name.to_ascii_lowercase().as_str(),
+            "wechat.exe" | "weixin.exe"
+        ) {
+            return;
+        }
+        if WECHAT_POPUP.fetch_max(stamp, Ordering::AcqRel) >= stamp {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(1700)).await;
+        if WECHAT_POPUP.load(Ordering::Acquire) != stamp
+            || WECHAT_TOAST.load(Ordering::Acquire) >= stamp - 1500
+        {
+            return;
+        }
+        let _ = Notice {
+            source: "微信".into(),
+            kind: "windows",
+            title: "收到新消息".into(),
+            body: String::new(),
+            toast: None,
+            icon: None,
+            session: None,
+            reply: None,
+        }
+        .send(&app);
+    });
+}
+
 struct Runtime;
 impl Runtime {
     fn new() -> windows::core::Result<Self> {
@@ -98,7 +141,35 @@ fn logo(info: &windows::ApplicationModel::AppInfo) -> windows::core::Result<Opti
         .starts_with(b"\x89PNG\r\n\x1a\n")
         .then(|| format!("data:image/png;base64,{}", STANDARD.encode(bytes))))
 }
-fn parse(n: &UserNotification) -> windows::core::Result<Notice> {
+pub(super) fn wechat(source: &str) -> bool {
+    matches!(
+        source.trim().to_ascii_lowercase().as_str(),
+        "微信" | "微信电脑版" | "wechat" | "weixin" | "wechat for windows" | "weixin for windows"
+    )
+}
+
+fn subscribed(source: &str, all: bool, include_wechat: bool) -> bool {
+    if wechat(source) {
+        include_wechat
+    } else {
+        all
+    }
+}
+
+pub(super) fn wechat_enabled(cfg: &crate::config::OverlayConfig) -> bool {
+    cfg.island_options
+        .get("wechat")
+        .map_or(cfg.windows_notifications, |v| v == "1")
+}
+
+fn source_name(n: &UserNotification) -> String {
+    n.AppInfo()
+        .and_then(|info| info.DisplayInfo()?.DisplayName())
+        .map(|name| name.to_string_lossy().chars().take(48).collect())
+        .unwrap_or_else(|_| "Windows".into())
+}
+
+fn parse(n: &UserNotification, source: String) -> windows::core::Result<Notice> {
     let binding = n
         .Notification()?
         .Visual()?
@@ -108,11 +179,6 @@ fn parse(n: &UserNotification) -> windows::core::Result<Notice> {
         .filter_map(|i| text.GetAt(i).ok()?.Text().ok())
         .map(|s| s.to_string_lossy().chars().take(160).collect::<String>())
         .filter(|s| !s.trim().is_empty());
-    let source = n
-        .AppInfo()
-        .and_then(|info| info.DisplayInfo()?.DisplayName())
-        .map(|name| name.to_string_lossy().chars().take(48).collect())
-        .unwrap_or_else(|_| "Windows".into());
     Ok(Notice {
         reply: None,
         icon: None,
@@ -143,7 +209,12 @@ impl Feed {
         added
     }
 
-    fn poll(&mut self, app: &AppHandle) -> windows::core::Result<()> {
+    fn poll(
+        &mut self,
+        app: &AppHandle,
+        all: bool,
+        include_wechat: bool,
+    ) -> windows::core::Result<()> {
         let listener = Listener::Current()?;
         if listener.GetAccessStatus()? != Status::Allowed {
             self.previous = None;
@@ -165,7 +236,12 @@ impl Feed {
             if n.CreationTime()?.UniversalTime != time {
                 continue;
             }
-            if let Ok(mut notice) = parse(&n) {
+            // In WeChat-only mode discard other sources before reading their text or logo.
+            let source = source_name(&n);
+            if !subscribed(&source, all, include_wechat) {
+                continue;
+            }
+            if let Ok(mut notice) = parse(&n, source) {
                 if !notice.title.is_empty() {
                     if let Ok(info) = n.AppInfo() {
                         if let Ok(id) = info.AppUserModelId() {
@@ -180,6 +256,10 @@ impl Feed {
                                     .clone();
                             }
                         }
+                    }
+                    if wechat(&notice.source) {
+                        WECHAT_TOAST
+                            .store(chrono::Utc::now().timestamp_millis(), Ordering::Release);
                     }
                     let _ = notice.send(app);
                 }
@@ -198,10 +278,11 @@ pub(super) fn start(app: AppHandle) {
         let mut failed = false;
         while !crate::app::is_shutting_down() {
             let cfg = app.state::<AppState>().config.snapshot().overlay;
-            let enabled = cfg.desktop && cfg.windows_notifications;
+            let chat = wechat_enabled(&cfg);
+            let enabled = cfg.desktop && (cfg.windows_notifications || chat);
             let was_running = feed.previous.is_some();
             if enabled {
-                if let Err(err) = feed.poll(&app) {
+                if let Err(err) = feed.poll(&app, cfg.windows_notifications, chat) {
                     if !failed {
                         tracing::warn!(?err, "Windows notification access unavailable");
                     }
@@ -230,6 +311,26 @@ pub(super) fn start(app: AppHandle) {
 mod tests {
     use super::*;
     #[test]
+    fn wechat_is_opt_in_alone_and_does_not_match_other_sources() {
+        let mut cfg = crate::config::OverlayConfig {
+            windows_notifications: false,
+            ..Default::default()
+        };
+        assert!(!wechat_enabled(&cfg));
+        assert!(!subscribed("邮件", false, true));
+        assert!(!subscribed("微信", true, false));
+        assert!(subscribed("微信", false, true));
+        cfg.island_options.insert("wechat".into(), "1".into());
+        assert!(wechat_enabled(&cfg));
+        for s in ["微信", "WeChat", " Weixin ", "WeChat for Windows"] {
+            assert!(wechat(s));
+        }
+        for s in ["企业微信", "微信支付", "WeChat Work", "Windows"] {
+            assert!(!wechat(s));
+        }
+    }
+
+    #[test]
     fn no_replay_on_start_or_removal_and_reused_ids_work() {
         let mut f = Feed::default();
         assert!(f.collect(vec![(1, 1), (2, 2)]).is_empty());
@@ -254,7 +355,7 @@ mod tests {
     }
 }
 
-pub(super) fn open(key: String) -> windows::core::Result<bool> {
+pub(super) fn open(key: String, all: bool, include_wechat: bool) -> windows::core::Result<bool> {
     use windows::Win32::{System::Com::*, UI::Shell::*};
     let _runtime = Runtime::new()?;
     let Some((id, stamp)) = key.split_once('-') else {
@@ -265,6 +366,9 @@ pub(super) fn open(key: String) -> windows::core::Result<bool> {
     };
     let n = Listener::Current()?.GetNotification(id)?;
     if n.CreationTime()?.UniversalTime.to_string() != stamp {
+        return Ok(false);
+    }
+    if !subscribed(&source_name(&n), all, include_wechat) {
         return Ok(false);
     }
     let aumid = n.AppInfo()?.AppUserModelId()?;

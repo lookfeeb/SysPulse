@@ -4,17 +4,20 @@ import { mediaDelay, onMediaChange } from "./mediaEvents";
 import { recordCover } from "./recordCover";
 import { enabled } from "@/utils/islandOptions";
 import type { OverlayConfig } from "@/bindings";
-import { visibleTasks, codingIcons, taskPhase, timing, type CodingTask } from "./coding";
+import { visibleTasks, taskPhase, timing, type CodingTask } from "./coding";
+import { sessionIcons } from "./sessionIcons";
 import { issueText } from "./insights";
+import { attention } from "./sessionInsights";
 import { clock } from "./tools";
 import { el } from "./toolElements";
+import { installStripMotion } from "./stripLayout";
 import "./activity.css";
 
 export function stripTask(tasks: CodingTask[], now: number, index: number, cfg?:OverlayConfig, selectedId?: string) {
   const active = visibleTasks(tasks, now, cfg);
   const live = active.filter(t => !t.restored);
-  const waiting = live.filter(t => t.state === "waiting");
-  const group = waiting.length ? waiting : live.length ? live : active;
+  const highest = live.reduce((rank,t) => Math.max(rank,attention(t,cfg)),0);
+  const group = live.length ? live.filter(t => attention(t,cfg) === highest) : active;
   if (!group.length) return;
   // Updates can reorder the list several times a second. Rotate relative to
   // the displayed task, with waiting tasks always taking priority.
@@ -22,7 +25,7 @@ export function stripTask(tasks: CodingTask[], now: number, index: number, cfg?:
   const task = group[current < 0 ? 0 : (current + index) % group.length];
   const { seconds } = timing(task, now);
   const time = task.restored ? "等待更新" : task.state === "waiting" ? "待确认" : seconds == null ? "运行中" : clock(seconds);
-  return { ...task, time, count: group.length };
+  return { ...task, time, count: group.length, sessions: live.length ? live : [task] };
 }
 
 export function layout(music:boolean, coding:boolean, dual:boolean, system:string) {
@@ -35,16 +38,14 @@ export function installActivity(root:HTMLElement, strip:HTMLElement, panel:HTMLE
   view.setAttribute("role","img");
   const music = el("div","zone soundtrack"), code = el("div","zone compiler");
   const art = el("span","activity-art"), title = el("strong"), wave = el("span","activity-wave");
-  const badge = el("span","activity-art"), name = el("strong"), time = el("time");
+  const icons = sessionIcons(), name = el("strong"), time = el("time");
   const source = el("span","phase-source");
   const projectName = el("span","phase-project");
   const phaseText = el("span","phase-text");
   const system = el("strong","system-activity");
   wave.append(...Array.from({length:5},()=>el("i")));
   music.append(art,title,wave);
-  const orbit = el("span","task-orbit");
-  orbit.append(badge);
-  code.append(orbit,name,time);
+  code.append(icons.group,name,time);
   view.append(music,code,system);
   strip.append(view);
   let tasks:CodingTask[] = [], cfg:OverlayConfig|undefined;
@@ -52,7 +53,8 @@ export function installActivity(root:HTMLElement, strip:HTMLElement, panel:HTMLE
   let generation=0, poll=0, tick=0, switchAt=0, collecting=false;
   let systemText="",jobText="";
   let measuredTask = "", labelKey = "", selectedId = "";
-  let reveal: Animation | undefined;
+  const motion = installStripMotion(root, strip, view);
+  let activityCount = 0, previousSessions = 0;
   // Keep the strip live above hover previews. Click-open panels and notices
   // still take over, and the existing shape stays locked until collapse.
   const hovering = () => panel.matches('[data-view="overview"],[data-view="inbox"]');
@@ -71,25 +73,40 @@ export function installActivity(root:HTMLElement, strip:HTMLElement, panel:HTMLE
     }
     const advance = switchAt > 0 && now >= switchAt;
     const showing = visible();
-    const running = showing ? stripTask(tasks,now,advance ? 1 : 0,cfg,selectedId) : undefined;
+    const candidate = showing ? stripTask(tasks,now,advance ? 1 : 0,cfg,selectedId) : undefined;
+    // A checkpoint is not live work. Do not cover a real job or playback with it.
+    const running = candidate?.restored && (jobText || track?.playing || systemText) ? undefined : candidate;
     if (!running || running.count < 2) switchAt = 0;
     else if (!switchAt || advance || selectedId !== running.id) switchAt = now + 4500;
     selectedId = running?.id ?? "";
     let sizeKey = "";
     const state=showing ? layout(!!track?.playing && (!jobText || !!running),!!running,enabled(cfg,"dual"),jobText||systemText) : "";
+    const dynamic = enabled(cfg,"dynamic");
+    const limit = dynamic ? 5 : state === "dual" ? 2 : 3;
+    const oldState = strip.dataset.activity ?? "";
+    const sessions = running?.sessions.length ?? 0;
+    const positions = oldState !== state || previousSessions !== sessions ? motion.positions() : undefined;
+    previousSessions = sessions;
+    const { slots, descriptions } = icons.update(running?.sessions ?? [], selectedId, limit, cfg);
+    const count = slots + Number(state==="dual" || state==="music" || state==="system");
+    const countDelta = count - activityCount || Number(state === "dual") - Number(oldState === "dual");
+    activityCount = count;
+    const extra = String(Math.max(0, slots - 1));
+    const slotsChanged = strip.dataset.extraIcons !== extra;
+    if (slotsChanged) {
+      strip.dataset.extraIcons = extra;
+      strip.style.setProperty("--extra-icons", extra);
+      code.toggleAttribute("data-parallel", slots > 1);
+    }
     if(running) {
-      if(badge.dataset.source!==running.source) {
-        badge.dataset.source=running.source;
-        const icon=codingIcons.get(running.source);
-        badge.textContent="›_";
-        if(icon) { const img=el("img"); img.src=icon.src; img.alt=""; badge.append(img); }
-      }
       const issue = issueText(running,cfg);
       const vertical = document.body.matches(".vertical");
       let detail = enabled(cfg,"phase") && running.state==="running" ? running.detail || "运行中" : "";
       let clockText = running.time;
       if (running.restored) {
         detail = "";
+      } else if (running.idle && enabled(cfg,"idleAlert") && !issue) {
+        detail = "暂无更新";
       } else if (issue) {
         detail = issue.reason || issue.retry;
         clockText = issue.reason ? issue.retry : "";
@@ -114,7 +131,8 @@ export function installActivity(root:HTMLElement, strip:HTMLElement, panel:HTMLE
       if (phaseText.textContent !== detail) phaseText.textContent = detail;
       const regular = !running.restored && !issue && running.state === "running";
       code.toggleAttribute("data-running", regular);
-      const phase = issue?.phase ?? taskPhase(detail);
+      code.toggleAttribute("data-restored", !!running.restored);
+      const phase = issue?.phase ?? (detail === "暂无更新" ? "idle" : taskPhase(detail));
       if (code.dataset.phase !== phase) code.dataset.phase = phase;
       time.hidden = !clockText || detail === clockText;
       if (time.textContent !== clockText) time.textContent = clockText;
@@ -128,7 +146,16 @@ export function installActivity(root:HTMLElement, strip:HTMLElement, panel:HTMLE
     } else {
       labelKey = "";
       name.textContent=time.textContent="";
-      if(!cfg?.desktop){ badge.replaceChildren();delete badge.dataset.source; }
+    }
+    let signal: string = state;
+    if (running?.restored) signal = "";
+    else if (running?.state === "waiting") signal = "wait";
+    else if (running && (running.state==="failed" || code.dataset.phase === "failure")) signal = "error";
+    else if (running && ["retry","idle"].includes(code.dataset.phase ?? "")) signal = "wait";
+    else if (running && state!=="dual") signal = code.dataset.phase || "coding";
+    if ((strip.dataset.signal ?? "") !== signal) {
+      if (signal) strip.dataset.signal = signal;
+      else delete strip.dataset.signal;
     }
     view.toggleAttribute("data-waiting",!running?.restored && running?.state==="waiting");
     music.hidden=state!=="dual" && state!=="music";
@@ -136,35 +163,31 @@ export function installActivity(root:HTMLElement, strip:HTMLElement, panel:HTMLE
     system.hidden=state!=="system";
     const jobLabel = document.body.matches(".vertical") ? jobText.replace(" · 已释放 ", " · ").replace("大文件扫描 · ", "大文件 · ") : jobText;
     system.textContent=system.hidden ? "" : jobLabel || systemText;
-    view.ariaLabel=[!music.hidden && title.textContent,name.textContent,!time.hidden && time.textContent,system.textContent].filter(Boolean).join("，");
+    view.ariaLabel=[!music.hidden && title.textContent,name.textContent,!time.hidden && time.textContent,...descriptions,system.textContent].filter(Boolean).join("，");
     const shapeChanged=strip.dataset.shape!==state && (!document.body.matches(".expanded")||!cfg?.desktop);
     if(shapeChanged)strip.dataset.shape=state;
-    // Tabular digits keep seconds from triggering resize requests.
-    const measure = state === "coding" && enabled(cfg,"dynamic") && !document.body.matches(".vertical")
-      && !root.matches(".tray-hover, .menu-open")
-      ? sizeKey : "";
+    // Only remeasure when the label structure or digit count changes.
+    const key = state === "coding" ? sizeKey : state === "music" ? title.textContent
+      : state === "system" ? system.textContent.replace(/\d/g, "0") : "";
+    const measure = state && enabled(cfg,"dynamic") && !document.body.matches(".vertical")
+      && !root.matches(".tray-hover, .menu-open") ? state + "/" + key : "";
     const resized = measuredTask !== measure;
     measuredTask = measure;
-    if(shapeChanged || resized || (strip.dataset.activity??"")!==state) {
-      // An old reveal mask would cut into a narrower handle on a quick click.
-      reveal?.cancel();
-      reveal = undefined;
+    const changed = oldState !== state;
+    if (shapeChanged || resized || changed || slotsChanged) {
+      if (changed || shapeChanged || countDelta) motion.cancel();
       if(state) strip.dataset.activity=state;
       else delete strip.dataset.activity;
       if (document.body.matches(".expanded")) {
-        if (resized && strip.dataset.shape === "coding") refit();
+        if ((resized || slotsChanged) && strip.dataset.shape) refit();
       } else {
-        const old=strip.getBoundingClientRect();
+        const vertical = document.body.matches(".vertical");
+        const span = () => vertical ? strip.offsetHeight : strip.offsetWidth;
+        const before = span();
         refit();
-        const rect=strip.getBoundingClientRect();
-        const vertical=document.body.matches(".vertical");
-        const delta=vertical ? rect.height-old.height : rect.width-old.width;
-        if(shapeChanged && (!running || enabled(cfg,"taskMotion")) && enabled(cfg,"dynamic") && visible() && Math.abs(delta)>1 && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
-          const axis=vertical?"block":"inline";
-          const clip=(v:number)=>vertical?"inset("+v+"px 0 round 22px)":"inset(0 "+v+"px round 0 0 18px 18px)";
-          if(delta>0) reveal = strip.animate([{clipPath:clip(delta/2)},{clipPath:clip(0)}],{duration:380,easing:"cubic-bezier(.18,.88,.25,1.16)"});
-          view.animate([{opacity:.3,transform:axis==="block"?"translateY(5px)":"translateX(5px)"},{opacity:1,transform:"none"}],300);
-        }
+        const delta = span() - before;
+        if (delta && !changed) motion.cancel();
+        if ((!running || enabled(cfg,"taskMotion")) && visible()) motion.play(delta, changed, countDelta, positions);
       }
     }
   }
@@ -228,12 +251,16 @@ export function installActivity(root:HTMLElement, strip:HTMLElement, panel:HTMLE
   observer.observe(panel,{attributes:true,attributeFilter:["data-view"]});
   document.addEventListener("visibilitychange",sync);
   return {
-    configure(value:OverlayConfig) { cfg=value;sync(); },
+    configure(value:OverlayConfig) {
+      if (!value.desktop || !enabled(value,"fusion") || !enabled(value,"dynamic") ||
+          value.anchor?.edge !== cfg?.anchor?.edge) motion.cancel();
+      cfg=value;sync();
+    },
     dragging(active: boolean) {
       root.toggleAttribute("data-strip-drag", active);
       // A click-open panel may still remember the previous activity shape.
       if (active) {
-        reveal?.cancel();
+        motion.cancel();
         if (!strip.dataset.activity) strip.dataset.shape = "";
       }
       sync();
@@ -247,6 +274,8 @@ export function installActivity(root:HTMLElement, strip:HTMLElement, panel:HTMLE
       artwork = false;
       render();
     },
+    sessionAt: icons.point,
+    clearPoint: icons.clearPoint,
     zoneAt(event: PointerEvent) {
       if (strip.dataset.activity !== "dual" || (!event.pointerType && !event.clientX && !event.clientY)) return;
       const divider = code.getBoundingClientRect();

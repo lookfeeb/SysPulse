@@ -484,3 +484,86 @@ fn codex_attempts_count_once_and_keep_cached_input_separate() {
     );
     assert!(bad.usage.is_none());
 }
+
+#[test]
+fn timeline_merges_identical_phases_and_resets_at_a_new_turn() {
+    let mut t = Tracker::default();
+    let start = now() - 10_000;
+    for (i, name) in [
+        "UserPromptSubmit",
+        "PreModelRequest",
+        "PreModelRequest",
+        "PermissionRequest",
+        "PreCompact",
+        "PostCompact",
+        "Stop",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut e = event(0, name, json!({"turn_id":"a"}));
+        e.at = start + i as i64 * 1000;
+        t.ingest(e);
+    }
+    let a = task(&t, Tool::Codex);
+    assert_eq!(a.timeline.len(), 5);
+    assert_eq!(a.timeline[1], ("请求模型", start + 1000));
+    assert_eq!(a.timeline[2], ("等待确认", start + 3000));
+    assert_eq!(a.elapsed, Some(5000));
+    t.ingest(event(0, "UserPromptSubmit", json!({"turn_id":"b"})));
+    assert_eq!(task(&t, Tool::Codex).timeline.len(), 1);
+    for _ in 0..20 {
+        for name in ["PreCompact", "PostCompact"] {
+            t.ingest(event(0, name, json!({"turn_id":"b"})));
+        }
+    }
+    assert_eq!(task(&t, Tool::Codex).timeline.len(), 24);
+}
+
+#[test]
+fn repeated_errors_require_distinct_failures_and_recover_after_success() {
+    let mut t = Tracker::default();
+    let fail = || {
+        event(
+            0,
+            "PostModelRequest",
+            json!({"status":"failed","error":"HTTP 503"}),
+        )
+    };
+    for i in 1..=3 {
+        t.ingest(event(0, "PreModelRequest", json!({})));
+        t.ingest(fail());
+        t.ingest(fail());
+        assert_eq!(task(&t, Tool::Codex).frequent_failures, i == 3);
+    }
+    t.ingest(event(0, "PostModelRequest", json!({"status":"completed"})));
+    assert!(!task(&t, Tool::Codex).frequent_failures);
+    t.ingest(fail());
+    t.ingest(event(0, "PreModelRequest", json!({})));
+    assert_eq!(task(&t, Tool::Codex).issue.unwrap().attempt, Some(1));
+    let mut another = Task::new(&fail());
+    let mut stats = Monitor::default();
+    another.faults.extend([now() - 320_000, now() - 310_000]);
+    another.apply(&fail(), &mut stats);
+    assert!(!another.frequent_failures);
+}
+
+#[test]
+fn project_keys_distinguish_equal_names_without_exposing_directories() {
+    let snapshot = |path: &str| {
+        let mut t = Tracker::default();
+        t.ingest(event(0, "UserPromptSubmit", json!({"cwd":path})));
+        serde_json::to_value(task(&t, Tool::Codex)).unwrap()
+    };
+    let a = snapshot(r"C:\private-parent\Demo");
+    assert_eq!(a["project"], "Demo");
+    assert!(!a.to_string().contains("private-parent"));
+    assert_eq!(
+        a["projectKey"],
+        snapshot(r"c:\PRIVATE-PARENT\demo")["projectKey"]
+    );
+    assert_ne!(
+        a["projectKey"],
+        snapshot(r"D:\private-parent\Demo")["projectKey"]
+    );
+}

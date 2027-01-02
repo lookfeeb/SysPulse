@@ -19,9 +19,9 @@ use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowExW, FindWindowW, GetWindowLongPtrW, GetWindowRect, IsWindow,
-    SetWindowPos, EVENT_OBJECT_REORDER, EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND, GWL_STYLE,
-    HWND_TOPMOST, OBJID_CLIENT, OBJID_WINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    WINEVENT_OUTOFCONTEXT, WS_CHILD,
+    SetWindowPos, EVENT_OBJECT_REORDER, EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND,
+    EVENT_SYSTEM_MOVESIZEEND, GWL_STYLE, HWND_TOPMOST, OBJID_CLIENT, OBJID_WINDOW, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, WINEVENT_OUTOFCONTEXT, WS_CHILD,
 };
 
 thread_local! {
@@ -66,6 +66,7 @@ pub fn watch_overlay_z_order(overlay: HWND) -> windows::core::Result<()> {
         // 仅订阅前景切换、窗口显示与重排，跳过高频的 EVENT_OBJECT_HIDE 事件
         for (first, last) in [
             (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+            (EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND),
             (EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW),
             (EVENT_OBJECT_REORDER, EVENT_OBJECT_REORDER),
         ] {
@@ -117,6 +118,16 @@ unsafe extern "system" fn on_shell_window_event(
     }
     if event == EVENT_OBJECT_REORDER && object != OBJID_WINDOW.0 && object != OBJID_CLIENT.0 {
         return;
+    }
+    if event == EVENT_SYSTEM_MOVESIZEEND {
+        island::ambient::refresh();
+        return;
+    }
+    if event == EVENT_SYSTEM_FOREGROUND {
+        island::ambient::refresh();
+        island::avoidance::refresh();
+    } else if event == EVENT_OBJECT_SHOW {
+        input::on_popup(window);
     }
     HANDLING_Z_ORDER.with(|handling| {
         if handling.replace(true) {

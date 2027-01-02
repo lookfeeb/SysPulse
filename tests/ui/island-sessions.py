@@ -79,6 +79,13 @@ with sync_playwright() as p:
         assert tabs.all_text_contents() == ["当前 1","待确认","运行中 1","异常 1","近24h"]
         assert cards.count() == 1 and "147,873" in cards.inner_text()
         assert "32 次请求" in cards.inner_text()
+        scope = cards.locator(".usage-scope")
+        assert "147,873 Token" in scope.inner_text()
+        assert scope.evaluate("""s=>{
+            const [note, net] = [...s.children].map(n=>n.getBoundingClientRect());
+            return Math.abs(note.top+note.height/2-net.top-net.height/2)<1 &&
+                note.right<=net.left && [s,...s.children].every(n=>n.scrollWidth<=n.clientWidth+1);
+        }""")
         assert page.locator(".usage-total").inner_text() == "4,114,978"
         assert page.evaluate("""()=>[...document.querySelectorAll('.coding-tabs,.coding-task,.usage-table,.coding-daily')]
            .every(n=>n.scrollWidth <= n.clientWidth+1)""")

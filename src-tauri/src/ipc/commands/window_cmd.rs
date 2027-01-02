@@ -1046,6 +1046,20 @@ fn dock_overlay_with_size(
                 let mut overlay = super::island_cmd::scene::effective(config.snapshot().overlay);
                 overlay.hide_fullscreen = super::island_cmd::scene::hide_fullscreen(&overlay);
                 if overlay.desktop {
+                    let target = w.clone();
+                    island::ambient::watch(hwnd, &overlay, move |light| {
+                        let _ = target.emit_to(target.label(), "island:ambient", light);
+                    });
+                    island::avoidance::watch(
+                        hwnd,
+                        overlay
+                            .island_options
+                            .get("smartHide")
+                            .is_some_and(|v| v == "1"),
+                        move |overlap| {
+                            let _ = w.emit_to(w.label(), "island:overlap", overlap);
+                        },
+                    );
                     if let Err(error) =
                         island::dock_layout(hwnd, &overlay, config, content_size, side)
                     {

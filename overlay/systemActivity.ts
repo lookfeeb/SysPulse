@@ -8,6 +8,12 @@ type Op={id:number|string;percent:number|null;extra:string[]};
 type Reading={transparency?:boolean|null;pending?:boolean;color:string|null;usb:Disk[]|null;operations:Op[]|null};
 const size=(n:number|null)=>n==null?"未知":(n/2**30).toFixed(1)+" GiB";
 const title=(disk:Disk)=>disk.name+" · "+disk.volumes.map(v=>v.letter+":").join(" ");
+// Hysteresis prevents alternating bright and dark bands near the threshold
+// (e.g. an editor title bar above a gray work area) from flashing the UI.
+export function ambientTone(light:number, previous?:string) {
+  return light < (previous === "dark" ? 150 : previous === "light" ? 106 : 128) ? "dark" : "light";
+}
+
 export function systemActivity(root:HTMLElement, refit:()=>void, text:(s:string)=>void,
   notify:(source:string,title:string,body:string)=>void) {
   const box=el("div","system-list");
@@ -20,6 +26,7 @@ export function systemActivity(root:HTMLElement, refit:()=>void, text:(s:string)
   const opaque = matchMedia("(prefers-reduced-transparency: reduce)");
   const highContrast = matchMedia("(forced-colors: active)");
   let transparency = true;
+  let light: number | undefined;
   function material() {
     root.toggleAttribute("data-glass", !!cfg?.desktop && enabled(cfg,"glass")
       && transparency && !opaque.matches && !highContrast.matches);
@@ -28,7 +35,18 @@ export function systemActivity(root:HTMLElement, refit:()=>void, text:(s:string)
   highContrast.addEventListener("change",material);
   function theme(){
     material();
-    root.dataset.tone=root.dataset.theme==="auto"?(scheme.matches?"dark":"light"):root.dataset.theme;
+    const auto = root.dataset.theme === "auto";
+    if (light != null && cfg?.desktop && enabled(cfg,"adaptive")) {
+      const ambient = ambientTone(light, root.dataset.ambient);
+      root.dataset.ambient = ambient;
+      const tone = auto ? ambient : root.dataset.theme;
+      const contrast = tone === "dark" ? light : 255-light;
+      root.style.setProperty("--surface-alpha", Math.round(83 + contrast/255*15)+"%");
+    } else {
+      delete root.dataset.ambient;
+      root.style.removeProperty("--surface-alpha");
+    }
+    root.dataset.tone = auto ? root.dataset.ambient ?? (scheme.matches?"dark":"light") : root.dataset.theme;
   }
   scheme.addEventListener("change",theme);
   function deviceRow(disk:Disk) {
@@ -122,8 +140,13 @@ export function systemActivity(root:HTMLElement, refit:()=>void, text:(s:string)
   }
   document.addEventListener("visibilitychange",sync);
   let signature="";
-  return {box,configure(value:OverlayConfig){
+  return {box,ambient(value:number|null) {
+    if (!cfg?.desktop || !enabled(cfg,"adaptive")) return;
+    light = value != null && value>=0 && value<=255 ? value : undefined;
+    theme();
+  },configure(value:OverlayConfig){
     cfg=value;
+    if (!cfg.desktop || !enabled(cfg,"adaptive")) light=undefined;
     theme();
     const next=[cfg.desktop,enabled(cfg,"copy"),enabled(cfg,"usb"),enabled(cfg,"eco")].join();
     if(next!==signature){signature=next;last=inventory="";box.replaceChildren();sync();}

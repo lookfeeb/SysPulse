@@ -84,6 +84,11 @@ export function IslandControls({ page, config, disabled, update, children }: {
     {general && <details className="island-muted island-gestures">
       <summary>鼠标与收纳</summary>
       {toggles.slice(2).map(renderToggle)}
+      <div className="island-row island-option">
+        <div>智能隐藏<div className="overlay-hint">挡住前台窗口标题栏时缩成细条，移入或收到提醒时恢复。</div></div>
+        <Switch aria-label="智能隐藏" checked={config.islandOptions?.smartHide === "1"} disabled={disabled}
+          onChange={on => update({islandOptions:{...config.islandOptions,smartHide:on ? "1" : "0"}})} />
+      </div>
     </details>}
     {!general && tools.map(renderToggle)}
     {!general && config.hardwareAlerts && <div className="appearance-fields alert-thresholds">

@@ -106,6 +106,10 @@ impl Notice {
         let cfg = app.state::<AppState>().config.snapshot().overlay;
         if cfg.desktop
             && match self.kind {
+                #[cfg(windows)]
+                "windows" if notifications::wechat(&self.source) => {
+                    notifications::wechat_enabled(&cfg)
+                }
                 "windows" => cfg.windows_notifications,
                 _ => true,
             }
@@ -212,6 +216,7 @@ impl TrayGesture {
             TrayReturn(point) => {
                 let _ = app.emit_to(label, "island:return", point);
             }
+            WechatPopup(pid) => notifications::popup(app, pid),
             Click(_) => {}
         }
     }
@@ -504,13 +509,16 @@ pub async fn island_usb_action(app: AppHandle, key: String, letter: String) -> R
 #[specta::specta]
 pub async fn island_open_notice(app: AppHandle, key: String) -> bool {
     let cfg = app.state::<AppState>().config.snapshot().overlay;
+    let chat = notifications::wechat_enabled(&cfg);
     if !cfg.desktop
-        || !cfg.windows_notifications
+        || !(cfg.windows_notifications || chat)
         || cfg.island_options.get("launch").is_some_and(|v| v == "0")
     {
         return false;
     }
-    tauri::async_runtime::spawn_blocking(move || notifications::open(key).unwrap_or(false))
-        .await
-        .unwrap_or(false)
+    tauri::async_runtime::spawn_blocking(move || {
+        notifications::open(key, cfg.windows_notifications, chat).unwrap_or(false)
+    })
+    .await
+    .unwrap_or(false)
 }

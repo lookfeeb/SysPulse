@@ -1,4 +1,4 @@
-Codex, Gemini CLI and Antigravity icons from @lobehub/icons-static-svg 1.107.0
+Codex, Gemini CLI, Antigravity and GitHub Copilot icons from @lobehub/icons-static-svg 1.107.0
 https://github.com/lobehub/lobe-icons
 
 MIT License

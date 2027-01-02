@@ -1754,6 +1754,78 @@ export async function checkCompactStyles() {
   return "top/left/right, combined speeds, unread, privacy, pins, migrated settings, taskbar";
 }
 
+export async function checkSmartIsland() {
+  const strip = document.querySelector<HTMLElement>(".ov-strip")!;
+  const root = document.querySelector<HTMLElement>("#root")!;
+  const panel = document.querySelector<HTMLElement>(".island-panel")!;
+  const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+  const check = (ok: unknown, reason: string) => { if (!ok) throw new Error(reason); };
+  const retracted = () => root.classList.contains("retracted");
+  const dismiss = () => panel.querySelector<HTMLButtonElement>(".island-dismiss")!.click();
+  try {
+    await fixture.island(true, "top", 1800);
+    await fixture.singleTask("请求模型", 10000);
+    const normal = strip.offsetWidth;
+    const animated = !matchMedia("(prefers-reduced-motion: reduce)").matches;
+    check(strip.getAnimations().some(a => a.id === "strip-reveal") === animated, "motion policy");
+    const requests = fixture.sizes.length;
+    for (const phase of ["编辑代码","压缩","分析代码","请求模型"]) await fixture.singleTask(phase, 11000);
+    check(strip.offsetWidth === normal && fixture.sizes.length === requests, "phase jitter");
+    await fixture.singleTask("正在执行测试", 12000);
+    const peak = strip.offsetWidth;
+    check(peak > normal, "long phase clipped");
+    await fixture.singleTask("分析代码", 15000);
+    await wait(330);
+    check(strip.offsetWidth === peak, "early shrink");
+    await fixture.singleTask("正在执行测试", 15500);
+    await fixture.singleTask("编辑代码", 16000);
+    await wait(2100);
+    check(strip.offsetWidth === normal, "width did not settle");
+    await fixture.tasks("done", "done");
+    await fixture.island(false);
+    for (const edge of ["top", "left", "right"]) {
+      await fixture.island(true, edge);
+      await fixture.preferences({windowsNotifications:false, islandOptions:{smartHide:"1",wechat:"1"}});
+      await fixture.overlap(true);
+      await fixture.overlap(false);
+      await wait(300);
+      check(!retracted(), edge + " transient overlap");
+      await fixture.overlap(true);
+      await wait(310);
+      check(retracted() && Math.min(strip.offsetWidth,strip.offsetHeight) === 6, edge + " overlap");
+      root.dispatchEvent(new PointerEvent("pointerenter"));
+      check(!retracted(), edge + " pointer wake");
+      root.dispatchEvent(new PointerEvent("pointerleave"));
+      await wait(300);
+      check(retracted(), edge + " leave");
+      await fixture.notify("不应显示", "windows", "企业微信", "不相关消息");
+      check(retracted() && !panel.childElementCount, edge + " wrong source");
+      await fixture.notify("小林", "windows", "Weixin", "文件发给你了");
+      await wait(50);
+      check(!retracted() && panel.querySelector("[data-wechat]") &&
+        panel.innerText.includes("小林") && panel.innerText.includes("文件发给你了"), edge + " WeChat");
+      await fixture.notify("小林", "windows", "Weixin", "第二条消息");
+      check(panel.innerText.includes("2 条未读") && panel.innerText.includes("第二条消息"), edge + " group");
+      await fixture.preferences({privatePreviews:true});
+      check(!panel.innerText.includes("小林") && !panel.innerText.includes("第二条消息"), edge + " privacy");
+      dismiss();
+      await wait(310);
+      check(retracted(), edge + " after banner");
+      await fixture.overlap(false);
+      check(!retracted(), edge + " move away");
+      await fixture.preferences({islandOptions:{smartHide:"0",wechat:"0"},windowsNotifications:true});
+      await fixture.overlap(true);
+      await fixture.notify("静音", "windows", "微信");
+      await wait(310);
+      check(!retracted() && !panel.childElementCount, edge + " disabled");
+      await fixture.island(false);
+    }
+    return "phase stability, shrink, top/left/right caption avoidance, WeChat grouping/privacy";
+  } finally {
+    await fixture.island(false);
+  }
+}
+
 export async function checkTopNotch() {
   const strip = document.querySelector<HTMLElement>(".ov-strip")!;
   const panel = document.querySelector<HTMLElement>(".island-panel")!;

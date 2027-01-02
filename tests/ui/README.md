@@ -151,10 +151,14 @@ CPU 温度应为 62°C，缺失占用显示未知；等待 6 秒后读数标记�
 
 ### 顶部刘海条和 Dock
 
+- 在 5186 端口运行 Vite 后执行 `python tests/ui/island-session-insights.py`，使用真实鼠标移动和模拟会话事件检查三边独立预览、项目颜色、减少动画、时间线、隐私、异常优先级和准确跳转。
+- 在 5186 端口运行 Vite 后执行 `python tests/ui/island-effects.py`，模拟背景亮度与活动事件，检查三边材质、明暗切换阈值、融合与分离、拖动中断、边缘光、减少动态效果和开关。
+- 在 5186 端口运行 Vite 后执行 `python tests/ui/island-parallel.py`，检查多会话图标、阶段独立动效、节点复用、拖动冻结、三边布局、音乐和未读共存及减少动画。
 - 在 5186 端口运行 Vite 后执行 `python tests/ui/island-phases.py`，检查三边停靠、四种缩放下带未读铃铛的 AI 阶段切换。覆盖计时跨分钟、任务排序变化、待确认优先、动效区分及减少动画，检查位置稳定且没有新的窗口缩放请求。
 - 在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkTopNotch()`，核对顶部自适应刘海的四角、任务留白、长计时、悬停未读及收起恢复。原生窗口区域与命中由 Rust taskbar 测试独立验证。
 
 - 在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkCompactStyles()`，覆盖顶部和两侧的上下行读数及双色曲线、零速和长读数、旧样式配置自动使用合并曲线、悬停期间更新未读消息、移开保留未读、隐私、静音、侧边透明图标、应用菜单和模式切换。
+- 在同一页面执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkSmartIsland()`，覆盖阶段宽度、延迟收窄、标题栏避让、微信独立开关、分组与隐私。分别使用普通动效和减少动态效果。真实环境另查微信通知中心和自绘弹窗。
 - 在同一页面执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkStripDrag()`，检查三边展开曲线、应用和通知时拖动常驻条，覆盖松手早于原生事件、轻移点击与取消。检查从 Codex 切到硬件图标后拖动时的边界与圆角，确认任务和未读通知在松手后再更新。开启自动收纳后，将鼠标按住拖出常驻条再松手，确认约 4 秒后收纳，移入唤醒后仍能单击。原生吸附位置由 `expanded_strip_drags_without_moving_the_panel_or_losing_the_grab_point` 独立检查。
 - `checkIslandSettings()` 检查已移除样式选择及预览，覆盖保存失败回退、三边吸附位置和任务栏指标保留。Windows 实机另验跨屏拖动、不同缩放比例下的裁切和真实托盘菜单。
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { stripTask } from "./activity";
+import { iconSlots } from "./sessionIcons";
 import { dockWeight } from "./motion";
 import type { CodingTask } from "./coding";
 import { alerts, issueText } from "./insights";
@@ -53,6 +54,24 @@ describe("island activity", () => {
     expect(stripTask([task, latest], 8000, 1, undefined, task.id)?.id).toBe(latest.id);
     expect(stripTask([task, {...latest, state:"waiting"}], 8000, 0, undefined, task.id)?.id).toBe(latest.id);
     expect(stripTask([latest], 8000, 1, undefined, task.id)?.id).toBe(latest.id);
+  });
+  it("shows each live session once, including other clients while waiting", () => {
+    const other = { ...task, id:"two", source:"Claude Code", state:"waiting" as const };
+    const same = { ...task, id:"three" };
+    const active = stripTask([task, other, same, { ...other }, { ...task, id:"old", restored:true },
+      { ...task, id:"done", state:"done" }, { ...task, id:"stale", updated:0 }], 901000, 0);
+    expect(active?.id).toBe("two");
+    expect(active?.count).toBe(1);
+    expect(active?.sessions.map(t => t.id)).toEqual(["two", "one", "three"]);
+    expect(stripTask([task, {...task, state:"done", updated:6000}], 6100, 0)).toBeUndefined();
+  });
+  it("keeps icons stationary on reordering and makes room for the current session", () => {
+    const tasks = ["a","b","c","d"].map(id => ({ ...task, id }));
+    const ids = (previous: string[], selected: string) =>
+      iconSlots(tasks,selected,previous,3).map(t => t.id);
+    expect(ids(["b","a","c"], "a")).toEqual(["b","a","c"]);
+    expect(ids(["b","a","c"], "d")).toEqual(["b","a","d"]);
+    expect(ids(["gone","b","a"], "c")).toEqual(["b","a","c"]);
   });
   it("keeps an unknown start explicit and expires stale tasks", () => {
     expect(stripTask([{ ...task, elapsed: null }], 7000, 0)?.time).toBe("运行中");

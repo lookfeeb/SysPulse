@@ -30,8 +30,13 @@ struct Task {
     previous: VecDeque<String>,
     #[serde(skip)]
     last: Option<Action>,
-    #[serde(skip)]
     idle: bool,
+    // Only fixed phase names and timestamps are sent to the island. Never keep
+    // commands, request bodies, or the client's turn identifier in the trace.
+    timeline: VecDeque<(&'static str, i64)>,
+    #[serde(skip)]
+    faults: VecDeque<i64>,
+    frequent_failures: bool,
     #[serde(skip)]
     retries: u16,
     #[serde(skip)]
@@ -94,6 +99,9 @@ impl Task {
             turn: String::new(),
             previous: VecDeque::new(),
             idle: false,
+            timeline: VecDeque::new(),
+            faults: VecDeque::new(),
+            frequent_failures: false,
             last: None,
             retries: 0,
             requests: VecDeque::new(),
@@ -114,6 +122,26 @@ impl Task {
             )
             && !self.issue.is_some_and(|i| i.retrying)
     }
+    fn record_phase(&mut self) {
+        if !self.active() {
+            return;
+        }
+        let phase = if self.state == "waiting" {
+            "等待确认"
+        } else if self.issue.is_some_and(|i| i.retrying) {
+            "正在重试"
+        } else {
+            self.info.detail.unwrap_or("运行中")
+        };
+        if self.timeline.back().is_some_and(|(name, _)| *name == phase) {
+            return;
+        }
+        if self.timeline.len() == 24 {
+            self.timeline.pop_front();
+        }
+        self.timeline.push_back((phase, self.updated));
+    }
+
     fn apply(&mut self, e: &Event, stats: &mut Monitor) -> bool {
         use Action::*;
         let kind = e.action;
@@ -171,6 +199,7 @@ impl Task {
             || (kind == Begin && (e.turn.is_empty() || self.turn.is_empty()))
             || !self.active();
         if new {
+            self.timeline.clear();
             if changed {
                 self.previous.push_back(self.turn.clone());
                 if self.previous.len() > 16 {
@@ -235,7 +264,20 @@ impl Task {
             }
         } else if matches!(kind, Response | Cancel | RequestCancelled) {
             self.issue = None;
+            self.retries = 0;
         }
+        // Count an unsuccessful request once, even when Stop/Failed follows.
+        // A new turn may fail again in the same session within the window.
+        self.faults.retain(|at| e.at - *at < 300_000);
+        if kind == RequestError || (kind == Failed && !pending) {
+            if self.faults.len() == 3 {
+                self.faults.pop_front();
+            }
+            self.faults.push_back(e.at);
+        }
+        self.frequent_failures = self.faults.len() >= 3
+            && (self.state == "failed" || self.issue.is_some() || kind == RequestError);
+        self.record_phase();
         if self.state == "failed" {
             stats.failures += 1;
         }
@@ -277,6 +319,7 @@ impl Tracker {
             let mut task = Task::new(&event);
             task.apply(&event, &mut self.stats);
             task.restored = true;
+            task.timeline.clear();
             task.info.detail = Some("等待更新");
             task.elapsed = None;
             task.checkpoint = event.at;
@@ -337,9 +380,11 @@ impl Tracker {
     }
     pub(super) fn maintain(&mut self, app: &AppHandle, alert: bool) {
         let time = now();
+        let mut idle_changed = false;
         for task in self.items.values_mut() {
             if alert && task.idle_due(time) {
                 task.idle = true;
+                idle_changed = true;
                 let mut notice = Notice::coding(task.source);
                 notice.session = Some(task.id.clone());
                 notice.title = "3 分钟未收到新活动".into();
@@ -349,7 +394,8 @@ impl Tracker {
         }
         let len = self.items.len();
         self.items.retain(|_, t| time - t.updated < 24 * HOUR);
-        if len != self.items.len()
+        if idle_changed
+            || len != self.items.len()
             || self.stats.ready != READY.load(Ordering::Acquire)
             || self.stats.date != insights::date(time)
         {

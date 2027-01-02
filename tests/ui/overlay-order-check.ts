@@ -130,6 +130,8 @@ export async function checkIslandSettings() {
     "Restoring dual activity changed another preference");
   await layout(1);
   await click(".island-gestures summary");
+  await toggle("智能隐藏");
+  check(config().islandOptions?.smartHide === "1" && !config().autoRetract, "Smart hide did not stay independent");
   await toggle("滚轮调节音量");
   await toggle("边缘自动收纳");
   check(config().autoRetract && config().wheelVolume, "Mouse preferences not saved");
@@ -161,6 +163,9 @@ export async function checkIslandSettings() {
   check(pinsFixture.scans > 0, "Expanded pins not scanned");
   const scans = pinsFixture.scans;
   await tab("notifications");
+  await toggle("微信消息提示");
+  check(!config().windowsNotifications && config().islandOptions?.wechat === "1" && pinsFixture.permissions,
+    "WeChat-only mode enabled other sources");
   await toggle("同步 Windows 通知");
   check(config().windowsNotifications && pinsFixture.permissions, "Permission was skipped");
   await toggle("接管通知横幅");

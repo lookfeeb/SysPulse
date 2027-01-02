@@ -1,5 +1,7 @@
 //! UI-thread positioning in physical pixels. Never move windows or touch
 //! settings from the low-level mouse callback.
+pub(crate) mod ambient;
+pub(crate) mod avoidance;
 mod fullscreen;
 pub(crate) mod menu;
 use crate::config::{
@@ -42,6 +44,8 @@ unsafe extern "system" fn frame_proc(
         return DefSubclassProc(window, message, wparam, LPARAM(-1));
     }
     if message == WM_NCDESTROY {
+        ambient::remove(window);
+        avoidance::remove(window);
         let _ = RemoveWindowSubclass(window, Some(frame_proc), id);
     }
     DefSubclassProc(window, message, wparam, lparam)
@@ -169,6 +173,10 @@ thread_local! {
     static DRAG: Cell<Option<Drag>> = const {Cell::new(None)};
     static CONFIG: RefCell<Option<Arc<ConfigManager>>> = const {RefCell::new(None)};
 }
+pub(super) fn active() -> bool {
+    DESKTOP.get() != 0
+}
+
 pub(super) fn enabled(window: HWND) -> bool {
     DESKTOP.get() == window.0 as isize
 }
@@ -190,6 +198,8 @@ pub(crate) fn clear() {
     SIDE.set(None);
     let window = HWND(DESKTOP.replace(0) as *mut _);
     if !window.is_invalid() {
+        ambient::remove(window);
+        avoidance::remove(window);
         unsafe {
             let _ = RemoveWindowSubclass(window, Some(frame_proc), FRAME_SUBCLASS);
         }
@@ -410,6 +420,13 @@ pub(crate) fn place_copy(
             flags,
         )?;
     }
+    avoidance::layout(
+        window,
+        area,
+        anchor,
+        parts.map_or(content, |p| (p[0], p[1])),
+    );
+    ambient::layout(window, area, anchor, parts.is_none().then_some(content));
     refresh_copy(window, hide);
     Ok(())
 }
@@ -613,7 +630,20 @@ fn arrange(
     // Install the clip before showing a newly detached host.
     let caption_removed = super::docking::remove_island_caption(window)?;
     clip_to(window, shape(clip, anchor, SIDE.get(), TOP_DIAMETER.get()))?;
-    place(window, host, changed || caption_removed)
+    place(window, host, changed || caption_removed)?;
+    ambient::layout(
+        window,
+        area,
+        anchor,
+        SIDE.get().is_none().then_some(content),
+    );
+    avoidance::layout(
+        window,
+        area,
+        anchor,
+        SIDE.get().map_or(content, |p| (p[0], p[1])),
+    );
+    Ok(())
 }
 
 // The hook posts press and release coordinates. Track movement with a short-lived

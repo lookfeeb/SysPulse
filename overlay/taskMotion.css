@@ -47,7 +47,7 @@
     from { transform: translateX(-100%); }
     to { transform: translateX(200%); }
   }
-  #root[data-task-motion] :is(.task-summary[data-state=running]:not([hidden]),.strip-activity:not([data-waiting]) .compiler:not([hidden],[data-phase=failure])) {
+  #root[data-task-motion] :is(.task-summary,.compiler,.session-icon,.summary-open) {
     --task-blue: #256bff;
     --task-cyan: #04cfc2;
     --task-violet: #9161ff;
@@ -56,6 +56,8 @@
     &[data-phase=edit] { --task-violet:#09999d; --task-blue:#25d7a0; --task-cyan:#bdffae; }
     &[data-phase=compact] { --task-violet:#8155f6; --task-blue:#c282ff; --task-cyan:#f8b2f3; }
     &[data-phase=analyze] { --task-violet:#715bfa; --task-blue:#488bff; --task-cyan:#7fe4ff; }
+  }
+  #root[data-task-motion] :is(.session-icon,.summary-open)[data-state=running]:not([data-restored],[data-phase=failure]) {
     & .task-orbit > span { border-radius: 50%; }
     & .task-orbit::before {
       content: "";
@@ -67,6 +69,8 @@
       mask: radial-gradient(closest-side,transparent calc(100% - 2.5px),black calc(100% - 2px));
       animation: task-orbit 1.65s linear infinite;
     }
+  }
+  #root[data-task-motion] :is(.task-summary[data-state=running]:not([hidden],[data-restored]),.strip-activity:not([data-waiting]) .compiler:not([hidden],[data-phase=failure],[data-restored])) {
     &::after {
       content: "";
       position: absolute;

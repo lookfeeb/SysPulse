@@ -1,5 +1,5 @@
 import "./IslandSettings.css";
-import { enabled, features, type Feature } from "@/utils/islandOptions";
+import { enabled, features, wechatEnabled, type Feature } from "@/utils/islandOptions";
 import { App, Button, Segmented, Select, Switch, Tabs } from "antd";
 import {
   AppstoreFilled, AppstoreOutlined, BellFilled, BellOutlined,
@@ -75,9 +75,10 @@ export function IslandSettings({ config, save, saving }: Props) {
   const [refreshing, setRefreshing] = useState(false);
   const [scanFailed, setScanFailed] = useState(false);
   const inspectPins = tab === "apps" && pinsOpen && config.trayPins.length > 0;
-  const checkAccess = notifications && config.windowsNotifications;
+  const wechat = wechatEnabled(config);
+  const checkAccess = notifications && (config.windowsNotifications || wechat);
   const polling = notifications
-    ? config.windowsNotifications
+    ? checkAccess
     : inspectPins || (config.foldTray && config.trayPins.length > 0);
   const pins = config.trayPins.join("|");
   const kept = config.keepTrayIcons.join("|");
@@ -115,7 +116,7 @@ export function IslandSettings({ config, save, saving }: Props) {
   const update = (patch: Partial<OverlayConfig>) =>
     save(patch).catch(() => message.error("灵动岛设置保存失败"));
 
-  const toggleWindows = async (enabled: boolean) => {
+  const toggleWindows = async (enabled: boolean, chatOnly = false) => {
     if (enabled) {
       const request = ++permissionRequest.current;
       setChecking(true);
@@ -123,9 +124,13 @@ export function IslandSettings({ config, save, saving }: Props) {
       if (request !== permissionRequest.current) return;
       setChecking(false);
       setAccess(allowed);
-      if (!allowed) return;
+      if (!allowed && !chatOnly) return;
     }
-    await update(enabled ? { windowsNotifications: true } : { windowsNotifications: false, manageBanners: false });
+    if (chatOnly) {
+      await update({islandOptions:{...config.islandOptions, wechat:enabled ? "1" : "0"}});
+    } else {
+      await update(enabled ? { windowsNotifications: true } : { windowsNotifications: false, manageBanners: false });
+    }
   };
 
   const settings = (notifications: boolean) =>
@@ -207,7 +212,10 @@ export function IslandSettings({ config, save, saving }: Props) {
           </div>
         </div>
           <div className="overlay-hint">最近 100 条保存在内存中。手动设置的稍后提醒会在本机加密保存。可从详情打开匹配的来源应用。</div>
-        {access === false && <div className="island-warning">请检查 Windows 通知访问权限后重试。</div>}
+        <DetailSwitch label="微信消息提示" checked={wechat} disabled={locked}
+          hint="可单独开启。显示微信通知的发送人、摘要和未读数，隐藏预览时只显示来源和数量。部分旧版微信自绘弹窗仅提示有新消息。"
+          onChange={value => void toggleWindows(value, true)} />
+        {access === false && <div className="island-warning">请检查 Windows 通知访问权限。未授权时仅可识别部分微信自绘弹窗，无法显示消息内容。</div>}
         {config.windowsNotifications && (
           <DetailSwitch label="接管通知横幅" checked={config.manageBanners}
             hint="尝试关闭所有进入通知中心的应用横幅，保留通知中心记录。同步中断时恢复原设置。"
@@ -233,6 +241,7 @@ export function IslandSettings({ config, save, saving }: Props) {
           hint="隐藏横幅、悬停和最近通知的正文，进入通知中心后可查看。"
           onChange={privatePreviews => void update({ privatePreviews })} />
         {choices("通知操作", ["groups","priority","launch","snooze"])}
+        {enabled(config,"priority") && <div className="overlay-hint">会话待确认、请求异常或连续重试时，普通 Windows 消息直接进入未读。重要和紧急消息仍可弹出。</div>}
         <details className="island-muted"><summary>来源规则</summary>
           <details className="island-muted island-rules">
             <summary>来源停留时间（{config.noticeRules.length}）</summary>
@@ -302,7 +311,7 @@ export function IslandSettings({ config, save, saving }: Props) {
                   disabled={locked} onChange={v => option("theme",v)}
                   options={[{value:"auto",label:"自动"},{value:"light",label:"浅色"},{value:"dark",label:"深色"}]}/>
               </div>
-              {choices("布局与材质", ["dynamic","dual","glass"])}
+              {choices("布局与材质", ["dynamic","dual","glass","adaptive","fusion","edgeGlow"])}
             </IslandControls>
           </>},
           { key:"apps", icon:<AppstoreOutlined/>, label:"应用与活动", children:<>

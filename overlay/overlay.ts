@@ -1,3 +1,4 @@
+import { StripWidth } from "./stripLayout";
 import { installIsland } from "./island";
 import { appearance, compactMetrics, islandStyle } from "@/utils/islandAppearance";
 import { installVolume } from "./volume";
@@ -166,14 +167,17 @@ let stripWidth = 0;
 let stripHeight = 0;
 let lastFit: ResizeArgs | undefined;
 let taskWidth = 0;
+const stableWidth = new StripWidth();
 
 // The row sizes independently of the previous strip. Include the space
 // reserved by CSS for the icon halo and any unread button exactly once.
-function codingWidth(strip: HTMLElement) {
+function activityWidth(strip: HTMLElement, state: string) {
   const activity = strip.querySelector<HTMLElement>(".strip-activity")!;
-  const row = activity.querySelector<HTMLElement>(".compiler")!;
+  const row = activity.querySelector<HTMLElement>(state === "coding" ? ".compiler" :
+    state === "music" ? ".soundtrack" : ".system-activity")!;
   const insets = getComputedStyle(activity);
-  return Math.ceil(row.getBoundingClientRect().width + parseFloat(insets.left) + parseFloat(insets.right));
+  const natural = state === "coding" ? row.getBoundingClientRect().width : Math.min(274, row.scrollWidth);
+  return Math.ceil(natural + parseFloat(insets.left) + parseFloat(insets.right));
 }
 
 let fitFrame: number | null = null;
@@ -210,25 +214,41 @@ function fitWindow(root: HTMLElement) {
   const strip = root.querySelector<HTMLElement>(".ov-strip")!;
   const state = strip.dataset.shape;
   if (state !== "coding") taskWidth = 0;
+  let family = "";
   if (desktop && root.hasAttribute("data-strip-drag")) {
     // Collapse the panel without remeasuring its handle under the pointer.
     width = strip.offsetWidth;
     height = strip.offsetHeight;
   } else if (desktop && !compact && state && root.dataset.dynamic !== "off") {
-    if (vertical) height = Math.max(height, state === "dual" ? 312 : 164);
-    else if (state === "coding") {
+    const extra = Number(strip.dataset.extraIcons ?? 0);
+    if (vertical) {
+      const clearance = extra && strip.querySelector(".unread-inbox") ? 48 : 0;
+      // Keep the old handle under the pointer when its last session ends.
+      height = expanded && state !== strip.dataset.activity && root.querySelector(".island-panel[data-focus]")
+        ? strip.offsetHeight
+        : Math.max(height, (state === "dual" ? 312 : 164) + extra * 30 + clearance);
+    } else if (state === "coding") {
       // Fit live text changes while the preview is open so dismissal itself
       // never needs to correct a stale width from a longer task.
       if (strip.dataset.activity === "coding" && !root.matches(".tray-hover, .menu-open")) {
-        taskWidth = codingWidth(strip);
+        taskWidth = activityWidth(strip, state);
+        family = state;
         width = taskWidth;
       } else if (taskWidth && expanded && root.querySelector(".island-panel[data-focus]")) {
         // The activity may change before the hover shape unlocks. Avoid an
         // intermediate resize to the metrics width under the pointer.
         width = taskWidth;
       }
-    } else width = Math.max(width, state === "dual" ? 396 : 218);
+    } else if (state === "dual") {
+      width = Math.max(width, 396);
+    } else if (strip.dataset.activity === state) {
+      width = Math.max(width, 218, activityWidth(strip, state));
+      family = state;
+    } else if (expanded) {
+      width = Math.max(width, 218);
+    }
   }
+  width = stableWidth.fit(expanded ? "" : family, width, () => fitWindow(root), strip);
   // The top panel wraps its text to the current strip width. Measure after updating it.
   if (desktop) {
     root.style.setProperty("--strip-width", width + "px");

@@ -18,6 +18,7 @@ static TRAY_MESSAGE: OnceLock<u32> = OnceLock::new();
 
 pub enum OverlayAction {
     Click(&'static str),
+    WechatPopup(u32),
     TrayStart(POINT),
     TrayEnd(bool),
     TrayHover(bool),
@@ -161,6 +162,28 @@ pub fn stop() {
     // Drop outside the borrow: Win32 cleanup can reenter a window procedure.
     let input = INPUT.with(|slot| slot.borrow_mut().take());
     drop(input);
+}
+
+// Match only dedicated notification windows. Generic Qt tools include menus
+// and chat windows, so they must never be treated as new messages.
+pub(super) unsafe fn on_popup(window: HWND) {
+    if window.is_invalid() || !super::island::active() || GetAncestor(window, GA_ROOT) != window {
+        return;
+    }
+    let mut class = [0u16; 64];
+    let len = GetClassNameW(window, &mut class) as usize;
+    if !matches!(
+        String::from_utf16_lossy(&class[..len]).as_str(),
+        "WeChatNotificationWnd" | "WeChatNotifyWnd"
+    ) {
+        return;
+    }
+    let mut pid = 0;
+    GetWindowThreadProcessId(window, Some(&mut pid));
+    let open = INPUT.with(|slot| slot.borrow().as_ref().map(|input| input.open.clone()));
+    if let Some(open) = open {
+        open(OverlayAction::WechatPopup(pid));
+    }
 }
 
 // Called from the UI timer or release handler, never inside the hook.

@@ -150,9 +150,27 @@ pub(super) fn resize(
         offset: 5000,
     });
     let raw = w.hwnd()?.0 as isize;
+    let target = w.clone();
     app.run_on_main_thread(move || {
+        let window = HWND(raw as *mut _);
+        if !unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(window).as_bool() } {
+            return;
+        }
+        let screen = target.clone();
+        island::ambient::watch(window, &cfg, move |light| {
+            let _ = screen.emit_to(screen.label(), "island:ambient", light);
+        });
+        island::avoidance::watch(
+            window,
+            cfg.island_options
+                .get("smartHide")
+                .is_some_and(|v| v == "1"),
+            move |overlap| {
+                let _ = target.emit_to(target.label(), "island:overlap", overlap);
+            },
+        );
         if let Err(e) = island::place_copy(
-            HWND(raw as *mut _),
+            window,
             area(&m),
             anchor,
             content,

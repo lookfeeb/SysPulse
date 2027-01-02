@@ -1,6 +1,7 @@
 import { totals,type Monitor } from "@/utils/islandMonitor";
 import { invoke } from "@tauri-apps/api/core";
 import "./coding.css";
+import { markProject, renderTimeline, warning } from "./sessionInsights";
 import "./taskMotion.css";
 import { autoHideScrollbar, el } from "./toolElements";
 import { enabled } from "@/utils/islandOptions";
@@ -13,6 +14,7 @@ export const codingIcons = new Map([
   ["Claude Code", { src: "/brands/claude.svg", fullTile: false }],
   ["Gemini CLI", { src: "/brands/geminicli.svg", fullTile: true }],
   ["Antigravity", { src: "/brands/antigravity.svg", fullTile: false }],
+  ["VS Code Copilot", { src: "/brands/githubcopilot.svg", fullTile: false }],
 ]);
 
 const phases = new Map([
@@ -55,10 +57,15 @@ const labels = {
 };
 export interface CodingTask extends Insight {
   project?: string;
+  projectKey?: string;
+  projectHue?: number;
   detail?: string;
   id: string;
   source: string;
   restored?: boolean;
+  timeline?: [string, number][];
+  frequentFailures?: boolean;
+  idle?: boolean;
   updated: number;
   elapsed: number | null;
   state: keyof typeof labels;
@@ -80,33 +87,79 @@ export function timing(task: CodingTask, now: number) {
 }
 
 export function visibleTasks(tasks: CodingTask[], now: number, cfg?:OverlayConfig) {
-  const active = tasks.filter(task => {
+  const unique = new Map<string, CodingTask>();
+  for (const task of tasks) {
+    const old = unique.get(task.id);
+    if (!old || task.updated > old.updated || (task.updated === old.updated && old.restored && !task.restored)) {
+      unique.set(task.id, task);
+    }
+  }
+  const recent = [...unique.values()];
+  const active = recent.filter(task => {
     const {state} = timing(task,now);
     return state === "running" || state === "waiting";
   });
   // A failure gets a short slot after the banner, never ahead of live work.
   if (!active.length && enabled(cfg,"errors")) {
-    return tasks.filter(t=>t.state==="failed" && t.issue && now-t.updated<12000)
+    return recent.filter(t=>t.state==="failed" && t.issue && now-t.updated<12000)
       .sort((a,b)=>b.updated-a.updated).slice(0,1);
   }
   return active.sort((a,b) => Number(b.state === "waiting") - Number(a.state === "waiting") ||
     b.updated - a.updated || a.id.localeCompare(b.id));
 }
 
-function taskStatus(task:CodingTask, state:CodingTask["state"], cfg?:OverlayConfig) {
+export function taskStatus(task:CodingTask, state:CodingTask["state"], cfg?:OverlayConfig) {
   if (task.restored && state !== "unknown") return { text: "重启前活动 · 等待更新", phase: taskPhase("") };
   const issue = state === task.state && issueText(task,cfg);
   if (issue) return {text:[issue.reason,issue.retry].filter(Boolean).join(" · "),phase:issue.phase};
+  if (state === "running" && task.idle && enabled(cfg,"idleAlert")) return { text:"暂无更新", phase:"idle" };
   const text = state === "running" && enabled(cfg,"phase") && task.detail || labels[state];
   return {text,phase:taskPhase(text)};
 }
 
 function updateProject(row: HTMLElement, task: CodingTask, config?: OverlayConfig) {
+  markProject(row, task, config);
   const project = projectName(task, config);
   const name = row.querySelector<HTMLElement>(".task-project")!;
   if (name.textContent !== project) name.textContent = project;
   const title = task.source + " · " + project + " · " + task.id.slice(-6);
   if (row.title !== title) row.title = title;
+}
+
+export function sessionPreview(task: CodingTask, close: () => void, refit: () => void, show: () => void) {
+  const card = el("section","session-preview");
+  const head = taskTitle(task);
+  const status = el("div","preview-status");
+  const label = el("span"), clock = el("time");
+  status.append(label,clock);
+  const trace = el("div","session-timeline");
+  const footer = el("footer");
+  const all = el("button","","任务详情");
+  all.onclick = show;
+  const open = el("button","","查看会话 ↗");
+  open.onclick = () => void openCoding(open,task.source,task.id,close,refit);
+  footer.append(all,open);
+  card.append(head,status,trace,footer);
+  function refresh(next: CodingTask | undefined, cfg?: OverlayConfig) {
+    if (!next) {
+      updateProject(head,task,cfg);
+      label.textContent = "会话已退出";
+      clock.textContent = "";
+      trace.hidden = true;
+      return;
+    }
+    const now = Date.now();
+    const { state, seconds } = timing(next,now);
+    const { text, phase } = taskStatus(next,state,cfg);
+    updateProject(head,next,cfg);
+    if (label.textContent !== text) label.textContent = text;
+    if (status.dataset.phase !== phase) status.dataset.phase = phase;
+    status.toggleAttribute("data-waiting",state === "waiting");
+    const duration = seconds == null ? "耗时未知" : "本轮 " + Math.floor(seconds/60) + ":" + String(seconds%60).padStart(2,"0");
+    if (clock.textContent !== duration) clock.textContent = duration;
+    renderTimeline(trace,next,now,cfg,true);
+  }
+  return { card, refresh, id:task.id };
 }
 
 export function taskSummary(getTasks: () => CodingTask[], close: () => void,
@@ -151,6 +204,7 @@ export function taskSummary(getTasks: () => CodingTask[], close: () => void,
         list.insertBefore(row, task.state === "waiting" ? list.querySelector('[data-state="running"]') : null);
       }
       updateProject(row, task, cfg());
+      row.toggleAttribute("data-restored", !!task.restored);
       const {text,phase} = taskStatus(task,task.state,cfg());
       if (row.dataset.phase !== phase) row.dataset.phase = phase;
       const status = row.querySelector(".summary-status")!;
@@ -165,6 +219,7 @@ export function taskSummary(getTasks: () => CodingTask[], close: () => void,
     const phase = first?.dataset.phase ?? "";
     if (card.dataset.state !== state) card.dataset.state = state;
     if (card.dataset.phase !== phase) card.dataset.phase = phase;
+    card.toggleAttribute("data-restored", !!first?.hasAttribute("data-restored"));
     card.hidden = !first;
     const waiting=tasks.filter(t=>!t.restored && t.state==="waiting").length;
     const running=tasks.filter(t=>!t.restored && t.state==="running").length;
@@ -223,7 +278,7 @@ export async function openCoding(node:HTMLButtonElement, source:string, id:strin
 }
 
 // The live counter and the recent activity list intentionally have different scopes.
-export function codingGroups(tasks: CodingTask[], now: number) {
+export function codingGroups(tasks: CodingTask[], now: number, cfg?: OverlayConfig) {
   const unique = new Map<string, CodingTask>();
   for (const t of tasks) {
     if (now - Math.max(t.updated, t.quotaAt) >= 86_400_000) continue;
@@ -236,7 +291,7 @@ export function codingGroups(tasks: CodingTask[], now: number) {
     active,
     active.filter(t => t.state === "waiting"),
     active.filter(t => t.state === "running"),
-    recent.filter(t => t.state === "failed"),
+    recent.filter(t => t.state === "failed" || (active.includes(t) && !!warning(t,cfg))),
     recent,
   ];
 }
@@ -275,7 +330,7 @@ export function codingView(body: HTMLElement, getTasks:()=>CodingTask[], refit:(
   syncGit();
   function refresh() {
     const now = Date.now();
-    const groups = codingGroups(getTasks(), now);
+    const groups = codingGroups(getTasks(), now, cfg());
     const recent = groups[historyIndex];
     if (session) recent.sort((a,b) => Number(b.id === session) - Number(a.id === session));
     const date=new Date(now);
@@ -332,7 +387,7 @@ export function codingView(body: HTMLElement, getTasks:()=>CodingTask[], refit:(
         const open = document.createElement("button");
         open.textContent = "查看会话";
         open.onclick = () => void openCoding(open,task.source,task.id,close,refit);
-        row.append(taskTitle(task),badge,clock,open,insights);
+        row.append(taskTitle(task),badge,clock,open,insights,el("div","session-timeline"));
         nodes.set(task.id,row);
       }
       if (row.dataset.state !== state) row.dataset.state = state;
@@ -341,6 +396,7 @@ export function codingView(body: HTMLElement, getTasks:()=>CodingTask[], refit:(
       if (row.children[1].textContent !== status) row.children[1].textContent = status;
       if (row.dataset.phase !== phase) row.dataset.phase = phase;
       details(row.children[4] as HTMLElement,task,cfg(),now,today,quotaText(task,now));
+      renderTimeline(row.children[5] as HTMLElement,task,now,cfg());
       const clock = time + (task.updated ? " · " + stamp(task.updated) + " 更新" : "");
       if (row.children[2].textContent !== clock) row.children[2].textContent = clock;
       if (list.children[index] !== row) list.insertBefore(row,list.children[index] ?? null);
