@@ -58,6 +58,16 @@ def check(page, edge):
         await window.emitFixture("island:tasks",tasks);
         return source() === "Claude Code";
     }""")
+    assert page.evaluate("""async () => {
+        const old = {source:"Codex", id:"old", state:"waiting", updated:Date.now(),
+                     elapsed:null, restored:true, quotaAt:0, quota:[]};
+        await window.emitFixture("island:tasks", [old]);
+        const strip = document.querySelector(".compiler");
+        if (!strip.textContent.includes("等待更新") || strip.textContent.includes("待确认")) return false;
+        const live = {...old, id:"live", source:"Claude Code", state:"running", restored:false, detail:"分析中"};
+        await window.emitFixture("island:tasks", [old, live]);
+        return strip.querySelector(".phase-source").textContent === live.source;
+    }""")
     page.evaluate('()=>f.singleTask("压缩中", 610000)')
     page.emulate_media(reduced_motion="reduce")
     assert page.locator(".compiler").evaluate('n=>getComputedStyle(n,"::after").animationName') == "none"

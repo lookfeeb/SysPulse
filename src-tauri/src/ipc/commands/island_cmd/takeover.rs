@@ -648,9 +648,7 @@ fn banners_enabled(cfg: &OverlayConfig) -> bool {
     cfg.desktop && cfg.windows_notifications && cfg.manage_banners
 }
 fn hooks_enabled(cfg: &OverlayConfig) -> [bool; 5] {
-    std::array::from_fn(|i| {
-        cfg.desktop && cfg.coding_notifications && cfg.coding_hooks && hooks::selected(cfg, i)
-    })
+    [cfg.desktop; 5]
 }
 
 fn persist_journal(file: &Path, j: &Journal) -> Result<(), String> {
@@ -684,8 +682,7 @@ impl Store {
     }
 
     fn restore_shell(&self, registry: &RegKey) -> Result<TakeoverStatus, String> {
-        // Tray and notification settings are leased. The user's hook opt-in
-        // persists across both orderly shutdown and recovery after a crash.
+        // Keep callbacks across orderly shutdown and crash recovery.
         self.reconcile_with_hooks(registry, &OverlayConfig::default(), false, None)
     }
 
@@ -793,6 +790,9 @@ pub(super) fn uninstall_hooks() {
     journal
         .hooks
         .retain(|name, entry| !entry.belongs_to(&store.exe) || owned.contains_key(name));
+    if journal.hooks.is_empty() {
+        super::coding::recovery::disable();
+    }
     let _ = store.persist(&journal);
 }
 
@@ -800,6 +800,7 @@ struct Runtime {
     store: Store,
     protection: guardian::Protection,
     stopped: bool,
+    codex: hooks::CodexRegistration,
 }
 
 type State = Mutex<Runtime>;
@@ -810,6 +811,7 @@ impl Runtime {
             store,
             protection: guardian::Protection::default(),
             stopped: false,
+            codex: Default::default(),
         }
     }
 
@@ -851,6 +853,8 @@ impl Runtime {
             warnings: vec!["灵动岛恢复记录无法读取或保存，未完成接管或恢复".into()],
             ..Default::default()
         });
+        self.codex
+            .sync(&self.store.home, &self.store.exe, &mut status);
         if !active && status.warnings.is_empty() {
             self.protection.disarm();
         }
@@ -951,7 +955,6 @@ mod tests {
             key
         }
         fn sync(&self, cfg: &OverlayConfig, healthy: bool) -> TakeoverStatus {
-            assert!(!cfg.coding_hooks);
             self.store.reconcile(&self.root, cfg, healthy).unwrap()
         }
     }

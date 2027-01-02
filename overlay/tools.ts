@@ -274,7 +274,6 @@ function mediaView(body: HTMLElement, refit: () => void, config: () => OverlayCo
 
 export async function installTools(panel: HTMLElement, refit: () => void, hooks: {
   desktop: () => boolean;
-  coding: () => boolean;
   onTasks: (tasks: CodingTask[]) => void;
   config: () => OverlayConfig | undefined;
   notify: (source:string,title:string,body:string) => void;
@@ -288,7 +287,7 @@ export async function installTools(panel: HTMLElement, refit: () => void, hooks:
   let subscribed=false;
   await listen<Monitor>("island:monitor",({payload})=>{monitor=payload;});
   await listen<CodingTask[]>("island:tasks", ({payload}) => {
-    if (hooks.desktop() && hooks.coding()) {
+    if (hooks.desktop()) {
       tasks = payload;
       hooks.onTasks(tasks);
       coding?.sync();
@@ -336,15 +335,14 @@ export async function installTools(panel: HTMLElement, refit: () => void, hooks:
     showCoding: (session?: string, back?: () => void) => show("coding", session, back),
     configure() {
       const rebuild = efficiency.configure();
-      const watch=hooks.desktop() && hooks.coding();
+      const watch=hooks.desktop();
       if(watch && !subscribed)void emit("island:tasks-sync");
       subscribed=watch;
-      if (!hooks.desktop() || !hooks.coding()) {
+      if (!watch) {
         tasks = [];
         hooks.onTasks(tasks);
         if (active === "coding") hooks.close();
-      }
-      if (!hooks.desktop()) {
+        monitor = undefined;
         source = playingSource = "";
         reset();
       } else if (active === "coding") {
@@ -368,7 +366,6 @@ export async function installTools(panel: HTMLElement, refit: () => void, hooks:
     nav() {
       const bar = el("nav", "island-tools");
       for (const tool of Object.keys(labels) as Tool[]) {
-        if (tool === "coding" && !hooks.coding()) continue;
         const item = button("", () => show(tool), "tool-" + tool);
         item.title = item.ariaLabel = labels[tool];
         setButtonIcon(item, navIcons[tool]);

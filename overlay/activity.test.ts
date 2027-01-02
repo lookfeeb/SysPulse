@@ -32,6 +32,13 @@ describe("island activity", () => {
       expect(alerts(failure,off)).toEqual([]);
     }
   });
+  it("never lets a restored confirmation hide a live task", () => {
+    const previous = { ...task, id: "old", restored: true, state: "waiting" as const, elapsed: null };
+    expect(stripTask([previous], 6000, 0)?.time).toBe("等待更新");
+    expect(alerts(previous)).toEqual([]);
+    expect(stripTask([previous, task], 6000, 0, undefined, previous.id)?.id).toBe(task.id);
+    expect(stripTask([previous], 905000, 0)).toBeUndefined();
+  });
   it("prioritizes confirmation and cycles active tasks", () => {
     const current = { ...task, id: "two", updated: 6300 };
     expect(stripTask([current, task, { ...task, state: "waiting", updated: 6400 }], 8300, 0)?.time).toBe("待确认");

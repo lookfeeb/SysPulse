@@ -10,12 +10,14 @@ pub(super) fn do_scan_large_files(
     let limit = args.limit.min(500) as usize;
     let mut files: Vec<LargeFile> = Vec::new();
     let mut total_scanned = 0u64;
+    let mut skipped = 0;
 
     let root = Path::new(&args.root);
     if !root.exists() {
         return LargeFileScanResult {
             files,
             total_scanned: 0,
+            skipped: 1,
             cancelled: false,
         };
     }
@@ -33,6 +35,7 @@ pub(super) fn do_scan_large_files(
         limit,
         &mut files,
         &mut total_scanned,
+        &mut skipped,
         0,
         20,
     );
@@ -42,6 +45,7 @@ pub(super) fn do_scan_large_files(
     LargeFileScanResult {
         files,
         total_scanned,
+        skipped,
         cancelled: SCAN_CANCEL_REQUESTED.load(Ordering::SeqCst),
     }
 }
@@ -53,26 +57,35 @@ pub(super) fn scan_large_recursive(
     limit: usize,
     results: &mut Vec<LargeFile>,
     total_scanned: &mut u64,
+    skipped: &mut u64,
     depth: u32,
     max_depth: u32,
 ) {
     if depth > max_depth {
+        *skipped += 1;
         return;
     }
     if results.len() >= limit.saturating_mul(4).max(limit) {
         compact_large_file_results(results, limit);
     }
     let Ok(entries) = std::fs::read_dir(dir) else {
+        *skipped += 1;
         return;
     };
-    for entry in entries.flatten() {
+    for entry in entries {
         if SCAN_CANCEL_REQUESTED.load(Ordering::Relaxed) {
             break;
         }
+        let Ok(entry) = entry else {
+            *skipped += 1;
+            continue;
+        };
         let Ok(meta) = entry.metadata() else {
+            *skipped += 1;
             continue;
         };
         if metadata_is_reparse_point(&meta) {
+            *skipped += 1;
             continue;
         }
         let path = entry.path();
@@ -81,6 +94,7 @@ pub(super) fn scan_large_recursive(
             let name_str = name.to_string_lossy();
             // Skip system dirs that are slow/inaccessible
             if name_str.starts_with('$') || name_str == "System Volume Information" {
+                *skipped += 1;
                 continue;
             }
             scan_large_recursive(
@@ -90,6 +104,7 @@ pub(super) fn scan_large_recursive(
                 limit,
                 results,
                 total_scanned,
+                skipped,
                 depth + 1,
                 max_depth,
             );
@@ -108,6 +123,26 @@ pub(super) fn scan_large_recursive(
             }
         }
     }
+}
+
+#[test]
+fn missing_or_too_deep_directories_are_reported() {
+    let mut skipped = 0;
+    let missing = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    for depth in [0, 21] {
+        scan_large_recursive(
+            &mut |_| {},
+            &missing,
+            1,
+            1,
+            &mut vec![],
+            &mut 0,
+            &mut skipped,
+            depth,
+            20,
+        );
+    }
+    assert_eq!(skipped, 2);
 }
 
 pub(super) fn compact_large_file_results(results: &mut Vec<LargeFile>, limit: usize) {

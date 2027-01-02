@@ -17,6 +17,36 @@
 .task-summary .summary-status { overflow: hidden; text-overflow: ellipsis; }
 
 @media (prefers-reduced-motion: no-preference) {
+  #root[data-task-motion] .coding-task[data-state=running][data-phase=model] > span {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    &::before {
+      /* Keep the original dot's 6px slot so the text stays put. */
+      width: 10px;
+      height: 10px;
+      margin-inline: -2px;
+      background: conic-gradient(transparent, #23c9ff 40%, var(--tone) 85%);
+      mask: radial-gradient(closest-side, transparent 53%, black 64%);
+      animation: task-orbit .95s linear infinite;
+    }
+    &::after {
+      content: "";
+      position: absolute;
+      z-index: -1;
+      pointer-events: none;
+      inset: 0 auto 0 0;
+      width: 50%;
+      background:
+        linear-gradient(90deg, transparent, #248cff, #23d9ef, transparent) bottom / 100% 2px no-repeat,
+        linear-gradient(110deg, transparent 15%, #23c9ff38, #ffffff80 60%, transparent 85%);
+      animation: task-request-glint 1.6s ease-in-out infinite;
+    }
+  }
+  @keyframes task-request-glint {
+    from { transform: translateX(-100%); }
+    to { transform: translateX(200%); }
+  }
   #root[data-task-motion] :is(.task-summary[data-state=running]:not([hidden]),.strip-activity:not([data-waiting]) .compiler:not([hidden],[data-phase=failure])) {
     --task-blue: #256bff;
     --task-cyan: #04cfc2;

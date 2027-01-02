@@ -84,7 +84,7 @@ export const overlayFixture = {
   island: (desktop = true, edge = "left", offset = 5000, trayPins = ["sysora.exe","dark.exe","offline.exe"], items = ["cpu", "mem"]) => emit("overlay:config-changed", settings = {
     desktop, items, trayPins, autoRetract:false, monitorMode:"fixed", scene:"custom", scenes:[], noticeRules:[],
     noticeDurationMs: 4800, privatePreviews: false, mutedSources: [], hardwareAlerts:false, cpuAlertC:85, memoryAlertPct:90, bandwidthMonitor:false, clipboardHistory:false,
-    windowsNotifications: true, codingNotifications: true, anchor: {edge, offset}
+    windowsNotifications: true, anchor: {edge, offset}
   }),
   input: (action: string) => emit("island:input", action),
   notify: (title: string, kind = "coding", source = kind === "coding" ? "Codex" : "Windows",

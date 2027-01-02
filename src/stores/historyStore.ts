@@ -4,6 +4,7 @@ import { queryTrafficHistory } from "@/ipc";
 import { errorMessage } from "@/utils/errorMessage";
 
 interface HistoryState {
+  automatic: boolean;
   query: HistoryQuery | null;
   pendingQuery: HistoryQuery | null;
   rows: DailyTraffic[];
@@ -11,7 +12,7 @@ interface HistoryState {
   refreshing: boolean;
   error: string | null;
   updatedAt: number | null;
-  load: (query: HistoryQuery, silent?: boolean) => Promise<boolean>;
+  load: (query: HistoryQuery, silent?: boolean, automatic?: boolean) => Promise<boolean>;
   refresh: () => Promise<boolean>;
   pause: () => void;
 }
@@ -31,12 +32,13 @@ function replaceRow(rows: DailyTraffic[], row: DailyTraffic): DailyTraffic[] {
 
 export const useHistoryStore = create<HistoryState>((set, get) => ({
   query: null, pendingQuery: null, rows: [], loading: false, refreshing: false, error: null, updatedAt: null,
-  load: async (query, silent = false) => {
+  automatic: true,
+  load: async (query, silent = false, automatic = false) => {
     if (silent && (get().loading || get().refreshing)) return false;
     subscription?.abort();
     subscription = new AbortController();
     const { signal } = subscription;
-    set({ pendingQuery: silent ? null : query, loading: !silent, refreshing: silent, error: silent ? get().error : null });
+    set({ automatic, pendingQuery: silent ? null : query, loading: !silent, refreshing: silent, error: silent ? get().error : null });
     // Channel messages can reach the WebView before the command result.
     // Only keep the last absolute value for each date during that interval.
     const early = new Map<string, DailyTraffic>();
@@ -80,7 +82,7 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
   },
   refresh: () => {
     const query = get().query;
-    return query ? get().load(query, true) : Promise.resolve(false);
+    return query ? get().load(query, true, get().automatic) : Promise.resolve(false);
   },
 }));
 

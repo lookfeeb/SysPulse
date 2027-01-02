@@ -1,4 +1,5 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { iconTile } from "./iconTile";
 import { installRetraction } from "./retraction";
 import { changeDuration, durations } from "../src/utils/islandSettings";
 import { invoke } from "@tauri-apps/api/core";
@@ -66,37 +67,6 @@ function iconButton(cls: string, label: string, icon: "back" | "close" | "settin
   node.title = label;
   node.append(symbol(icon));
   return node;
-}
-
-// A full-size icon with its own background needs no second tile behind it.
-// Transparent logos and small tray snapshots still need a contrasting surface.
-function pinTile(img: HTMLImageElement, fitsTile: boolean) {
-  const canvas = document.createElement("canvas");
-  canvas.width = canvas.height = 20;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return "light-tile";
-  ctx.drawImage(img, 0, 0, 20, 20);
-  const pixels = ctx.getImageData(0, 0, 20, 20).data;
-  let weight = 0;
-  let brightness = 0;
-  for (let i = 0; i < pixels.length; i += 4) {
-    const alpha = pixels[i + 3];
-    weight += alpha;
-    brightness += alpha * (pixels[i] * .213 + pixels[i + 1] * .715 + pixels[i + 2] * .072);
-  }
-  // Ignore rounded corners but require opaque pixels along all four sides.
-  const opaque = (x: number, y: number) => pixels[(y * 20 + x) * 4 + 3] >= 240;
-  if (fitsTile && weight >= 20 * 20 * 255 * .88) {
-    let covered = true;
-    for (let i = 6; i < 14; i++) {
-      if (!(opaque(i, 0) && opaque(i, 19) && opaque(0, i) && opaque(19, i))) {
-        covered = false;
-        break;
-      }
-    }
-    if (covered) return "full-tile";
-  }
-  return brightness < 145 * weight ? "light-tile" : "dark-tile";
 }
 
 export async function installIsland(root: HTMLElement, refit: () => void) {
@@ -312,7 +282,6 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     desktop: () => !!config?.desktop,
     config: () => config,
     notify,
-    coding: () => !!config?.codingNotifications,
     onTasks(next) {
       for(const task of next) {
         const old=tasks.find(t=>t.id===task.id);
@@ -407,29 +376,42 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
 
   // Reuse the same in-flight icon query for a burst of notifications.
   let iconQuery: Promise<IslandApp[]> | undefined;
-  function noticeIcon(badge: HTMLElement, id: string) {
-    const paint = (app?: IslandApp) => {
-      if (!app?.icon) return;
+  async function noticeIcon(badge: HTMLElement, n: Notice) {
+    const id = noticePin(n, config?.trayPins ?? []);
+    const paint = async (src: string, pinned = false) => {
       const img = element("img", "");
       img.alt = "";
       img.draggable = false;
-      img.onload = () => {
-        if (!badge.isConnected || !config?.trayPins.includes(id)) return;
-        const side = Math.min(img.naturalWidth, img.naturalHeight) / devicePixelRatio;
-        img.style.maxWidth = img.style.maxHeight = side + "px";
-        badge.classList.add(pinTile(img, side >= badge.clientWidth && img.naturalWidth === img.naturalHeight));
-        badge.replaceChildren(img);
-      };
-      img.src = app.icon;
+      img.src = src;
+      try { await img.decode(); } catch { return false; }
+      if (!badge.isConnected) return true;
+      if (pinned && (!id || !config?.trayPins.includes(id))) return false;
+      const side = Math.min(img.naturalWidth, img.naturalHeight) / devicePixelRatio;
+      const tile = iconTile(img, side >= badge.clientWidth && img.naturalWidth === img.naturalHeight);
+      if (!tile) return false;
+      if (pinned) img.style.maxWidth = img.style.maxHeight = side + "px";
+      if (tile.scale > 1) img.style.scale = String(tile.scale);
+      badge.classList.remove("calendar");
+      badge.classList.add(tile.background);
+      badge.replaceChildren(img);
+      return true;
     };
-    const cached = apps?.find(app => app.id === id);
-    if (cached?.icon) { paint(cached); return; }
-    iconQuery ??= invoke<IslandApp[]>("island_tray_apps").finally(() => { iconQuery = undefined; });
-    void iconQuery.then(data => paint(data.find(app => app.id === id))).catch(() => {});
+    if (id) {
+      let app = apps?.find(app => app.id === id);
+      if (!app?.icon) {
+        iconQuery ??= invoke<IslandApp[]>("island_tray_apps").finally(() => { iconQuery = undefined; });
+        app = (await iconQuery.catch(() => [] as IslandApp[])).find(app => app.id === id);
+      }
+      if (app?.icon && await paint(app.icon, true)) return;
+    }
+    if (n.icon?.startsWith("data:image/png;base64,") && await paint(n.icon)) return;
+    const source = n.source.trim();
+    const brand = /^chatgpt$/i.test(source) ? "/brands/openai.svg" : codingIcons.get(source)?.src;
+    if (brand) await paint(brand);
   }
 
   function openNotice(n: Notice, source?: Notice, focus?: Notice) {
-    if (n.kind !== "coding" || !config?.codingNotifications) {
+    if (n.kind !== "coding" || !config?.desktop) {
       showHistory(source, "all", focus);
       return;
     }
@@ -552,25 +534,14 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     node.dataset.kind = n.kind;
     const badge = element("span", "notice-mark");
     if (n.kind === "windows" || n.kind === "local") {
-      const pin = noticePin(n, config?.trayPins ?? []);
-      if (pin) {
-        badge.append(symbol("bell"));
-        noticeIcon(badge, pin);
-      } else if(n.icon?.startsWith("data:image/png;base64,")) {
-        const img=element("img", "");
-        img.alt="";
-        img.draggable=false;
-        img.onerror=()=>img.replaceWith(symbol("bell"));
-        img.src=n.icon;
-        badge.classList.add("branded");
-        badge.append(img);
-      } else if (/^(calendar|日历)$/i.test(n.source)) {
+      if (/^(calendar|日历)$/i.test(n.source)) {
         const date = new Date(n.at);
         badge.classList.add("calendar");
         badge.append(element("small", "", date.toLocaleDateString("zh-CN", { weekday: "short" })), String(date.getDate()));
       } else {
         badge.append(symbol("bell"));
       }
+      void noticeIcon(badge, n);
     } else {
       const done = element("span", "notice-done");
       done.append(symbol("check"));
@@ -708,7 +679,7 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
     });
     const copy = item.querySelector<HTMLElement>(".notice-copy")!;
     const meta = copy.querySelector<HTMLElement>(".notice-meta")!;
-    const coding = n.kind === "coding" && config?.codingNotifications;
+    const coding = n.kind === "coding" && config?.desktop;
     const details = button("notice-details island-control", "", toggle);
     details.title = details.ariaLabel = "消息详情";
     details.setAttribute("aria-expanded", "false");
@@ -1017,8 +988,10 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
           // A small tray bitmap should stay at native resolution on high-DPI displays.
           const side = Math.min(img.naturalWidth, img.naturalHeight) / window.devicePixelRatio;
           img.style.maxWidth = img.style.maxHeight = side + "px";
+          const tile = iconTile(img, side >= node.clientWidth && img.naturalWidth === img.naturalHeight);
+          if (!tile) { img.remove(); fallback(); return; }
           node.classList.toggle("small-snapshot", side < 34);
-          node.classList.add(pinTile(img, side >= node.clientWidth && img.naturalWidth === img.naturalHeight));
+          node.classList.add(tile.background);
         };
         img.onerror = () => { img.remove(); fallback(); };
         img.src = app.icon;
@@ -1249,7 +1222,7 @@ export async function installIsland(root: HTMLElement, refit: () => void) {
   }
 
   function allowed(n: Notice) {
-    return !!config?.desktop && (n.kind === "preview" || n.kind === "local" || (n.kind === "coding" ? config.codingNotifications : config.windowsNotifications));
+    return !!config?.desktop && (n.kind === "preview" || n.kind === "local" || n.kind === "coding" || config.windowsNotifications);
   }
 
   function drain() {

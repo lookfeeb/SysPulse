@@ -77,9 +77,9 @@ fn create(user: &str, path: &str, first: bool) -> io::Result<NamedPipeServer> {
         pipe
     }
 }
-fn deliver(path: &str, data: &[u8]) {
+fn deliver(path: &str, data: &[u8]) -> bool {
     if data.len() > LIMIT {
-        return;
+        return false;
     }
     for attempt in 0..6 {
         // SECURITY_ANONYMOUS. Never allow the reader to impersonate this callback.
@@ -89,21 +89,26 @@ fn deliver(path: &str, data: &[u8]) {
             .open(path)
         {
             Ok(mut file) => {
-                let _ = file.write_all(data);
-                return;
+                return file.write_all(data).is_ok();
             }
             Err(e) if e.raw_os_error() == Some(231) => std::thread::sleep(Duration::from_millis(4)),
             // A reconnect may be between the old and new pipe instances.
             Err(e) if e.kind() == io::ErrorKind::NotFound && attempt == 0 => {
                 std::thread::sleep(Duration::from_millis(8))
             }
-            _ => return,
+            _ => return false,
         }
     }
+    false
 }
 pub(super) fn send(event: &Event) {
     if let (Ok(user), Ok(bytes)) = (sid(), serde_json::to_vec(event)) {
-        deliver(&name(&user), &bytes);
+        let path = name(&user);
+        if bytes.len() <= LIMIT && !deliver(&path, &bytes) {
+            super::super::coding::recovery::offline(event);
+            // The listener may have started between the failed write and commit.
+            deliver(&path, &bytes);
+        }
     }
 }
 async fn read(pipe: NamedPipeServer) -> Option<Event> {
@@ -118,16 +123,24 @@ async fn read(pipe: NamedPipeServer) -> Option<Event> {
     }
     serde_json::from_slice(&data).ok()
 }
-pub(in crate::ipc::commands::island_cmd) async fn receive(tx: Sender<Event>) -> io::Result<()> {
+pub(in crate::ipc::commands::island_cmd) async fn receive(
+    tx: Sender<Option<Event>>,
+) -> io::Result<()> {
     let user = sid().map_err(io::Error::other)?;
     let path = name(&user);
+    receive_at(user, path, tx).await
+}
+async fn receive_at(user: String, path: String, tx: Sender<Option<Event>>) -> io::Result<()> {
     let mut pipe = create(&user, &path, true)?;
     super::super::coding::ready(true);
+    if tx.send(None).await.is_err() {
+        return Ok(());
+    }
     loop {
         pipe.connect().await?;
         let next = create(&user, &path, false)?;
         if let Some(event) = read(std::mem::replace(&mut pipe, next)).await {
-            if tx.send(event).await.is_err() {
+            if tx.send(Some(event)).await.is_err() {
                 return Ok(());
             }
         }
@@ -136,6 +149,37 @@ pub(in crate::ipc::commands::island_cmd) async fn receive(tx: Sender<Event>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn unchanged_sender_reconnects_after_receiver_restart() {
+        let user = sid().unwrap();
+        let path = name(&uuid::Uuid::new_v4().to_string());
+        let event = super::super::super::coding::parse(
+            0,
+            br#"{"session_id":"same","hook_event_name":"PreToolUse"}"#,
+        )
+        .unwrap();
+        let data = serde_json::to_vec(&event).unwrap();
+        for _ in 0..2 {
+            let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+            let listener = tokio::spawn(receive_at(user.clone(), path.clone(), tx));
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(3), rx.recv())
+                    .await
+                    .unwrap(),
+                Some(None)
+            );
+            assert!(deliver(&path, &data));
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(3), rx.recv())
+                    .await
+                    .unwrap(),
+                Some(Some(event.clone()))
+            );
+            listener.abort();
+            let _ = listener.await;
+            assert!(!deliver(&path, &data));
+        }
+    }
     #[tokio::test]
     async fn local_pipe_delivers_sanitized_events() {
         let user = sid().unwrap();
@@ -155,6 +199,6 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(read(pipe).await.unwrap(), event);
-        client.await.unwrap();
+        assert!(client.await.unwrap());
     }
 }

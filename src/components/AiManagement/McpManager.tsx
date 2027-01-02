@@ -22,7 +22,9 @@ import {
 } from "antd";
 import { busyKey, CLIENTS, FILTERS, isRemoteType, oauthMeta, oauthTooltip, serverKey } from './mcpPresentation';
 import { useMcpManager } from './useMcpManager';
+import { useMcpStore } from "@/stores/mcpStore";
 export default function McpManager() {
+  const unavailable = useMcpStore(state => state.unavailable);
   const { activeClient, setActiveClient, overview, oauthByServer, busy, loading, scanning, loadError, serverQuery, setServerQuery, serverFilter, setServerFilter, activeStats, filteredServers, toggleServer, discoverServers, refreshState, authorize, checkOAuth, cancelAuthorize, activeClientMeta, conflictingActionActive, buildMenu } = useMcpManager();
   return (
     <div className="aim-mcp">
@@ -52,7 +54,7 @@ export default function McpManager() {
               <span className="aim-client-name">{client.label}</span>
               <span className="aim-client-desc">{client.description}</span>
               <span className="aim-client-ratio">
-                <b>{stats?.enabledServers ?? 0}</b>/{stats?.totalServers ?? 0}
+                {unavailable.includes(client.key) ? "读取失败" : !stats ? "—" : <><b>{stats.enabledServers}</b>/{stats.totalServers}</>}
               </span>
             </button>
           );
@@ -77,7 +79,8 @@ export default function McpManager() {
           <div className="aim-card-hd-text">
             <strong>{activeClientMeta.label} 服务器</strong>
             <span>
-              {activeStats.total} 项配置 · {activeStats.enabled} 项已启用 · 工具数需连接后探测
+              {unavailable.includes(activeClient) ? "配置读取失败" : !overview ? "正在读取配置…" :
+                `${activeStats.total} 项配置 · ${activeStats.enabled} 项已启用 · 工具数需连接后探测`}
             </span>
           </div>
           <Button
@@ -150,7 +153,7 @@ export default function McpManager() {
               <div className="aim-empty">
                 <Empty
                   image={Empty.PRESENTED_IMAGE_SIMPLE}
-                  description={serverQuery || serverFilter !== "all"
+                  description={unavailable.includes(activeClient) ? "读取失败，请重试" : !overview ? "正在读取配置…" : serverQuery || serverFilter !== "all"
                     ? "没有匹配的 MCP 服务器"
                     : "当前客户端没有 MCP 配置"}
                 />

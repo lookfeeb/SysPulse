@@ -14,7 +14,7 @@ fn event(index: usize, name: &str, mut fields: Value) -> Event {
     parse(index, &serde_json::to_vec(&fields).unwrap()).unwrap()
 }
 fn task(t: &Tracker, tool: Tool) -> &Task {
-    &t.items[&(tool, "s".into())]
+    &t.items[&(tool, recovery::key("s"))]
 }
 
 #[test]
@@ -208,7 +208,10 @@ fn independent_sessions_and_clients_ignore_stale_events() {
     assert_eq!(t.items.len(), 3);
     assert_eq!(task(&t, Tool::Codex).state, "running");
     assert_eq!(task(&t, Tool::Claude).state, "done");
-    assert_eq!(t.items[&(Tool::Codex, "another".into())].state, "waiting");
+    assert_eq!(
+        t.items[&(Tool::Codex, recovery::key("another"))].state,
+        "waiting"
+    );
 }
 
 #[test]
@@ -285,4 +288,128 @@ fn copilot_pascal_case_payloads_update_the_correct_session() {
     assert!(t.ingest(event(4, "Stop", json!({}))).is_some());
     assert!(t.stats.last[4] > 0);
     assert_eq!(t.stats.last[0], 0);
+}
+
+#[test]
+fn five_clients_resume_without_session_start_or_duplicate_tasks() {
+    let path = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    let open = || Tracker {
+        cache: Some(recovery::Cache::at(&path, 31).unwrap()),
+        ..Default::default()
+    };
+    let mut old = open();
+    for (i, name) in [
+        "UserPromptSubmit",
+        "UserPromptSubmit",
+        "BeforeAgent",
+        "PreInvocation",
+        "UserPromptSubmit",
+    ]
+    .iter()
+    .enumerate()
+    {
+        old.ingest(event(i, name, json!({})));
+    }
+    drop(old);
+    let mut new = open();
+    new.restore();
+    assert_eq!(new.items.len(), 5);
+    assert!(new
+        .items
+        .values()
+        .all(|task| task.restored && !task.idle_due(task.updated + 190000)));
+    assert_eq!(new.stats.last, [0; 5]);
+    for (i, name) in [
+        "UserPromptSubmit",
+        "PreToolUse",
+        "BeforeModel",
+        "PreInvocation",
+        "PreToolUse",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let e = event(i, name, json!({"tool_name":"Read"}));
+        let tool = e.tool;
+        let id = task(&new, tool).id.clone();
+        new.ingest(e);
+        assert!(!task(&new, tool).restored);
+        assert_eq!(task(&new, tool).id, id);
+    }
+    assert_eq!(new.items.len(), 5);
+    for (i, name) in ["Stop", "Stop", "AfterAgent", "Stop", "Stop"]
+        .iter()
+        .enumerate()
+    {
+        new.ingest(event(i, name, json!({"terminationReason":"NO_TOOL_CALL"})));
+    }
+    drop(new);
+    let mut final_run = open();
+    final_run.restore();
+    assert!(final_run.items.is_empty());
+    drop(final_run);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn codex_orphan_notifications_do_not_invent_threads() {
+    let mut t = Tracker::default();
+    for (name, status) in [
+        ("Interrupt", ""),
+        ("SubagentStart", ""),
+        ("SubagentStop", ""),
+        ("SessionEnd", ""),
+    ] {
+        t.ingest(event(0, name, json!({"status":status})));
+    }
+    assert!(t.items.is_empty());
+    let id = uuid::Uuid::new_v4();
+    for session in [
+        id.to_string(),
+        id.simple().to_string(),
+        id.to_string().to_uppercase(),
+    ] {
+        let raw = json!({"session_id":session, "hook_event_name":"PreToolUse"});
+        t.ingest(parse(0, &serde_json::to_vec(&raw).unwrap()).unwrap());
+    }
+    assert_eq!(t.items.len(), 1);
+}
+
+#[test]
+fn codex_attempts_count_once_and_keep_cached_input_separate() {
+    let mut t = Tracker::default();
+    let attempt = |id: &str| {
+        event(
+            0,
+            "PostModelRequest",
+            json!({
+                "turn_id":"a", "request_id":id, "status":"completed",
+                "token_usage":{"input_tokens":4107916,"cached_input_tokens":3967105,"output_tokens":7062}
+            }),
+        )
+    };
+    t.ingest(event(0, "UserPromptSubmit", json!({"turn_id":"a"})));
+    t.ingest(attempt("first"));
+    t.ingest(event(0, "PreToolUse", json!({"turn_id":"a"})));
+    t.ingest(attempt("first"));
+    let data = serde_json::to_value(task(&t, Tool::Codex)).unwrap();
+    assert_eq!(data["round"], json!([140811, 7062, 3967105]));
+    assert_eq!(data["roundRequests"], 1);
+    t.ingest(event(0, "UserPromptSubmit", json!({"turn_id":"a"})));
+    t.ingest(attempt("next"));
+    t.ingest(attempt("third"));
+    let data = serde_json::to_value(task(&t, Tool::Codex)).unwrap();
+    assert_eq!(data["round"], json!([422433, 21186, 11901315]));
+    assert_eq!(data["roundRequests"], 3);
+    t.ingest(event(0, "UserPromptSubmit", json!({"turn_id":"b"})));
+    let data = serde_json::to_value(task(&t, Tool::Codex)).unwrap();
+    assert!(data["round"].is_null());
+    assert_eq!(data["roundRequests"], 0);
+    assert_eq!(data["session"], json!([422433, 21186, 11901315]));
+    let bad = event(
+        0,
+        "PostModelRequest",
+        json!({"token_usage":{"input_tokens":3,"cached_input_tokens":4,"output_tokens":1}}),
+    );
+    assert!(bad.usage.is_none());
 }

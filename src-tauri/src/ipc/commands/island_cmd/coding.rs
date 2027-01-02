@@ -1,6 +1,8 @@
 //! AI activity is supplied exclusively by lifecycle callbacks. No transcript access.
 mod api;
+mod codex_index;
 mod insights;
+pub(super) mod recovery;
 pub(super) mod tasks;
 use super::*;
 
@@ -36,7 +38,10 @@ impl Tool {
 }
 pub(super) fn client_dirs(home: &Path) -> [PathBuf; 5] {
     let folder = |var: &str, default: &str| {
-        std::env::var_os(var)
+        // Isolated tests must never discover real client configuration through the environment.
+        (!cfg!(test))
+            .then(|| std::env::var_os(var))
+            .flatten()
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(default))
@@ -119,7 +124,18 @@ pub(super) fn parse(index: usize, bytes: &[u8]) -> Option<Event> {
     }
     let agy = tool == self::Tool::Antigravity;
     let session = identifier(&v[if agy { "conversationId" } else { "session_id" }])?;
-    let root = identifier(&v["rootConversationId"]).unwrap_or(session);
+    let root = if agy {
+        identifier(&v["rootConversationId"]).unwrap_or(session)
+    } else {
+        session
+    };
+    let normalized = if tool == self::Tool::Codex {
+        uuid::Uuid::parse_str(root)
+            .map(|id| id.to_string())
+            .unwrap_or_else(|_| root.to_owned())
+    } else {
+        root.to_owned()
+    };
     let agent = identifier(&v["agent_id"]);
     let child = if agy {
         root != session
@@ -177,11 +193,15 @@ pub(super) fn parse(index: usize, bytes: &[u8]) -> Option<Event> {
     let tokens = usage["input_tokens"]
         .as_u64()
         .zip(usage["output_tokens"].as_u64())
-        .map(|(i, o)| [i.saturating_sub(cached), o, cached]);
+        .filter(|(i, _)| cached <= *i)
+        .map(|(i, o)| [i - cached, o, cached]);
     let command = matches!(action, Tool | ToolEnd).then(|| insights::classify_tool(&v));
-    let call = identifier(&v["tool_use_id"])
-        .or_else(|| identifier(&v["toolCall"]["id"]))
-        .map(hash);
+    let call = if name == "PostModelRequest" {
+        identifier(&v["request_id"]).or_else(|| identifier(&v["response_id"]))
+    } else {
+        identifier(&v["tool_use_id"]).or_else(|| identifier(&v["toolCall"]["id"]))
+    }
+    .map(hash);
     let success = if matches!(name, "PermissionDenied" | "PostToolUseFailure")
         || v["error"].as_str().is_some_and(|s| !s.is_empty())
         || v["tool_response"]["is_error"] == true
@@ -199,7 +219,7 @@ pub(super) fn parse(index: usize, bytes: &[u8]) -> Option<Event> {
     Some(Event {
         tool,
         action,
-        session: root.to_string(),
+        session: normalized,
         turn: identifier(&v["turn_id"]).unwrap_or_default().to_owned(),
         child,
         cwd,
@@ -220,17 +240,24 @@ pub(super) fn start(app: AppHandle) {
     let handle = app.clone();
     app.listen("island:tasks-sync", move |_| tasks::replay(&handle));
     tauri::async_runtime::spawn(async move {
+        let mut disabled = false;
         loop {
             let cfg = app.state::<AppState>().config.snapshot().overlay;
-            if !cfg.desktop || !cfg.coding_notifications || !cfg.coding_hooks {
-                tasks::clear(&app);
+            if !cfg.desktop {
+                if !disabled {
+                    recovery::disable();
+                    tasks::clear(&app);
+                    disabled = true;
+                }
                 if changes.recv().await.is_err() && crate::app::is_shutting_down() {
                     return;
                 }
                 continue;
             }
+            disabled = false;
             let (tx, mut rx) = tokio::sync::mpsc::channel(128);
             let mut tracker = tasks::Tracker::default();
+            tracker.configure(&cfg);
             let mut tick = tokio::time::interval(Duration::from_secs(1));
             let receiver = async {
                 loop {
@@ -247,12 +274,18 @@ pub(super) fn start(app: AppHandle) {
                     _=&mut receiver=>break,
                     _=changes.recv()=>{
                         let cfg=app.state::<AppState>().config.snapshot().overlay;
-                        if !cfg.desktop || !cfg.coding_notifications || !cfg.coding_hooks {break;}
-                        tracker.retain_enabled(&app,&cfg);
+                        if !cfg.desktop {break;}
+                        tracker.configure(&cfg);
                     },
                     Some(event)=rx.recv()=>{
                         let cfg=app.state::<AppState>().config.snapshot().overlay;
-                        if !super::hooks::selected(&cfg,event.tool as usize) {continue;}
+                        if !cfg.desktop {break;}
+                        let Some(event)=event else {
+                            tracker.configure(&cfg);
+                            tracker.restore();
+                            tracker.publish(&app);
+                            continue;
+                        };
                         let completed=tracker.ingest(event);
                         tracker.publish(&app);
                         if let Some(notice)=completed{let _=notice.send(&app);}

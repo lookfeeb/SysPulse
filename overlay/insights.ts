@@ -7,7 +7,7 @@ import { invoke } from "@tauri-apps/api/core";
 type Usage=[number,number,number];
 export interface Insight {
   issue?: {category?:"Limit"|"Auth"|"Server"|"Other";status:number|null;retrying:boolean;attempt:number|null;limit:number|null};
-  session?: Usage; round?:Usage; day?:Usage; date?:number;
+  session?: Usage; round?:Usage; roundRequests?:number; day?:Usage; date?:number;
   context?:[number,number]; changes?:[number,number,number];
   build?:{name:string;server:boolean;start:number;end:number|null;success:boolean|null};
 }
@@ -32,7 +32,7 @@ export function issueText(task:CodingTask, cfg?:OverlayConfig) {
 
 export function alerts(task:CodingTask,cfg?:OverlayConfig) {
   const out:string[]=[];
-  if(!enabled(cfg,"errors")) return out;
+  if(task.restored || !enabled(cfg,"errors")) return out;
   if(task.state==="waiting") out.push("等待确认");
   if(task.state==="failed") {
     const issue = issueText(task,cfg);
@@ -57,7 +57,7 @@ export function observedToday(tasks:CodingTask[],today:number):Usage|undefined {
 const number = new Intl.NumberFormat("zh-CN");
 const format = (n:number) => number.format(n);
 const sum = (usage:Usage) => usage.reduce((a,b) => a+b, 0);
-const kinds = ["输入", "输出", "缓存"];
+const kinds = ["新输入", "输出", "缓存"];
 
 export function dailyView(node:HTMLElement, usage?:Usage) {
   const key = usage?.join() ?? "";
@@ -67,8 +67,8 @@ export function dailyView(node:HTMLElement, usage?:Usage) {
   node.replaceChildren();
   if (!usage) return;
   const total = sum(usage);
-  const head = el("header", "", "今日 Token");
-  head.append(el("span", "", "全部会话 · 已观测"));
+  const head = el("header", "", "今日累计 Token");
+  head.append(el("span", "", "已观测请求 · 含缓存"));
   const bar = el("div", "usage-bar");
   bar.ariaHidden = "true";
   const legend = el("div", "usage-legend");
@@ -117,7 +117,7 @@ export function details(node:HTMLElement,t:CodingTask,cfg:OverlayConfig|undefine
   const day = today===t.date ? t.day : undefined;
   const buildState = b && (b.end==null ? (now-t.updated>900000 ? "状态未知" : "运行中")
     : b.success==null ? "结果未知" : b.success ? "成功" : "失败");
-  const key = JSON.stringify([quota,c,b,buildState,context,tokens,t.round,t.session,day,t.source]);
+  const key = JSON.stringify([quota,c,b,buildState,context,tokens,t.round,t.roundRequests,t.session,day,t.source]);
   const duration = b ? Math.max(0,Math.round(((b.end??now)-b.start)/1000))+"s" : "";
   if (b) {
     const clock = node.querySelector("time");
@@ -138,8 +138,13 @@ export function details(node:HTMLElement,t:CodingTask,cfg:OverlayConfig|undefine
     node.append(line);
   }
   if (tokens && (t.round || t.session || day)) {
-    node.append(usageTable([["本轮",t.round],["会话",t.session],["今日",day]]),
-      el("div","usage-scope",t.source==="Codex" ? "今日仅统计当前会话已观测用量" : "会话与今日仅统计当前会话已观测用量"));
+    const scope = el("div","usage-scope",t.roundRequests
+      ? "本轮已统计 " + format(t.roundRequests) + " 次请求，合计含缓存。"
+      : "仅统计本会话已观测的请求，合计含缓存。");
+    if (t.session) {
+      scope.append(el("div", "", "会话不含缓存 " + format(t.session[0] + t.session[1]) + " Token"));
+    }
+    node.append(usageTable([["本轮",t.round],["会话",t.session],["今日",day]]),scope);
   }
   if (context && context[1]>0) {
     const [used,cap]=context;

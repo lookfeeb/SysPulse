@@ -1,47 +1,111 @@
-//! Read-only status checks. Only a separate native, user-confirmed action
-//! can record approvals for the exact bundled helper and known event list.
-use super::super::{coding::client_dirs, CodexReview};
-use super::{callback_path, codex_command, codex_group, contents, EVENTS};
+//! Register only the built-in per-user Codex events for the helper beside
+//! the running application. Neither a WebView nor a client supplies the command.
+use super::super::coding::client_dirs;
+use super::{callback_path, codex_command, codex_group, contents, TakeoverStatus, EVENTS};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::path::{Path, PathBuf};
-use tauri::Manager;
+use std::{
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
 use toml_edit::{DocumentMut, Item, Table};
 
 struct Plan {
-    summary: CodexReview,
-    pending: Vec<(&'static str, String, String)>,
-    command: String,
+    disabled: bool,
+    pending: Vec<(String, String)>,
 }
 
-fn location() -> Option<(PathBuf, PathBuf)> {
-    let [base, ..] = client_dirs(&dirs::home_dir()?);
-    let exe = callback_path(&std::env::current_exe().ok()?);
-    (base.is_absolute() && std::fs::symlink_metadata(&exe).ok()?.is_file()).then_some((base, exe))
+#[derive(Default)]
+pub(in crate::ipc::commands::island_cmd) struct CodexRegistration {
+    checked: Option<(PathBuf, SystemTime, SystemTime)>,
 }
 
-pub(in crate::ipc::commands::island_cmd) fn codex_review() -> Option<CodexReview> {
-    let (base, exe) = location()?;
-    Some(snapshot(&base, &exe)?.plan.summary)
+impl CodexRegistration {
+    pub(in crate::ipc::commands::island_cmd) fn sync(
+        &mut self,
+        home: &Path,
+        app: &Path,
+        status: &mut TakeoverStatus,
+    ) {
+        if !status.hooks.iter().any(|client| client == "Codex") {
+            self.checked = None;
+            return;
+        }
+        let [base, ..] = client_dirs(home);
+        let exe = callback_path(app);
+        let revision = || {
+            Some((
+                base.clone(),
+                std::fs::symlink_metadata(base.join("hooks.json"))
+                    .ok()?
+                    .modified()
+                    .ok()?,
+                std::fs::symlink_metadata(base.join("config.toml"))
+                    .ok()?
+                    .modified()
+                    .ok()?,
+            ))
+        };
+        let current = revision();
+        if current.is_some() && self.checked == current {
+            return;
+        }
+        self.checked = None;
+        let Some(before) = snapshot(&base, &exe) else {
+            status
+                .warnings
+                .push("无法核对 Codex 本机回调，已保留原有授权".into());
+            return;
+        };
+        if before.plan.pending.is_empty() && before.cleaned.is_none() {
+            self.checked = current;
+        } else if let Err(error) = commit(&base, &exe, before) {
+            status.warnings.push(error);
+        }
+    }
 }
 
 struct Snapshot {
     hooks: String,
     config: Option<String>,
     plan: Plan,
+    cleaned: Option<String>,
 }
 
 fn snapshot(base: &Path, exe: &Path) -> Option<Snapshot> {
+    if !base.is_absolute()
+        || !exe.is_absolute()
+        || exe.file_name()? != "SysoraEvent.exe"
+        || !std::fs::symlink_metadata(exe).ok()?.is_file()
+    {
+        return None;
+    }
     let path = base.join("hooks.json");
     let hooks = contents(&path).ok()??;
     let config = contents(&base.join("config.toml")).ok()?;
-    let plan = review(
+    let mut plan = review(
         &path,
         &serde_json::from_str(&hooks).ok()?,
         config.as_deref().unwrap_or_default(),
         exe.to_str()?,
     )?;
+    let mut cleaned = None;
+    if !plan.disabled {
+        if let Some(text) = super::migration::cleanup(0, &hooks, exe.to_str()?) {
+            let next = review(
+                &path,
+                &serde_json::from_str(&text).ok()?,
+                config.as_deref().unwrap_or_default(),
+                exe.to_str()?,
+            )?;
+            if !next.disabled {
+                plan = next;
+                cleaned = Some(text);
+            }
+        }
+    }
     Some(Snapshot {
+        cleaned,
         hooks,
         config,
         plan,
@@ -63,6 +127,9 @@ fn fingerprint(label: &str, group: &Value) -> String {
 }
 
 fn review(path: &Path, doc: &Value, config: &str, exe: &str) -> Option<Plan> {
+    if doc["disableAllHooks"] == true || doc["tools"]["enableHooks"] == false {
+        return None;
+    }
     let mut pending = vec![];
     let config = config.parse::<toml::Table>().ok()?;
     let disabled = config
@@ -73,11 +140,7 @@ fn review(path: &Path, doc: &Value, config: &str, exe: &str) -> Option<Plan> {
     let states = config.get("hooks").and_then(|v| v.get("state"));
     let command = codex_command(exe).ok()?;
     let group = codex_group(&command);
-    let mut result = CodexReview {
-        trusted: 0,
-        disabled: 0,
-        total: EVENTS[0].len() as u32,
-    };
+    let mut any_disabled = disabled;
     for &name in EVENTS[0] {
         let slot = doc["hooks"][name]
             .as_array()?
@@ -98,24 +161,21 @@ fn review(path: &Path, doc: &Value, config: &str, exe: &str) -> Option<Plan> {
                 .and_then(toml::Value::as_bool)
                 == Some(false)
         {
-            result.disabled += 1;
+            any_disabled = true;
         } else {
             let hash = fingerprint(&label, &group);
             if state
                 .and_then(|s| s.get("trusted_hash"))
                 .and_then(toml::Value::as_str)
-                == Some(hash.as_str())
+                != Some(hash.as_str())
             {
-                result.trusted += 1;
-            } else {
-                pending.push((name, key, hash));
+                pending.push((key, hash));
             }
         }
     }
     Some(Plan {
-        summary: result,
+        disabled: any_disabled,
         pending,
-        command,
     })
 }
 
@@ -127,7 +187,7 @@ fn table<'a>(parent: &'a mut Table, key: &str) -> Option<&'a mut Table> {
 }
 
 fn commit(base: &Path, exe: &Path, before: Snapshot) -> Result<(), String> {
-    let changed = "回调或配置已变化，请重新审核";
+    let changed = "Codex 配置已变动，稍后自动重试";
     let config = base.join("config.toml");
     let mut doc = before
         .config
@@ -137,72 +197,45 @@ fn commit(base: &Path, exe: &Path, before: Snapshot) -> Result<(), String> {
         .map_err(|_| changed)?;
     let states = table(doc.as_table_mut(), "hooks")
         .and_then(|t| table(t, "state"))
-        .ok_or("当前配置格式需在 Codex 内审核")?;
-    for (_, key, hash) in &before.plan.pending {
-        let state = table(states, key).ok_or("无法保留原设置，请在 Codex 内审核")?;
+        .ok_or("Codex 配置格式不兼容，保留原配置")?;
+    for (key, hash) in &before.plan.pending {
+        let state = table(states, key).ok_or("无法保留 Codex 原设置，已跳过")?;
         state["trusted_hash"] = toml_edit::value(hash.clone());
     }
     let output = doc.to_string();
     let latest = snapshot(base, exe).ok_or(changed)?;
     if latest.config != before.config
         || latest.hooks != before.hooks
-        || latest.plan.command != before.plan.command
+        || latest.plan.pending != before.plan.pending
+        || latest.cleaned != before.cleaned
     {
         return Err(changed.into());
     }
-    super::atomic_write(&config, &output, "Codex 回调授权")?;
+    let hooks = base.join("hooks.json");
+    if let Some(text) = &before.cleaned {
+        super::atomic_write(&hooks, text, "清理失效的 Codex 回调")?;
+    }
+    // A client may save its settings while we are removing a duplicate.
+    let written = if contents(&config).ok().as_ref() != Some(&before.config)
+        || contents(&hooks).ok().flatten().as_ref()
+            != Some(before.cleaned.as_ref().unwrap_or(&before.hooks))
+    {
+        Err(changed.to_owned())
+    } else if before.plan.pending.is_empty() {
+        Ok(())
+    } else {
+        super::atomic_write(&config, &output, "Codex 回调授权")
+    };
+    if let Err(error) = written {
+        if before.cleaned.is_some() && contents(&hooks).ok() == Some(before.cleaned) {
+            super::atomic_write(&hooks, &before.hooks, "还原 Codex 回调")?;
+        }
+        return Err(error);
+    }
     if !snapshot(base, exe).is_some_and(|s| s.plan.pending.is_empty()) {
-        return Err("未能验证授权记录，请重新检查".into());
+        return Err("未能验证 Codex 回调，稍后自动重试".into());
     }
     Ok(())
-}
-
-pub(in crate::ipc::commands::island_cmd) fn confirm(
-    window: tauri::WebviewWindow,
-) -> Result<bool, String> {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
-    let enabled = || {
-        let cfg = window
-            .state::<crate::app::AppState>()
-            .config
-            .snapshot()
-            .overlay;
-        cfg.desktop && cfg.coding_hooks && cfg.coding_notifications && super::selected(&cfg, 0)
-    };
-    if window.label() != "config" || !enabled() {
-        return Err("请先在设置中启用 Codex 回调".into());
-    }
-    let (base, exe) = location().ok_or("找不到 SysoraEvent.exe")?;
-    let before = snapshot(&base, &exe).ok_or("无法核对本程序的回调，请刷新后重试")?;
-    if before.plan.pending.is_empty() {
-        return Ok(false);
-    }
-    let names = before
-        .plan
-        .pending
-        .iter()
-        .map(|v| v.0)
-        .collect::<Vec<_>>()
-        .join("、");
-    let msg=format!("允许 Codex 在以下 {} 个事件发生时运行本机命令？\n\n{}\n\n{}\n\n回调可接收提示词和工具输入。Sysora 仅向本机灵动岛发送活动摘要。确认将更新 {}，适用于当前用户的所有项目。已禁用的事件保持关闭。",before.plan.pending.len(),before.plan.command,names,base.join("config.toml").display());
-    if !window
-        .dialog()
-        .message(msg)
-        .parent(&window)
-        .title("Sysora · 审核 Codex 回调")
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            "信任这些回调".into(),
-            "取消".into(),
-        ))
-        .blocking_show()
-    {
-        return Ok(false);
-    }
-    if !enabled() || location() != Some((base.clone(), exe.clone())) {
-        return Err("设置已变化，请重新审核".into());
-    }
-    commit(&base, &exe, before)?;
-    Ok(true)
 }
 
 #[cfg(test)]
@@ -211,10 +244,81 @@ mod tests {
     use super::*;
     use std::fs;
     #[test]
+    fn cleanup_preserves_disabled_slots_and_existing_approvals() {
+        let base = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&base).unwrap();
+        let exe = base.join("SysoraEvent.exe");
+        fs::write(&exe, []).unwrap();
+        let old = base.join("debug").join("SysoraEvent.exe");
+        let mut doc = json!({});
+        for &name in EVENTS[0] {
+            doc["hooks"][name] = json!([{"custom":"keep"},codex_group(&codex_command(old.to_str().unwrap()).unwrap()),codex_group(&codex_command(exe.to_str().unwrap()).unwrap())]);
+        }
+        let path = base.join("hooks.json");
+        let cfg = base.join("config.toml");
+        fs::write(&path, doc.to_string()).unwrap();
+        fs::write(
+            &cfg,
+            format!(
+                "[hooks.state.'{}:stop:1:0']\nenabled=false\n",
+                path.display()
+            ),
+        )
+        .unwrap();
+        assert!(snapshot(&base, &exe).unwrap().cleaned.is_none());
+        fs::write(&cfg, "# keep").unwrap();
+        let proposed = snapshot(&base, &exe).unwrap();
+        assert!(proposed.cleaned.is_some());
+        assert_eq!(fs::read_to_string(&path).unwrap(), doc.to_string());
+        commit(&base, &exe, proposed).unwrap();
+        let result = snapshot(&base, &exe).unwrap();
+        assert!(result.plan.pending.is_empty());
+        assert!(result.cleaned.is_none());
+        let clean: Value = serde_json::from_str(&result.hooks).unwrap();
+        assert_eq!(
+            clean["hooks"]["Stop"],
+            json!([{"custom":"keep"},doc["hooks"]["Stop"][2]])
+        );
+        // A duplicate reappearing before an already approved slot should
+        // only require cleanup. Do not rewrite the user's TOML.
+        let approved = fs::read(&cfg).unwrap();
+        fs::write(&path, doc.to_string()).unwrap();
+        let cleanup = snapshot(&base, &exe).unwrap();
+        assert!(cleanup.plan.pending.is_empty() && cleanup.cleaned.is_some());
+        commit(&base, &exe, cleanup).unwrap();
+        assert_eq!(fs::read(&cfg).unwrap(), approved);
+        assert_eq!(fs::read_to_string(&path).unwrap(), result.hooks);
+        fs::remove_dir_all(base).unwrap();
+    }
+    #[test]
+    fn globally_disabled_codex_keeps_config_and_receives_no_approvals() {
+        let base = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir_all(base.join(".codex")).unwrap();
+        let exe = base.join("SysoraEvent.exe");
+        fs::write(&exe, []).unwrap();
+        let codex = base.join(".codex");
+        let mut saved = Default::default();
+        let mut status = TakeoverStatus::default();
+        let change = prepare_one(0, &codex, &exe, true, &mut saved, &mut status)
+            .unwrap()
+            .unwrap();
+        apply(vec![change], &mut saved, &mut status);
+        let config = codex.join("config.toml");
+        let disabled = "[features]\nhooks = false\n[hooks.state.other]\ntrusted_hash = 'other'\n";
+        fs::write(&config, disabled).unwrap();
+        let mut registration = CodexRegistration::default();
+        registration.sync(&base, &base.join("Sysora.exe"), &mut status);
+        assert!(status.warnings.is_empty());
+        assert_eq!(fs::read_to_string(config).unwrap(), disabled);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
     fn review_only_exact_enabled_groups_and_recheck_before_writing() {
         let base = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         fs::create_dir(&base).unwrap();
         let exe = base.join("SysoraEvent.exe");
+        fs::write(&exe, []).unwrap();
         let path = base.join("hooks.json");
         let cfg = base.join("config.toml");
         fs::write(
@@ -232,14 +336,14 @@ mod tests {
         fs::write(&cfg, &text).unwrap();
         let review = snapshot(&base, &exe).unwrap();
         assert_eq!(review.plan.pending.len(), EVENTS[0].len() - 1);
-        assert_eq!(review.plan.summary.disabled, 1);
+        assert!(review.plan.disabled);
         assert_eq!(fs::read_to_string(&cfg).unwrap(), text);
         fs::write(&cfg, format!("{text}\n# changed")).unwrap();
         assert!(commit(&base, &exe, review).is_err());
         assert!(fs::read_to_string(&cfg).unwrap().ends_with("# changed"));
         commit(&base, &exe, snapshot(&base, &exe).unwrap()).unwrap();
         let current = snapshot(&base, &exe).unwrap();
-        assert_eq!(current.plan.summary.trusted, 13);
+        assert!(current.plan.disabled);
         assert!(current.plan.pending.is_empty());
         assert!(current
             .config

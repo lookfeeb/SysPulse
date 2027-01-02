@@ -199,7 +199,7 @@ function CardLines({ lines }: { lines: string[] }) {
     <div style={{ marginTop: 8 }}>
       {lines.map((line, index) => (
         <Typography.Text
-          key={`${line}-${index}`}
+          key={index}
           type="secondary"
           style={{
             display: "block",

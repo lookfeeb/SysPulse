@@ -107,12 +107,6 @@ async resizeOverlay(args: ResizeArgs) : Promise<null> {
 async islandDisplays() : Promise<IslandDisplay[]> {
     return await TAURI_INVOKE("island_displays");
 },
-async islandHookPlan() : Promise<([string, string, string[]])[]> {
-    return await TAURI_INVOKE("island_hook_plan");
-},
-async islandTrustCodex() : Promise<boolean> {
-    return await TAURI_INVOKE("island_trust_codex");
-},
 async islandTakeoverStatus() : Promise<TakeoverStatus> {
     return await TAURI_INVOKE("island_takeover_status");
 },
@@ -277,7 +271,6 @@ export type CleanupCategory = { id: string; name: string; description: string; s
 export type CleanupRisk = "safe" | "caution" | "advanced"
 export type ClipboardEntry = { id: number; kind: string; preview: string; width: number; height: number; at: number }
 export type ClipboardPage = { paused: boolean; items: ClipboardEntry[] }
-export type CodexReview = { trusted: number; disabled: number; total: number }
 export type CpuHw = { name: string; packageTempC: number | null; perCoreTempsC?: (number | null)[]; perCoreUsage?: (number | null)[]; totalUsage: number | null; frequencyMhz: number | null; powerW: number | null }
 export type CpuSnapshot = { usagePercent: number; perCore: number[] | null; model: string; physicalCores: number }
 export type DailyTraffic = { date: string; iface: string | null; bytesRecv: number; bytesSent: number }
@@ -314,7 +307,7 @@ export type IslandScene = { name: string; items: OverlayItem[]; islandFont: stri
 export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
 export type LargeFile = { path: string; sizeBytes: number }
 export type LargeFileScanArgs = { root: string; minSizeMb: number; limit: number }
-export type LargeFileScanResult = { cancelled: boolean; files: LargeFile[]; totalScanned: number }
+export type LargeFileScanResult = { cancelled: boolean; files: LargeFile[]; totalScanned: number; skipped: number }
 export type MemoryHw = { totalBytes: number; usedBytes: number; usedPercent: number; swapTotalBytes: number; swapUsedBytes: number; modules?: MemoryModule[]; frequencyMhz: number | null; channels: number | null }
 export type MemoryModule = { slot: string; capacityBytes: number; speedMtps: number | null; manufacturer: string; partNumber: string }
 export type MemorySnapshot = { totalBytes: number; usedBytes: number; usedPercent: number; swapTotalBytes: number; swapUsedBytes: number }
@@ -332,11 +325,11 @@ hardwareAlerts: boolean; cpuAlertC: number; memoryAlertPct: number;
 /**
  * Explicit opt-in for local clipboard history.
  */
-clipboardHistory: boolean; bandwidthMonitor: boolean; islandFont: string; islandFontSize: number; islandIconSize: number; islandOpacity: number; islandRadius: number; islandPalette: string; foldTray: boolean; manageBanners: boolean; codingHooks: boolean; trayPins: string[];
+clipboardHistory: boolean; bandwidthMonitor: boolean; islandFont: string; islandFontSize: number; islandIconSize: number; islandOpacity: number; islandRadius: number; islandPalette: string; foldTray: boolean; manageBanners: boolean; trayPins: string[];
 /**
  * Leave these pinned apps in their original Windows tray positions.
  */
-keepTrayIcons: string[]; windowsNotifications: boolean; codingNotifications: boolean; noticeDurationMs: number; privatePreviews: boolean; mutedSources: string[]; anchor: IslandAnchor | null; items: OverlayItem[] }
+keepTrayIcons: string[]; windowsNotifications: boolean; noticeDurationMs: number; privatePreviews: boolean; mutedSources: string[]; anchor: IslandAnchor | null; items: OverlayItem[] }
 export type OverlayItem = "net-down" | "net-up" | "cpu" | "cpu-freq" | "mem" | "disk-read" | "disk-write" | "gpu" | "cpu-temp" | "gpu-temp" | "gpu-usage" | "disk-temp" | "fan-rpm" | "mb-temp"
 export type OverlayTooltipRegion = { key: string; left: number; top: number; right: number; bottom: number }
 export type OverlayTooltipRegionsArgs = { regions: OverlayTooltipRegion[] }
@@ -356,7 +349,7 @@ export type SetFanCurveArgs = { fanId: string; curve: FanCurvePoint[] }
 export type SetFanManualArgs = { fanId: string; pwm: number }
 export type Snapshot = { timestampMs: number; cpu: CpuSnapshot; memory: MemorySnapshot; network: NetworkSnapshot }
 export type TAURI_CHANNEL<TSend> = null
-export type TakeoverStatus = { folded: string[]; hidden: string[]; banners: number; hooks: string[]; codexReview?: CodexReview | null; warnings: string[] }
+export type TakeoverStatus = { folded: string[]; hidden: string[]; banners: number; hooks: string[]; warnings: string[] }
 export type TrayState = { id: string; snapshot: string; foreground: boolean; unread: number | null; syncing: boolean }
 export type UpdateDownloadEvent = { event: "Started"; data: { contentLength: number | null } } | { event: "Progress"; data: { downloaded: number; contentLength: number | null } } | { event: "Verifying" } | { event: "Installing" }
 export type UsbInterfaceDetails = { logicalPortCount: number; userConnectable: boolean | null; maximumSpeedSource: string | null; deviceCapability: string | null; deviceCapabilitySource: string | null; topologyNote: string | null }

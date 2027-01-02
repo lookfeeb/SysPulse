@@ -9,6 +9,7 @@ interface McpState {
   initialized: boolean;
   loading: boolean;
   loadError: string | null;
+  unavailable: McpClient[];
   overview: AiMcpOverview | null;
   serversByClient: Servers;
   oauthByServer: OAuthStatuses;
@@ -58,11 +59,11 @@ if (import.meta.hot) import.meta.hot.dispose(() => clearInterval(scanTimer));
 
 // Session-lifetime cache. Reading the store or mounting the MCP page never triggers I/O.
 export const useMcpStore = create<McpState>((set, get) => ({
-  initialized: false, loading: false, loadError: null, overview: null,
+  initialized: false, loading: false, loadError: null, overview: null, unavailable: [],
   serversByClient: EMPTY_SERVERS, oauthByServer: {}, activeClient: "codex", serverQuery: "", serverFilter: "all",
   busy: {}, exclusiveAction: null, scanning: false,
   initialize: () => {
-    if (get().initialized) return refreshTask?.promise ?? Promise.resolve(get().overview !== null);
+    if (get().initialized) return refreshTask?.promise ?? Promise.resolve(get().overview !== null && !get().unavailable.length);
     clearInterval(scanTimer);
     pendingScan = false;
     set({ initialized: true });
@@ -87,22 +88,34 @@ export const useMcpStore = create<McpState>((set, get) => ({
     const promise = Promise.resolve().then(async () => {
       try {
         const results = await Promise.allSettled(CLIENTS.map(({ key }) => commands.aiGetMcpServers({ client: key })));
-        const next = { ...EMPTY_SERVERS };
+        const next = { ...get().serversByClient };
+        const unavailable: McpClient[] = [];
+        const errors: string[] = [];
         for (let index = 0; index < results.length; index++) {
           const result = results[index];
-          if (result.status === "rejected") throw result.reason;
+          if (result.status === "rejected") {
+            unavailable.push(CLIENTS[index].key);
+            errors.push(CLIENTS[index].label + " 读取失败，" + errorMessage(result.reason));
+            continue;
+          }
           next[CLIENTS[index].key] = sortMcpServers(result.value);
+        }
+        // A complete snapshot remains usable during a transient background failure.
+        if (errors.length && get().overview && !get().unavailable.length) {
+          if (!silent) set({ loadError: errors.join("。") });
+          return false;
         }
         const oauth = await readOAuth(Object.values(next).flat());
         if (startedRevision !== revision) {
           pendingScan = true;
           return false;
         }
-        set({ serversByClient: next, overview: summarize(next), oauthByServer: oauth, loadError: null });
-        return true;
+        set({ serversByClient: next, overview: summarize(next), oauthByServer: oauth,
+          unavailable, loadError: errors.length ? errors.join("。") : null });
+        return !errors.length;
       } catch (error) {
         // Automatic scans preserve the visible snapshot and stay silent on failure.
-        if (!silent) set({ loadError: errorMessage(error) });
+        if (!silent || !get().overview) set({ loadError: errorMessage(error) });
         return false;
       } finally {
         if (!silent) set({ loading: false });

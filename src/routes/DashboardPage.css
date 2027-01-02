@@ -7,6 +7,14 @@
 .dashboard-card {
   min-width: 0;
   height: 100%;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Keep the decimal and suffix at the same position from 0.0 to 100.0. */
+.dashboard-card .ant-statistic-content-value {
+  display: inline-block;
+  min-width: 4.55ch;
+  text-align: right;
 }
 
 .dashboard-card > .ant-card-body {
@@ -48,7 +56,9 @@
 }
 
 .dashboard-speed-number {
+  flex: 1;
   min-width: 0;
+  text-align: right;
   font-size: clamp(18px, 1.8vw, 22px);
   line-height: 1.3;
   font-variant-numeric: tabular-nums;
@@ -79,6 +89,7 @@
 }
 
 .dashboard-history-panel {
+  container-type: inline-size;
   min-width: 0;
   padding: 14px;
   border: 1px solid #e7edf4;
@@ -120,8 +131,9 @@
 }
 
 .dashboard-history-legend {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   gap: 6px;
   min-height: 29px;
   margin-bottom: 8px;
@@ -130,8 +142,9 @@
 .dashboard-history-legend-item {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 8px;
+  white-space: nowrap;
+  gap: 5px;
+  padding: 4px 6px;
   border: 1px solid #e8edf3;
   border-radius: 7px;
   background: #fff;
@@ -147,7 +160,12 @@
   box-shadow: 0 2px 8px rgba(30, 64, 100, 0.08);
 }
 
+.dashboard-history-legend-item:disabled {
+  cursor: default;
+}
+
 .dashboard-history-legend-item b {
+  margin-inline-start: auto;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
@@ -178,8 +196,9 @@
 }
 
 .dashboard-history-empty {
+  position: absolute;
+  inset: 0;
   display: grid;
-  min-height: 205px;
   place-items: center;
   color: #94a3b8;
   font-size: 12px;
@@ -231,6 +250,24 @@
 .dashboard-history-tooltip b {
   font-size: 11px;
   font-variant-numeric: tabular-nums;
+}
+
+@container (max-width: 348px) {
+  .dashboard-history-legend-item {
+    gap: 3px;
+    padding-inline: 4px;
+  }
+}
+
+@container (max-width: 302px) {
+  .dashboard-history-legend-item {
+    flex-direction: column;
+    padding-block: 6px;
+  }
+
+  .dashboard-history-legend-item b {
+    margin-inline-start: 0;
+  }
 }
 
 @media (max-width: 980px) {

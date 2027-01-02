@@ -8,10 +8,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod migration;
 mod pipe;
 mod review;
 pub(super) use pipe::receive;
-pub(super) use review::{codex_review, confirm};
+pub(super) use review::CodexRegistration;
 pub fn handle_signal() -> bool {
     let mut args = std::env::args_os().skip(1);
     let flag = args.next();
@@ -123,17 +124,6 @@ pub(super) const EVENTS: [&[&str]; 5] = [
     ],
 ];
 
-pub(super) fn selected(cfg: &crate::config::OverlayConfig, index: usize) -> bool {
-    let key = [
-        "hookCodex",
-        "hookClaude",
-        "hookGemini",
-        "hookAgy",
-        "hookCopilot",
-    ][index];
-    cfg.island_options.get(key).map_or(index != 4, |v| v == "1")
-}
-
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub(super) struct Installed {
     #[serde(default)]
@@ -161,6 +151,7 @@ impl Installed {
 
 pub(super) struct Edit {
     name: &'static str,
+    migrated: Option<String>,
     path: PathBuf,
     before: Option<String>,
     after: Option<String>,
@@ -293,6 +284,38 @@ fn codex_group(command: &str) -> Value {
     json!({"hooks":[{"type":"command","command":command,"timeout":2}]})
 }
 
+fn event_handler(index: usize, path: &str) -> Result<Value, ()> {
+    let exe = path.replace('\\', "/");
+    if exe.contains(['"', '%', '$', '!', '\n', '\r', '\x60']) {
+        return Err(());
+    }
+    let command = if index == 0 {
+        codex_command(path)?
+    } else {
+        format!("\"{exe}\" {EVENT_FLAG} {index}")
+    };
+    let timeout = if index == 2 { 2000 } else { 2 };
+    let handler = if index == 4 {
+        json!({"type":"command","exec":path,"args":[EVENT_FLAG,"4"],"timeoutSec":2})
+    } else if index == 1 {
+        // Claude's direct exec form works with both PowerShell and Git Bash.
+        json!({"type":"command","command":path,"args":[EVENT_FLAG,index.to_string()],"timeout":timeout})
+    } else {
+        json!({"type":"command","command":command,"timeout":timeout})
+    };
+    Ok(handler)
+}
+fn event_group(index: usize, name: &str, handler: &Value) -> Value {
+    // AGY groups only tool events by matcher. The other four take handlers directly.
+    match index {
+        3 if matches!(name, "PreToolUse" | "PostToolUse") => {
+            json!({"matcher":".*","hooks":[&handler]})
+        }
+        3 | 4 => handler.clone(),
+        _ => json!({"hooks":[&handler]}),
+    }
+}
+
 fn event_config(
     index: usize,
     source: &str,
@@ -303,26 +326,13 @@ fn event_config(
     if !remove && (doc["disableAllHooks"] == true || doc["tools"]["enableHooks"] == false) {
         return Err(());
     }
-    let exe = record.exe.replace('\\', "/");
-    if exe.contains(['"', '%', '$', '!', '\n', '\r', '\x60']) {
-        return Err(());
-    }
-    let previous =
-        (index == 0 && record.applied).then(|| codex_group(&format!(r#""{exe}" {EVENT_FLAG} 0"#)));
-    let command = if index == 0 {
-        codex_command(&record.exe)?
-    } else {
-        format!("\"{exe}\" {EVENT_FLAG} {index}")
-    };
-    let timeout = if index == 2 { 2000 } else { 2 };
-    let handler = if index == 4 {
-        json!({"type":"command","exec":record.exe,"args":[EVENT_FLAG,"4"],"timeoutSec":2})
-    } else if index == 1 {
-        // Claude's direct exec form works with both PowerShell and Git Bash.
-        json!({"type":"command","command":record.exe,"args":[EVENT_FLAG,index.to_string()],"timeout":timeout})
-    } else {
-        json!({"type":"command","command":command,"timeout":timeout})
-    };
+    let handler = event_handler(index, &record.exe)?;
+    let previous = (index == 0 && record.applied).then(|| {
+        codex_group(&format!(
+            r#""{}" {EVENT_FLAG} 0"#,
+            record.exe.replace('\\', "/")
+        ))
+    });
     if !remove && index == 3 && doc["sysora-island"]["enabled"] == false {
         return Err(());
     }
@@ -341,14 +351,7 @@ fn event_config(
         .ok_or(())?;
     let mut changed = false;
     for &name in EVENTS[index] {
-        // AGY groups only tool events by matcher. The other four take handlers directly.
-        let group = match index {
-            3 if matches!(name, "PreToolUse" | "PostToolUse") => {
-                json!({"matcher":".*","hooks":[&handler]})
-            }
-            3 | 4 => handler.clone(),
-            _ => json!({"hooks":[&handler]}),
-        };
+        let group = event_group(index, name, &handler);
         if remove && (!hooks.contains_key(name) || record.preserved.iter().any(|n| n == name)) {
             continue;
         }
@@ -485,13 +488,42 @@ fn prepare_one(
     if base != record.home {
         return Err(());
     }
-    let remove = !enable || !modern || Path::new(&record.exe) != exe;
-    let change = transform(index, source, &record, remove)?;
+    let remove = !enable || !modern;
+    let mut migrated = None;
+    let mut revised = None;
+    if !remove {
+        if Path::new(&record.exe) != exe {
+            // A development launch must not replace a working installation.
+            if migration::debug(exe)
+                && Path::new(&record.exe).is_file()
+                && !migration::debug(Path::new(&record.exe))
+            {
+                status.warnings.push(format!("{name} 沿用已安装版本的回调"));
+            } else {
+                let target = exe.to_str().ok_or(())?;
+                revised = migration::relocate(index, source, &record, target)?;
+                record.exe = target.into();
+                migrated = Some(record.exe.clone());
+            }
+        }
+        if index != 0 {
+            if let Some(clean) =
+                migration::cleanup(index, revised.as_deref().unwrap_or(source), &record.exe)
+            {
+                revised = Some(clean);
+            }
+        }
+    }
+    let change =
+        transform(index, revised.as_deref().unwrap_or(source), &record, remove)?.or(revised);
     if change.is_none() {
         if remove {
             saved.remove(name);
         } else {
             if let Some(old) = saved.get_mut(name) {
+                if let Some(target) = migrated {
+                    old.exe = target;
+                }
                 old.applied = true;
             }
             status.hooks.push(name.into());
@@ -517,10 +549,13 @@ fn prepare_one(
                 .map(|&event| event.to_owned())
                 .collect();
         }
-        saved.insert(name.into(), record);
+        if migrated.is_none() {
+            saved.insert(name.into(), record);
+        }
     }
     Ok(Some(Edit {
         name,
+        migrated,
         path,
         before,
         after,
@@ -531,47 +566,6 @@ fn prepare_one(
 fn callback_path(exe: &Path) -> PathBuf {
     // Never alternate between the GUI and the helper during rebuilds.
     exe.with_file_name("SysoraEvent.exe")
-}
-
-// Dry run the same checks as install. Never return existing hooks or file contents.
-pub(super) fn preview() -> Vec<(String, String, Vec<String>)> {
-    let Some(home) = dirs::home_dir() else {
-        return vec![];
-    };
-    let Ok(exe) = std::env::current_exe() else {
-        return vec![];
-    };
-    let exe = callback_path(&exe);
-    super::coding::client_dirs(&home)
-        .into_iter()
-        .enumerate()
-        .map(|(i, base)| {
-            let mut status = TakeoverStatus::default();
-            let label = if !exe.is_file() {
-                "缺少 SysoraEvent.exe".into()
-            } else {
-                match prepare_one(i, &base, &exe, true, &mut BTreeMap::new(), &mut status) {
-                    Ok(Some(edit)) => format!(
-                        "{} {}",
-                        if edit.before.is_some() {
-                            "追加到"
-                        } else {
-                            "新建"
-                        },
-                        edit.path.display()
-                    ),
-                    Ok(None) if !status.hooks.is_empty() => "已存在".into(),
-                    Ok(None) => "未检测到客户端配置，跳过".into(),
-                    Err(_) => "配置不可用或已禁用，跳过".into(),
-                }
-            };
-            (
-                SOURCES[i].0.to_owned(),
-                label,
-                EVENTS[i].iter().map(|n| n.to_string()).collect(),
-            )
-        })
-        .collect()
 }
 
 pub(super) fn prepare(
@@ -586,7 +580,7 @@ pub(super) fn prepare(
     }
     let helper = callback_path(exe);
     let exe = helper.as_path();
-    let missing = !exe.is_file();
+    let missing = !std::fs::symlink_metadata(exe).is_ok_and(|m| m.is_file());
     if enabled.contains(&true) && missing {
         status
             .warnings
@@ -631,6 +625,9 @@ pub(super) fn apply(
                 saved.remove(edit.name);
             } else {
                 if let Some(old) = saved.get_mut(edit.name) {
+                    if let Some(target) = edit.migrated {
+                        old.exe = target;
+                    }
                     old.applied = true;
                 }
                 status.hooks.push(edit.name.into());

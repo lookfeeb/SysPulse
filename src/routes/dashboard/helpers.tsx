@@ -8,7 +8,7 @@ export function joinLines(lines: string[]): ReactNode {
   return (
     <div>
       {lines.map((line, index) => (
-        <div key={`${line}-${index}`}>{line}</div>
+        <div key={index}>{line}</div>
       ))}
     </div>
   );

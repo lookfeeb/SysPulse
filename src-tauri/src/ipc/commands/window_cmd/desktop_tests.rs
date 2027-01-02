@@ -420,7 +420,6 @@ fn island_webview_keeps_the_same_viewport_and_readings() {
         }
         eprintln!("{name} stable viewport and readings: {reference:?}");
     }
-    cfg.coding_notifications = true;
     overlay.emit("overlay:config-changed", &cfg).unwrap();
     for source in ["Codex", "Claude Code", "Gemini CLI", "Antigravity"] {
         let notice = crate::ipc::commands::island_cmd::coding_fixture(source);

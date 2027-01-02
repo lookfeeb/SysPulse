@@ -15,6 +15,9 @@ struct Task {
     id: String,
     source: &'static str,
     state: &'static str,
+    restored: bool,
+    #[serde(skip)]
+    checkpoint: i64,
     updated: i64,
     elapsed: Option<i64>,
     quota: [u8; 0],
@@ -31,6 +34,8 @@ struct Task {
     idle: bool,
     #[serde(skip)]
     retries: u16,
+    #[serde(skip)]
+    requests: VecDeque<u64>,
 }
 #[derive(Default, Debug, Clone, Serialize)]
 pub(super) struct Monitor {
@@ -47,6 +52,7 @@ static STATUS: Mutex<Option<Monitor>> = Mutex::new(None);
 pub(super) struct Tracker {
     items: HashMap<(Tool, String), Task>,
     stats: Monitor,
+    cache: Option<recovery::Cache>,
 }
 fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
@@ -63,18 +69,22 @@ impl Monitor {
     }
 }
 impl Task {
-    fn new(e: &Event) -> Self {
-        let route = if e.tool == Tool::Codex {
+    fn route(e: &Event) -> Option<(String, String)> {
+        if e.tool == Tool::Codex {
             uuid::Uuid::parse_str(&e.session)
                 .ok()
                 .map(|id| ("codex".into(), id.to_string()))
         } else {
             None
-        };
+        }
+    }
+    fn new(e: &Event) -> Self {
         Self {
             id: uuid::Uuid::new_v4().simple().to_string(),
             source: e.tool.name(),
             state: "unknown",
+            restored: false,
+            checkpoint: 0,
             updated: 0,
             elapsed: None,
             quota: [],
@@ -86,14 +96,16 @@ impl Task {
             idle: false,
             last: None,
             retries: 0,
-            route,
+            requests: VecDeque::new(),
+            route: Self::route(e),
         }
     }
     fn active(&self) -> bool {
         matches!(self.state, "running" | "waiting")
     }
     fn idle_due(&self, time: i64) -> bool {
-        !self.idle
+        !self.restored
+            && !self.idle
             && self.state == "running"
             && (180_000..900_000).contains(&(time - self.updated))
             && !matches!(
@@ -124,16 +136,40 @@ impl Task {
         if kind == End && !self.active() {
             return false;
         }
-        if !changed && kind == Begin && self.last == Some(Begin) && e.at - self.updated < 1000 {
+        if !self.restored
+            && !changed
+            && kind == Begin
+            && self.last == Some(Begin)
+            && e.at - self.updated < 1000
+        {
             return false;
         }
-        if !changed && kind == Response && self.last == Some(kind) {
+        if matches!(kind, Response | RequestError | RequestCancelled) {
+            // An attempt ID, when provided, survives intervening tool events.
+            // Different requests may legitimately have identical token counts.
+            if let Some(id) = e.call {
+                if self.requests.contains(&id) {
+                    return false;
+                }
+                if self.requests.len() == 64 {
+                    self.requests.pop_front();
+                }
+                self.requests.push_back(id);
+            } else if !changed && kind == Response && self.last == Some(kind) {
+                return false;
+            }
+        }
+        if kind == RequestError
+            && e.call.is_none()
+            && self.last == Some(kind)
+            && self.issue == e.issue
+        {
             return false;
         }
-        if kind == RequestError && self.last == Some(kind) && self.issue == e.issue {
-            return false;
-        }
-        let new = first || changed || kind == Begin || !self.active();
+        let new = first
+            || changed
+            || (kind == Begin && (e.turn.is_empty() || self.turn.is_empty()))
+            || !self.active();
         if new {
             if changed {
                 self.previous.push_back(self.turn.clone());
@@ -152,6 +188,11 @@ impl Task {
             if self.state == "running" {
                 self.elapsed = self.elapsed.map(|n| n.saturating_add(e.at - self.updated));
             }
+        }
+        if self.restored {
+            self.route = Self::route(e);
+            self.restored = false;
+            self.info.detail = None;
         }
         self.info.observe(e, new);
         self.updated = e.at;
@@ -202,6 +243,46 @@ impl Task {
     }
 }
 impl Tracker {
+    pub(super) fn configure(&mut self, cfg: &crate::config::OverlayConfig) {
+        let mask = recovery::mask(cfg);
+        if let Some(cache) = &mut self.cache {
+            if let Err(error) = cache.configure(mask) {
+                tracing::warn!(?error, "cannot change activity cache selection");
+                self.cache = None;
+            }
+        } else {
+            self.cache = recovery::Cache::open(mask)
+                .map_err(|error| tracing::warn!(?error, "activity cache unavailable"))
+                .ok();
+        }
+    }
+    pub(super) fn restore(&mut self) {
+        let Some(cache) = &self.cache else {
+            return;
+        };
+        let Ok(events) = cache.checkpoints(now()) else {
+            return;
+        };
+        for event in events {
+            let key = (event.tool, event.session.clone());
+            if self.items.get(&key).is_some_and(|t| t.updated >= event.at) {
+                continue;
+            }
+            if event.action == Action::End {
+                if self.items.get(&key).is_some_and(Task::active) {
+                    self.items.remove(&key);
+                }
+                continue;
+            }
+            let mut task = Task::new(&event);
+            task.apply(&event, &mut self.stats);
+            task.restored = true;
+            task.info.detail = Some("等待更新");
+            task.elapsed = None;
+            task.checkpoint = event.at;
+            self.items.insert(key, task);
+        }
+    }
     pub(super) fn ingest(&mut self, e: Event) -> Option<Notice> {
         let time = now();
         if e.session.is_empty() || e.session.len() > 160 || e.at.abs_diff(time) > 60_000 {
@@ -214,32 +295,40 @@ impl Tracker {
         if e.child || e.action == Action::Session {
             return None;
         }
-        let key = (e.tool, e.session.clone());
-        if e.action == Action::End && !self.items.contains_key(&key) {
-            return None;
+        let key = (e.tool, recovery::key(&e.session));
+        if !self.items.contains_key(&key) {
+            // A trailing interrupt or subagent notification isn't a new conversation.
+            if e.action == Action::End
+                || (e.tool == Tool::Codex
+                    && matches!(e.action, Action::Cancel | Action::Agent | Action::AgentEnd))
+            {
+                return None;
+            }
+            if !codex_index::accept(&e) {
+                return None;
+            }
         }
         let task = self.items.entry(key).or_insert_with(|| Task::new(&e));
-        if task.apply(&e, &mut self.stats) {
+        let previous = task.state;
+        let done = task.apply(&e, &mut self.stats);
+        if task.updated == e.at
+            && task.last == Some(e.action)
+            && (task.state != previous || e.at - task.checkpoint >= 15_000)
+        {
+            if let Some(cache) = &mut self.cache {
+                if let Err(error) = cache.save(&e) {
+                    tracing::warn!(?error, "cannot save activity checkpoint");
+                } else {
+                    task.checkpoint = e.at;
+                }
+            }
+        }
+        if done {
             let mut notice = Notice::coding(task.source);
             notice.session = Some(task.id.clone());
             Some(notice)
         } else {
             None
-        }
-    }
-    pub(super) fn retain_enabled(&mut self, app: &AppHandle, cfg: &crate::config::OverlayConfig) {
-        let before = self.items.len();
-        self.items
-            .retain(|(tool, _), _| super::super::hooks::selected(cfg, *tool as usize));
-        let mut changed = self.items.len() != before;
-        for (i, at) in self.stats.last.iter_mut().enumerate() {
-            if *at != 0 && !super::super::hooks::selected(cfg, i) {
-                *at = 0;
-                changed = true;
-            }
-        }
-        if changed {
-            self.publish(app);
         }
     }
     pub(super) fn maintain(&mut self, app: &AppHandle, alert: bool) {
@@ -315,8 +404,8 @@ pub(in crate::ipc::commands::island_cmd) fn open(
     only_tool: bool,
 ) -> Result<String, AppError> {
     let cfg = app.state::<AppState>().config.snapshot().overlay;
-    if !cfg.desktop || !cfg.coding_notifications {
-        return Err(AppError::Invalid("编程提醒未开启".into()));
+    if !cfg.desktop {
+        return Err(AppError::Invalid("灵动岛未开启".into()));
     }
     let route = TASKS
         .lock()

@@ -81,8 +81,6 @@ register_commands![
     window_cmd::hide_config_window,
     window_cmd::resize_overlay,
     window_cmd::island_displays,
-    island_cmd::island_hook_plan,
-    island_cmd::island_trust_codex,
     island_cmd::island_takeover_status,
     island_cmd::island_usb_action,
     island_cmd::island_system_activity,

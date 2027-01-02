@@ -12,15 +12,16 @@ import "./activity.css";
 
 export function stripTask(tasks: CodingTask[], now: number, index: number, cfg?:OverlayConfig, selectedId?: string) {
   const active = visibleTasks(tasks, now, cfg);
-  const waiting = active.filter(t => t.state === "waiting");
-  const group = waiting.length ? waiting : active;
+  const live = active.filter(t => !t.restored);
+  const waiting = live.filter(t => t.state === "waiting");
+  const group = waiting.length ? waiting : live.length ? live : active;
   if (!group.length) return;
   // Updates can reorder the list several times a second. Rotate relative to
   // the displayed task, with waiting tasks always taking priority.
   const current = selectedId ? group.findIndex(t => t.id === selectedId) : 0;
   const task = group[current < 0 ? 0 : (current + index) % group.length];
   const { seconds } = timing(task, now);
-  const time = task.state === "waiting" ? "待确认" : seconds == null ? "运行中" : clock(seconds);
+  const time = task.restored ? "等待更新" : task.state === "waiting" ? "待确认" : seconds == null ? "运行中" : clock(seconds);
   return { ...task, time, count: group.length };
 }
 
@@ -83,7 +84,9 @@ export function installActivity(root:HTMLElement, strip:HTMLElement, panel:HTMLE
       const vertical = document.body.matches(".vertical");
       let detail = enabled(cfg,"phase") && running.state==="running" ? running.detail || "运行中" : "";
       let clockText = running.time;
-      if (issue) {
+      if (running.restored) {
+        detail = "";
+      } else if (issue) {
         detail = issue.reason || issue.retry;
         clockText = issue.reason ? issue.retry : "";
         if (vertical && running.issue?.status) {
@@ -105,7 +108,7 @@ export function installActivity(root:HTMLElement, strip:HTMLElement, panel:HTMLE
         if (detail) name.append(el("span","phase-separator"," · "),phaseText);
       }
       if (phaseText.textContent !== detail) phaseText.textContent = detail;
-      const regular = !issue && running.state === "running";
+      const regular = !running.restored && !issue && running.state === "running";
       code.toggleAttribute("data-running", regular);
       const phase = issue?.phase ?? taskPhase(detail);
       if (code.dataset.phase !== phase) code.dataset.phase = phase;
@@ -123,7 +126,7 @@ export function installActivity(root:HTMLElement, strip:HTMLElement, panel:HTMLE
       name.textContent=time.textContent="";
       if(!cfg?.desktop){ badge.replaceChildren();delete badge.dataset.source; }
     }
-    view.toggleAttribute("data-waiting",running?.state==="waiting");
+    view.toggleAttribute("data-waiting",!running?.restored && running?.state==="waiting");
     music.hidden=state!=="dual" && state!=="music";
     code.hidden=!running;
     system.hidden=state!=="system";

@@ -116,7 +116,7 @@ CPU 温度应为 62°C，缺失占用显示未知；等待 6 秒后读数标记�
 
 在同一页面执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkIslandPanel()`，检查三边右击应用后面板保持展开、点击外部收起、菜单失败重试、展开时监控读数边界、通知方向、卡片间隙、同来源叠放、分组清除、通知中心与分组返回应用面板时保留滚动位置、通知中心长消息、未读提示、托盘拖入高亮、隐藏离线图标、拖回运行中的图标、无效落点、通知队列、去重、最近 100 条淘汰顺序、隐藏滚动条和阅读位置、超时和切换清空。测试使用模拟应用、原生事件和通知。Windows 下另可运行只读探针 `cargo test --manifest-path src-tauri/Cargo.toml --lib tray_snapshot_probe -- --ignored --nocapture` 检查托盘区域与图标命中。
 
-在 /tests/ui/index.html?overlay-order 的「通用 → 桌面灵动岛」检查拖动说明和固定数量，确认不再显示选择器和自动折叠开关。开启 Windows 通知、横幅接管、编程提醒和原生回调，确认显示 2 项横幅与 Claude Code。点击「关闭接管并恢复」后，固定列表和两项提醒应保留，三项接管均关闭。关闭再打开提醒时，子开关仍应关闭。此页面只写模拟配置。
+在 /tests/ui/index.html?overlay-order 的「通用 → 桌面灵动岛」检查固定数量。确认「应用与活动」不再显示编程回调和信任开关。开启 Windows 通知和横幅接管，确认显示 2 项横幅。点击「恢复托盘和通知」后应保留固定列表，关闭托盘与横幅接管。此页面只写模拟配置。
 
 在 `/tests/ui/overlay.html` 执行 `await (await import("/tests/ui/overlay-layout-check.ts")).checkIslandStability()`，检查三条边各三个吸附位置。通知和应用开关时，固定视口中的监控条及读数位移应为 0，空托盘应跳过图标扫描。
 
@@ -174,6 +174,8 @@ python -X utf8 tests/ui/phase3.py
 ~~~
 
 脚本只操作隔离页。覆盖通知分组与去重、稍后提醒重载和改期、旧配置兼容与预览隐私、USB 多分区和占用、复制进度降级、唱片暂停与减少动效、编程统计、副屏、三边旧配置迁移与双主题、100% / 125% / 150% 缩放、通知抢占和恢复，以及三档宽度下四个设置分区。常规截图和圆角回归截图分别保存在缓存目录下的 `screenshots/island-ui/latest` 和 `screenshots/island-corners/latest`。加 `--quick` 可跳过副屏、布局矩阵和设置页。界面为项目实际代码，输入为测试夹具。Windows 侧验证范围见 [第三阶段验收](../../docs/island-phase3.md)。
+
+运行 `python -X utf8 tests/ui/island-notice-icons.py` 可检查通知横幅、未读分组、通知中心和固定应用的图标。默认生成带透明留白的白色图标，也可在命令末尾传入同类 Windows 应用标志的 PNG 路径。通知内容由隔离页模拟。
 
 ## 品牌验收
 

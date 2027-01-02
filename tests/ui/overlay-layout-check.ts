@@ -199,7 +199,7 @@ export async function checkEfficiency() {
   try {
     for (const edge of ["top","left","right"]) {
       await fixture.island(true,edge,5000,[],fixture.items);
-      await fixture.preferences({hardwareAlerts:true,windowsNotifications:false,codingNotifications:false});
+      await fixture.preferences({hardwareAlerts:true,windowsNotifications:false});
       for (let i=0;i<3;i++) await fixture.reading(95,40,6000);
       if (document.querySelector(".alert-value")) throw new Error("Expired temperature counted");
       await fixture.reading(93,92);
@@ -360,6 +360,11 @@ export async function checkCodingTasks() {
       if (document.querySelector(".coding-task")) throw new Error("Stale coding tasks");
       await fixture.tasks();
       await wait(1100);
+      if (document.querySelectorAll(".coding-task").length !== 2 ||
+          document.querySelector(".coding-tabs button")?.textContent !== "当前 2") {
+        throw new Error("History counted as active " + edge);
+      }
+      click(".coding-tabs button:last-child");
       const cards = document.querySelectorAll<HTMLElement>(".coding-task");
       if (cards.length !== 4 || !cards[0].textContent?.includes("已用 24%") ||
         !cards[1].textContent?.includes("等待确认") || cards[0].scrollWidth > cards[0].clientWidth) {
@@ -426,10 +431,7 @@ export async function checkCodingTasks() {
       if (fixture.codingLinks.at(-1) !== "task-110003") throw new Error("Incorrect notification target");
       await fixture.input("toggle");
       click(".tool-coding");
-      await fixture.preferences({codingNotifications:false});
-      if (document.querySelector(".tools-card")) throw new Error("Coding panel still visible");
-      await fixture.input("toggle");
-      if (document.querySelector(".tool-coding")) throw new Error("Coding control still visible");
+      if (!document.querySelector(".tools-card")) throw new Error("Coding panel unavailable by default");
       await fixture.island(false);
       result.push(edge);
     }
@@ -1838,9 +1840,9 @@ export async function checkIslandActivity() {
     await fixture.island(true, "top");
     await fixture.preferences({islandOptions:{errors:"0"}});
     await fixture.tasks();
-    await fixture.preferences({ codingNotifications: false });
+    await fixture.tasks("done", "done");
     await wait(80);
-    if (strip.dataset.activity !== "music") throw new Error("Coding preference ignored");
+    if (strip.dataset.activity !== "music") throw new Error("Completed tasks still visible");
     fixture.playing = false;
     await wait(1550);
     if (strip.dataset.activity) throw new Error("Paused session masked metrics");
@@ -1932,8 +1934,11 @@ export async function checkCodexReplies() {
       click(".history-back");
       await fixture.preferences({ privatePreviews: true });
       if (/会话标题|配对后的正文|系统简讯/.test(panel.textContent ?? "")) throw new Error("Merged privacy");
-      await fixture.preferences({ privatePreviews: false, codingNotifications: false });
-      if (!panel.textContent?.includes("系统简讯") || panel.textContent.includes("配对后的正文")) throw new Error("Retained excerpt");
+      await fixture.preferences({ privatePreviews: false });
+      // The programming feed stays enabled, so the merged preview returns with privacy off.
+      if (!panel.querySelector(".recent-open")?.textContent?.includes("配对后的正文")) {
+        throw new Error("Missing merged coding preview after privacy reset " + edge + " " + panel.textContent);
+      }
       await fixture.island(false);
       results.push(edge);
     }

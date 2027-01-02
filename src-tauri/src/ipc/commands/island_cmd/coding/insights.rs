@@ -138,6 +138,8 @@ pub(super) struct Info {
     project: Option<String>,
     session: Option<Usage>,
     round: Option<Usage>,
+    #[serde(rename = "roundRequests")]
+    round_requests: u32,
     day: Option<Usage>,
     date: i32,
     build: Option<Build>,
@@ -148,6 +150,7 @@ impl Info {
     pub fn observe(&mut self, e: &Event, new: bool) {
         if new {
             self.round = None;
+            self.round_requests = 0;
             self.detail = None;
             self.build = None;
         }
@@ -171,6 +174,7 @@ impl Info {
             }
             add(&mut self.day, usage);
             add(&mut self.round, usage);
+            self.round_requests = self.round_requests.saturating_add(1);
             add(&mut self.session, usage);
         }
         use Action::*;

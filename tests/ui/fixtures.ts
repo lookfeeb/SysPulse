@@ -18,11 +18,10 @@ export const trafficFixture = {
 export const autostartFixture = { enabled: new URLSearchParams(location.search).has("autostart-enabled"), delayMs: 600, reads: 0, writes: 0, fail: false };
 
 // Only this test entry imports the mock. No native commands or real files are accessed.
-const config: AppConfig = { schemaVersion: 1, general: { sampleIntervalMs: 1000, adaptiveInterval: false }, overlay: { ...defaultAppearance, overviewSections:["music","coding","metrics","apps","unread"], musicSpectrum:false, dockPreview:false, autoRetract:false, monitorMode:"fixed", scene:"custom", scenes:[], noticeRules:[], hideFullscreen:false, wheelVolume:false, hardwareAlerts:false, cpuAlertC:85, memoryAlertPct:90, bandwidthMonitor:false, clipboardHistory:false, items: [], desktop: false, anchor: null, trayPins: [], keepTrayIcons: [], foldTray: true, manageBanners: false, codingHooks: false, windowsNotifications: false, codingNotifications: false, noticeDurationMs: 4800, privatePreviews: false, mutedSources: [] }, network: { monitorMode: "all", monitorInterfaces: [], includeLoopback: false, includeVirtual: false }, history: { retainDays: 30 } };
+const config: AppConfig = { schemaVersion: 1, general: { sampleIntervalMs: 1000, adaptiveInterval: false }, overlay: { ...defaultAppearance, overviewSections:["music","coding","metrics","apps","unread"], musicSpectrum:false, dockPreview:false, autoRetract:false, monitorMode:"fixed", scene:"custom", scenes:[], noticeRules:[], hideFullscreen:false, wheelVolume:false, hardwareAlerts:false, cpuAlertC:85, memoryAlertPct:90, bandwidthMonitor:false, clipboardHistory:false, items: [], desktop: false, anchor: null, trayPins: [], keepTrayIcons: [], foldTray: true, manageBanners: false, windowsNotifications: false, noticeDurationMs: 4800, privatePreviews: false, mutedSources: [] }, network: { monitorMode: "all", monitorInterfaces: [], includeLoopback: false, includeVirtual: false }, history: { retainDays: 30 } };
 if (new URLSearchParams(location.search).has("overlay-order")) {
   config.overlay.items = ["net-down", "net-up", "cpu", "cpu-temp", "mem", "disk-read", "disk-write", "fan-rpm"];
 }
-let trusted = 0;
 export const pinsFixture = {
   checks: 0, permissions: 0,
   scans: 0, edits: 0, failEdit: false, failScan: false,
@@ -92,6 +91,7 @@ export const hardwareFixture = {
   },
 };
 export const cleanupFixture = {
+  failNextStop: false,
   directoryChoices: [] as string[],
   revealCalls: [] as string[][],
   failNextReveal: false,
@@ -136,8 +136,6 @@ mockIPC(async (cmd, payload) => {
       {name:"Left", x:-960,y:540,width:1920,height:1080,scale:100},
       {name:"Main", x:1280,y:720,width:2560,height:1440,scale:150},
     ];
-    case 'island_hook_plan': return [["Claude Code","追加到 .claude/settings.json",["StopFailure","PreCompact"]]];
-    case 'island_trust_codex': trusted = 14; return true;
     case 'island_takeover_status': {
       pinsFixture.checks++;
       const active = config.overlay.foldTray
@@ -146,8 +144,7 @@ mockIPC(async (cmd, payload) => {
         hidden: active.filter(id => id === "example.exe"),
         folded: active.filter(id => ["example.exe","music.exe"].includes(id)),
         banners: config.overlay.manageBanners ? 2 : 0,
-        hooks: config.overlay.codingHooks ? ["Codex","Claude Code","Gemini CLI","Antigravity",...(config.overlay.islandOptions?.hookCopilot === "1" ? ["VS Code Copilot"] : [])] : [],
-        codexReview: { total: 14, trusted, disabled: 0 },
+        hooks: config.overlay.desktop ? ["Codex","Claude Code","Gemini CLI","Antigravity","VS Code Copilot"] : [],
         warnings: [],
       };
     }
@@ -273,12 +270,13 @@ mockIPC(async (cmd, payload) => {
       await emit("island:job",{kind:"large",seq:10,id:8,count:12345,state:"active"});
       await emit("island:job",{kind:"large",seq:7,id:4,count:1,state:"active"});
       return new Promise(resolve => {
-        finishLarge = cancelled => resolve({totalScanned:12345,cancelled,files:[
+        finishLarge = cancelled => resolve({totalScanned:12345,cancelled,skipped:2,files:[
           {sizeBytes:123456789,path:"C:/Synthetic/Fixture/large.bin"},
         ]});
       });
     }
     case 'cancel_island_job':
+      if (cleanupFixture.failNextStop) { cleanupFixture.failNextStop = false; throw new Error("模拟停止失败"); }
       if((payload as {id:number}).id !== 8) return false;
       finishLarge?.(true);
       return true;

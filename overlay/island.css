@@ -624,7 +624,8 @@ body.expanded [data-view=history] .detailed .notice-copy strong:not(.reply-excer
 .notice-actions button { padding: 4px 9px; border-radius: 12px; background: var(--chip); }
 .notice-actions button:hover { background: var(--hover); }
 .notice-actions .action-error { flex-basis: 100%; color: var(--secondary); }
-.notice-row .notice-mark.dark-tile { background: #303746; }
+.notice-row .notice-mark.dark-tile { background: #2859c7; }
+.notice-mark:is(.light-tile, .dark-tile) { overflow: hidden; }
 .notice-row .notice-mark.light-tile { background: #fff; }
 .notice-row .notice-mark.full-tile { background: transparent; }
 .notice-mark.full-tile img { width: 100%; height: 100%; border-radius: inherit; }

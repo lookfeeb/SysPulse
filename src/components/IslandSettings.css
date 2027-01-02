@@ -105,7 +105,6 @@
 .island-settings .island-row .ant-switch-checked:not(:disabled) { background:#1577ee; }
 .island-settings .island-group .overlay-hint { color:#56677c; }
 .island-settings .island-symbol { background: #eaf2ff; color: #216fd5; }
-.island-settings .island-symbol.coding { color:#6949cc; background:#f0ecff; }
 .island-settings .island-symbol.music { color:#cc3c64; background:#fff0f3; }
 .island-settings[data-section=system] .island-symbol { color:#007e72; background:#e4f7f4; }
 .island-settings[data-section=notifications] .island-symbol { color:#c55817; background:#fff1e5; }
@@ -183,15 +182,3 @@
   .island-tabs .ant-tabs-tab .ant-tabs-tab-btn { flex-direction: row; }
   .island-settings .overlay-heading { flex-wrap: wrap; padding-block: 10px; }
 }
-
-.hook-diagnostics { display: grid; gap: 2px; margin: 6px 0; font-size: 12px; }
-.hook-client, .hook-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 7px 0; }
-.hook-client { border-bottom: 1px solid color-mix(in srgb, currentColor 9%, transparent); }
-.hook-client > div { display: grid; gap: 2px; flex: 1 1 130px; }
-.hook-client small, .hook-summary span { opacity: .78; font-size: 12px; font-variant-numeric: tabular-nums; }
-.hook-summary { justify-content: space-between; }
-.hook-client .ant-btn { font-size: 12px; }
-.hook-plan {font-size:12px;line-height:1.6;overflow-wrap:anywhere}
-.hook-plan summary {cursor:pointer}
-.hook-plan > div {margin-top:8px}
-.hook-plan > div > div {opacity:.72}

@@ -52,7 +52,15 @@ fn process_driver() {
         fs::write(home.join("finished"), []).unwrap();
     } else {
         let status = app.run(&root, &settings(), true);
-        assert!(status.warnings.is_empty(), "{:?}", status.warnings);
+        // This isolated test executable has no bundled event helper.
+        assert!(
+            status
+                .warnings
+                .iter()
+                .all(|s| s.contains("SysoraEvent.exe")),
+            "{:?}",
+            status.warnings
+        );
         assert!(app.protection.ready());
         fs::write(home.join("armed"), []).unwrap();
         std::thread::sleep(Duration::from_secs(20));
@@ -140,8 +148,7 @@ fn unavailable_guardian_rolls_back_instead_of_leaving_icons_hidden() {
 }
 
 #[test]
-fn shutdown_keeps_registration_until_explicit_opt_out() {
-    // Exercise an isolated .gemini directory (no environment overrides).
+fn desktop_registers_five_clients_and_resumes_without_rewriting_trust() {
     let s = Sandbox::new();
     let home = &s.store.home;
     let gemini = home.join(".gemini");
@@ -151,13 +158,19 @@ fn shutdown_keeps_registration_until_explicit_opt_out() {
     fs::write(home.join("SysoraEvent.exe"), []).unwrap();
     let mut cfg = OverlayConfig {
         desktop: true,
-        coding_hooks: true,
-        coding_notifications: true,
         ..Default::default()
     };
-    for key in ["hookCodex", "hookClaude", "hookAgy"] {
-        cfg.island_options.insert(key.into(), "0".into());
-    }
+    let codex = home.join(".codex");
+    fs::create_dir(&codex).unwrap();
+    fs::create_dir(home.join(".claude")).unwrap();
+    fs::create_dir(gemini.join("antigravity-cli")).unwrap();
+    let clients = [
+        "Codex",
+        "Claude Code",
+        "Gemini CLI",
+        "Antigravity",
+        "VS Code Copilot",
+    ];
     let make = || {
         Runtime::new(Store {
             file: s.store.file.clone(),
@@ -166,7 +179,17 @@ fn shutdown_keeps_registration_until_explicit_opt_out() {
         })
     };
     let mut app = make();
-    assert_eq!(app.run(&s.root, &cfg, true).hooks, ["Gemini CLI"]);
+    let status = app.run(&s.root, &cfg, true);
+    assert!(status.warnings.is_empty(), "{:?}", status.warnings);
+    assert_eq!(status.hooks, clients);
+    let toml = codex.join("config.toml");
+    let approved = fs::read_to_string(&toml).unwrap();
+    assert_eq!(
+        approved.matches("trusted_hash").count(),
+        hooks::EVENTS[0].len()
+    );
+    let approved_at = fs::metadata(&toml).unwrap().modified().unwrap();
+    assert_eq!(app.run(&s.root, &cfg, true).hooks, clients);
     let before = fs::read_to_string(&path).unwrap();
     let stamp = fs::metadata(&path).unwrap().modified().unwrap();
     app.stop(&s.root);
@@ -174,10 +197,21 @@ fn shutdown_keeps_registration_until_explicit_opt_out() {
     assert!(before.contains("SysoraEvent.exe"));
     assert_eq!(fs::read_to_string(&path).unwrap(), before);
     let mut next = make();
-    assert_eq!(next.run(&s.root, &cfg, true).hooks, ["Gemini CLI"]);
+    assert_eq!(next.run(&s.root, &cfg, true).hooks, clients);
+    assert_eq!(
+        fs::metadata(&toml).unwrap().modified().unwrap(),
+        approved_at
+    );
     assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), stamp);
-    cfg.island_options.insert("hookGemini".into(), "0".into());
+    let disabled = "[features]\nhooks = false\n";
+    fs::write(&toml, disabled).unwrap();
+    assert_eq!(next.run(&s.root, &cfg, true).hooks, clients);
+    assert_eq!(fs::read_to_string(&toml).unwrap(), disabled);
+    cfg.desktop = false;
     assert!(next.run(&s.root, &cfg, true).hooks.is_empty());
+    assert!(!codex.join("hooks.json").exists());
+    assert!(!home.join(".copilot/hooks/sysora-island.json").exists());
+    assert_eq!(fs::read_to_string(&toml).unwrap(), disabled);
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&fs::read(path).unwrap()).unwrap(),
         serde_json::json!({"userSetting":true})

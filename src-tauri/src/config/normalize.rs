@@ -19,8 +19,24 @@ pub fn normalize(cfg: &mut AppConfig) -> bool {
     normalize_overlay_item_groups(&mut cfg.overlay.items);
     let o = &mut cfg.overlay;
     let mut sections = std::collections::HashSet::new();
-    o.island_options.remove("smart");
-    o.island_options.remove("exceptions");
+    for retired in [
+        "smart",
+        "exceptions",
+        "hookCodex",
+        "hookClaude",
+        "hookGemini",
+        "hookAgy",
+        "hookCopilot",
+        "phase",
+        "taskMotion",
+        "tokens",
+        "builds",
+        "errors",
+        "idleAlert",
+        "git",
+    ] {
+        o.island_options.remove(retired);
+    }
     o.island_options
         .retain(|key, value| key.len() <= 200 && !value.is_empty() && value.len() <= 1024);
     while o.island_options.len() > 256 {
@@ -306,6 +322,23 @@ mod tests {
         let mut reloaded: AppConfig = toml::from_str(&toml::to_string(&cfg).unwrap()).unwrap();
         assert!(!normalize(&mut reloaded));
         assert_eq!(reloaded, cfg);
+    }
+
+    #[test]
+    fn old_coding_switches_do_not_prevent_automatic_start() {
+        let mut cfg: AppConfig = serde_json::from_value(serde_json::json!({
+            "overlay": {"desktop": true, "codingNotifications": false, "codingHooks": false,
+                "islandOptions": {"hookCodex":"0", "hookClaude":"0", "hookGemini":"0",
+                    "hookAgy":"0", "hookCopilot":"0", "phase":"0", "taskMotion":"0", "tokens":"0",
+                    "builds":"0", "errors":"0", "idleAlert":"0", "git":"0", "spin":"0"}}
+        }))
+        .unwrap();
+        assert!(normalize(&mut cfg));
+        assert!(cfg.overlay.desktop);
+        let o = serde_json::to_value(&cfg.overlay).unwrap();
+        assert!(o.get("codingNotifications").is_none() && o.get("codingHooks").is_none());
+        assert_eq!(o["islandOptions"], serde_json::json!({"spin":"0"}));
+        assert!(!normalize(&mut cfg));
     }
 
     #[test]

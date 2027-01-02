@@ -6,6 +6,7 @@ with sync_playwright() as pw:
     page = browser.new_page(viewport={"width": 1170, "height": 840})
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
+    page.clock.set_fixed_time("2027-01-18T12:00:00Z")
     page.goto("http://127.0.0.1:5186/tests/ui/index.html")
     menu = page.locator(".ant-menu-item")
     menu.nth(3).click()
@@ -48,9 +49,16 @@ with sync_playwright() as pw:
         old.onmessage({event:'Row', row:{...f.rows[0]}});
     }""")
     expect(first).to_contain_text("9.00 GB")
+    page.clock.set_fixed_time("2027-01-19T12:00:00Z")
     page.evaluate("toggleHidden(false)")
     expect(first).to_contain_text("15.00 GB")
     assert page.evaluate("f.calls.length") == 2
+    assert page.evaluate("f.calls[1].to") == "2027-01-19"
+    inputs = page.locator(".traffic-history .ant-picker input")
+    before = inputs.evaluate_all("els=>els.map(el=>el.value)")
+    page.get_by_text("按月", exact=True).click()
+    page.get_by_text("按日", exact=True).click()
+    assert inputs.evaluate_all("els=>els.map(el=>el.value)") == before == ["2026-12-20", "2027-01-19"]
     page.get_by_text("按月", exact=True).click()
     page.locator(".traffic-history button.ant-btn-primary").click()
     page.wait_for_function("f.calls.length===3 && !!f.channel && f.calls[2].granularity==='month'")
@@ -61,10 +69,12 @@ with sync_playwright() as pw:
     page.get_by_text("导出 CSV", exact=True).click()
     page.wait_for_function("f.exports.length===1")
     assert page.evaluate("f.exports[0].granularity==='month' && f.calls.length===3")
+    page.clock.set_fixed_time("2027-02-20T12:00:00Z")
     menu.first.click()
     page.wait_for_function("!f.channel")
     menu.nth(3).click()
     page.wait_for_function("f.calls.length===4 && !!f.channel")
+    assert page.evaluate("f.calls[3].to===f.calls[2].to")
     expect(first).not_to_contain_text("777.00 GB")
     page.evaluate("f.channel.onmessage({event:'Pruned'})")
     page.wait_for_function("f.calls.length===5 && !!f.channel")

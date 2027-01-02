@@ -41,16 +41,24 @@ describe("MCP session cache", () => {
     expect(useMcpStore.getState()).toMatchObject({ activeClient: "kiro", serverQuery: "query", serverFilter: "remote" });
   });
 
-  it("silently retries a failed startup on the next scheduled scan", async () => {
+  it("shows a failed startup and retries it on the next scheduled scan", async () => {
     vi.mocked(commands.aiGetMcpServers).mockRejectedValueOnce(new Error("offline"));
     expect(await useMcpStore.getState().initialize()).toBe(false);
     await useMcpStore.getState().initialize();
     expect(commands.aiGetMcpServers).toHaveBeenCalledTimes(3);
-    expect(useMcpStore.getState()).toMatchObject({ overview: null, loadError: null, loading: false });
+    expect(useMcpStore.getState()).toMatchObject({ unavailable: ["codex"], loadError: expect.stringContaining("offline"), loading: false });
     await vi.advanceTimersByTimeAsync(MCP_SCAN_INTERVAL_MS);
     expect(commands.aiGetMcpServers).toHaveBeenCalledTimes(6);
     expect(useMcpStore.getState().overview?.totalServers).toBe(1);
     expect(useMcpStore.getState().loadError).toBeNull();
+  });
+
+  it("keeps successful clients when another initial read fails", async () => {
+    vi.mocked(commands.aiGetMcpServers).mockResolvedValueOnce([server]).mockRejectedValueOnce(new Error("offline"));
+    expect(await useMcpStore.getState().initialize()).toBe(false);
+    expect(useMcpStore.getState()).toMatchObject({ unavailable: ["kiro"], overview: { totalServers: 1 } });
+    expect(await useMcpStore.getState().refresh()).toBe(true);
+    expect(useMcpStore.getState()).toMatchObject({ unavailable: [], loadError: null });
   });
 
   it("preserves the last complete snapshot on a failed refresh", async () => {

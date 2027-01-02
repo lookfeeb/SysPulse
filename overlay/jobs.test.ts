@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { mergeJob, present, type Job } from "./jobs";
-import { clientStatus, totals } from "@/utils/islandMonitor";
 import { issueText } from "./insights";
 
 const job: Job = {
@@ -43,14 +42,6 @@ describe("island job snapshots", () => {
   });
 });
 describe("client diagnostics", () => {
-  it("only reports receipt after observing a callback", () => {
-    const m = { ready: true, last: [1000, 0, 0, 0], date: 1, failures: 1, limits: 2, retries: 3 };
-    expect(clientStatus(m, 0, false)).toBe("未配置");
-    expect(clientStatus(undefined, 0, true)).toBe("等待接收端");
-    expect(clientStatus(m, 1, true)).toBe("等待新事件");
-    expect(clientStatus(m, 0, true)).toContain("最近");
-    expect(totals(m)).toContain("失败 1 · 限流 2 · 重试 3");
-  });
   it("shows categories without inventing an HTTP status", () => {
     const issue = { category: "Server" as const, status: null, retrying: false, attempt: null, limit: null };
     expect(

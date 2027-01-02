@@ -135,6 +135,7 @@ pub struct LargeFileScanResult {
     pub cancelled: bool,
     pub files: Vec<LargeFile>,
     pub total_scanned: u64,
+    pub skipped: u64,
 }
 
 #[derive(Debug, Clone, Serialize, specta::Type)]

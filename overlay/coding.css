@@ -129,7 +129,7 @@ body.island.vertical.expanded #root .island-panel[data-view=tools]:has(.coding-t
 .coding-task[data-state=running] { --tone:var(--blue); }
 .coding-task[data-state=waiting] { --tone:#ee9a29; }
 .coding-task[data-state=done] { --tone:var(--green); }
-.coding-task:is([data-state=failed],[data-state=stopped]) { --tone:#e75859; }
+.coding-task[data-state=failed] { --tone:#e75859; }
 .coding-task strong { display:flex; align-items:center; font-size:13px; white-space:pre; min-width:0; }
 .coding-task strong > span:last-child { overflow:hidden; text-overflow:ellipsis; }
 .coding-task strong .task-project { margin-left:7px; font-size:12px; }

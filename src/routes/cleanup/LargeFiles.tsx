@@ -21,6 +21,17 @@ export const useLargeFiles = create<{
   stopping: boolean;
 }>(() => ({ size: 100, busy: false, count: 0, stopping: false }));
 const set = useLargeFiles.setState;
+async function stopScan(id: number) {
+  const current = () => useLargeFiles.getState().busy && useLargeFiles.getState().id === id;
+  if (!current()) return;
+  set({ stopping: true, error: undefined });
+  try {
+    if (await commands.cancelIslandJob(id)) return;
+    if (current()) set({ stopping: false, error: "未能停止扫描，请重试" });
+  } catch (error) {
+    if (current()) set({ stopping: false, error: "停止扫描失败，" + errorMessage(error) });
+  }
+}
 async function scan(size: number) {
   try {
     const root = await open({ directory: true, multiple: false, title: "选择要检查的文件夹" });
@@ -33,11 +44,11 @@ async function scan(size: number) {
         ({ payload: j }) => {
           if (j.kind !== "large" || j.seq <= seq || !useLargeFiles.getState().busy) return;
           seq = j.seq;
-          set({ id: j.id, count: j.count, stopping: j.state === "stopping" });
+          set({ id: j.id, count: j.count, stopping: j.state === "stopping" || useLargeFiles.getState().stopping });
         },
       );
       try {
-        set({ result: await commands.scanLargeFiles({ root, minSizeMb: size, limit: 100 }) });
+        set({ result: await commands.scanLargeFiles({ root, minSizeMb: size, limit: 100 }), error: undefined });
       } finally {
         off();
       }
@@ -87,7 +98,7 @@ export default function LargeFiles({ disabled }: { disabled: boolean }) {
             选择目录并扫描
           </Button>}
           {busy && (
-            <Button disabled={!id || stopping} onClick={() => id && void commands.cancelIslandJob(id)}>
+            <Button disabled={!id || stopping} onClick={() => id && void stopScan(id)}>
               {stopping ? "正在停止" : "停止"}
             </Button>
           )}
@@ -107,6 +118,9 @@ export default function LargeFiles({ disabled }: { disabled: boolean }) {
               : "只读检查所选目录，按大小列出前 100 个文件，支持后台运行。"}
         </p>
         {error && <Alert type="error" title={error} />}
+        {result && result.skipped > 0 && <Alert type="warning" showIcon
+          title={`结果不完整，已跳过 ${result.skipped.toLocaleString()} 个文件或目录`}
+          description="可能包含无法读取的项目、链接、系统目录或超出扫描深度的目录。" />}
         {result && (
           <Table
             size="small"

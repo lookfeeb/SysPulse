@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Button,
   Alert,
@@ -42,7 +42,8 @@ export default function HistoryPage() {
   const { t } = useTranslation();
   const { message } = AntdApp.useApp();
   const { query, pendingQuery, rows, loading, error, updatedAt, load } = useHistoryStore();
-  const [initialQuery] = useState(() => pendingQuery ?? query ?? defaultQuery());
+  const [initialQuery] = useState(() => useHistoryStore.getState().automatic ? defaultQuery() : pendingQuery ?? query ?? defaultQuery());
+  const editing = useRef(false);
   const [range, setRange] = useState<HistoryRange>([
     initialQuery.from ? dayjs(initialQuery.from) : null,
     initialQuery.to ? dayjs(initialQuery.to) : null,
@@ -54,19 +55,37 @@ export default function HistoryPage() {
   const totals = useMemo(() => trafficTotals(rows), [rows]);
 
   const onQuery = async () => {
-    if (await load(historyQueryFromRange(range, granularity))) setPage(1);
+    const next = historyQueryFromRange(range, granularity);
+    const today = defaultQuery();
+    const automatic = !editing.current && useHistoryStore.getState().automatic && granularity === "day"
+      && next.from === today.from && next.to === today.to;
+    if (await load(next, false, automatic)) setPage(1);
   };
 
   useEffect(() => {
+    let midnight: number | undefined;
     const syncVisibility = () => {
+      window.clearTimeout(midnight);
       const state = useHistoryStore.getState();
-      if (document.hidden) state.pause();
-      else if (state.pendingQuery || !state.query) void state.load(state.pendingQuery ?? initialQuery);
+      if (document.hidden) { state.pause(); return; }
+      const current = state.pendingQuery ?? state.query;
+      const next = defaultQuery();
+      if (state.automatic && current?.to !== next.to) {
+        if (!editing.current) setRange([dayjs(next.from), dayjs(next.to)]);
+        setPage(1);
+        void state.load(next, false, true);
+      } else if (state.pendingQuery || !state.query) void state.load(state.pendingQuery ?? initialQuery, false, state.automatic);
       else void state.refresh();
+      if (state.automatic) {
+        midnight = window.setTimeout(() => {
+          if (useHistoryStore.getState().automatic) syncVisibility();
+        }, dayjs().add(1, "day").startOf("day").valueOf() - Date.now() + 100);
+      }
     };
     syncVisibility();
     document.addEventListener("visibilitychange", syncVisibility);
     return () => {
+      window.clearTimeout(midnight);
       document.removeEventListener("visibilitychange", syncVisibility);
       useHistoryStore.getState().pause();
     };
@@ -115,16 +134,13 @@ export default function HistoryPage() {
           picker={granularity === "month" ? "month" : "date"}
           format={granularity === "month" ? "YYYY-MM" : "YYYY-MM-DD"}
           value={range}
-          onChange={(value) => setRange(value ?? [null, null])}
+          onChange={(value) => { editing.current = true; setRange(value ?? [null, null]); }}
         />
         <Radio.Group
           value={granularity}
           onChange={(e) => {
             const nextGranularity = e.target.value as "day" | "month";
             setGranularity(nextGranularity);
-            if (nextGranularity === "month") {
-              setRange(([from, to]) => [from?.startOf("month") ?? null, to?.startOf("month") ?? null]);
-            }
           }}
         >
           <Radio.Button value="day">{t("history.day")}</Radio.Button>

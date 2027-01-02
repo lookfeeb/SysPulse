@@ -58,6 +58,7 @@ export interface CodingTask extends Insight {
   detail?: string;
   id: string;
   source: string;
+  restored?: boolean;
   updated: number;
   elapsed: number | null;
   state: keyof typeof labels;
@@ -93,6 +94,7 @@ export function visibleTasks(tasks: CodingTask[], now: number, cfg?:OverlayConfi
 }
 
 function taskStatus(task:CodingTask, state:CodingTask["state"], cfg?:OverlayConfig) {
+  if (task.restored && state !== "unknown") return { text: "重启前活动 · 等待更新", phase: taskPhase("") };
   const issue = state === task.state && issueText(task,cfg);
   if (issue) return {text:[issue.reason,issue.retry].filter(Boolean).join(" · "),phase:issue.phase};
   const text = state === "running" && enabled(cfg,"phase") && task.detail || labels[state];
@@ -164,9 +166,10 @@ export function taskSummary(getTasks: () => CodingTask[], close: () => void,
     if (card.dataset.state !== state) card.dataset.state = state;
     if (card.dataset.phase !== phase) card.dataset.phase = phase;
     card.hidden = !first;
-    const waiting=tasks.filter(t=>t.state==="waiting").length;
-    const running=tasks.filter(t=>t.state==="running").length;
-    const label=[running && "运行 "+running,waiting && "待确认 "+waiting].filter(Boolean).join(" · ") || "任务异常";
+    const waiting=tasks.filter(t=>!t.restored && t.state==="waiting").length;
+    const running=tasks.filter(t=>!t.restored && t.state==="running").length;
+    const restored=tasks.filter(t=>t.restored).length;
+    const label=[running && "运行 "+running,waiting && "待确认 "+waiting,restored && "等待更新 "+restored].filter(Boolean).join(" · ") || "任务异常";
     if(count.textContent!==label)count.textContent=label;
     if (changed) {
       if (card.isConnected) refit();
@@ -219,6 +222,25 @@ export async function openCoding(node:HTMLButtonElement, source:string, id:strin
   }
 }
 
+// The live counter and the recent activity list intentionally have different scopes.
+export function codingGroups(tasks: CodingTask[], now: number) {
+  const unique = new Map<string, CodingTask>();
+  for (const t of tasks) {
+    if (now - Math.max(t.updated, t.quotaAt) >= 86_400_000) continue;
+    const previous = unique.get(t.id);
+    if (!previous || previous.updated < t.updated) unique.set(t.id, t);
+  }
+  const recent = [...unique.values()];
+  const active = recent.filter(t => !t.restored && ["running", "waiting"].includes(timing(t, now).state));
+  return [
+    active,
+    active.filter(t => t.state === "waiting"),
+    active.filter(t => t.state === "running"),
+    recent.filter(t => t.state === "failed"),
+    recent,
+  ];
+}
+
 export function codingView(body: HTMLElement, getTasks:()=>CodingTask[], refit:()=>void, close:()=>void, cfg:()=>OverlayConfig|undefined, session?: string, monitor?:()=>Monitor|undefined) {
   const list = document.createElement("div");
   list.className = "coding-tasks";
@@ -228,8 +250,9 @@ export function codingView(body: HTMLElement, getTasks:()=>CodingTask[], refit:(
   const nodes = new Map<string,HTMLElement>();
   const tabs = document.createElement("div");
   tabs.className = "coding-tabs";
-  const filters = ["全部","待确认","运行中","异常"];
-  let filter = 0;
+  const filters = ["当前","待确认","运行中","异常","近24h"];
+  const historyIndex = filters.length - 1;
+  let filter: number | undefined = session ? historyIndex : undefined;
   filters.forEach((label,index) => {
     const tab = document.createElement("button");
     tab.textContent = label;
@@ -251,7 +274,8 @@ export function codingView(body: HTMLElement, getTasks:()=>CodingTask[], refit:(
   syncGit();
   function refresh() {
     const now = Date.now();
-    const recent = getTasks().filter(t=>now-Math.max(t.updated,t.quotaAt)<86400000);
+    const groups = codingGroups(getTasks(), now);
+    const recent = groups[historyIndex];
     if (session) recent.sort((a,b) => Number(b.id === session) - Number(a.id === session));
     const date=new Date(now);
     const today=Math.floor(Date.UTC(date.getFullYear(),date.getMonth(),date.getDate())/86400000)+719163;
@@ -260,20 +284,21 @@ export function codingView(body: HTMLElement, getTasks:()=>CodingTask[], refit:(
     const info=monitor?.();
     stats.hidden=!info?.ready || !enabled(cfg(),"errors");
     if(info)stats.textContent=totals(info);
-    const groups = [recent, ...[["waiting"],["running"],["failed","stopped"]].map(states =>
-      recent.filter(task => states.includes(timing(task,now).state)))];
-    const tasks = groups[filter];
+    const selected = filter ?? (groups[0].length ? 0 : historyIndex);
+    const tasks = groups[selected];
     tabs.hidden = !recent.length;
     [...tabs.children].forEach((tab,i) => {
-      tab.setAttribute("aria-pressed", String(i === filter));
+      tab.setAttribute("aria-pressed", String(i === selected));
       const count = groups[i].length;
-      const title = filters[i] + (count ? " " + count : "");
+      const showCount = i !== historyIndex && (i === 0 || count > 0);
+      const title = filters[i] + (showCount ? " " + count : "");
       if (tab.textContent !== title) {
         tab.textContent = filters[i];
-        if (count) tab.append(el("span",""," " + count));
+        if (showCount) tab.append(el("span",""," " + count));
       }
     });
-    blank.textContent = recent.length ? "暂无匹配的任务" : !cfg()?.codingHooks?"请在灵动岛的应用与活动中开启官方事件回调。":"等待客户端发送新事件。";
+    blank.textContent = !recent.length ? "等待客户端发送新事件。" :
+      selected === 0 ? "当前没有活跃会话，近期记录见「近24h」。" : "暂无匹配的任务";
     const offset = list.scrollTop;
     const visible = new Set(tasks.map(t=>t.id));
     for (const [key,node] of nodes) if (!visible.has(key)) {
